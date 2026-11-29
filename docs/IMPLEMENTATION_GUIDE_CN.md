@@ -21,9 +21,9 @@ checkPaths:
   - .oxlintrc.json
   - src/**
   - test/**
-lastReviewedAt: 2026-11-28
-lastReviewedCommit: 4ec8e36fe2067a823c3850beb042d16e994bea30
-lastReviewedNote: 'CLI #568 reviewed published-only reference policy (#504), write evidence and unresolved target guards (#517), and canonical resulting-process metadata (#505).'
+lastReviewedAt: 2026-11-29
+lastReviewedCommit: d9df4916c5ccb6363c947f483e7f00517f37a4d3
+lastReviewedNote: 'CLI #574：复核 package.json 元数据与 README 公开站点链接更新；实现结构与运行契约保持不变。'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml
