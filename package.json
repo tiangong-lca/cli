@@ -6,7 +6,7 @@
     "type": "git",
     "url": "git+https://github.com/tiangong-lca/cli.git"
   },
-  "homepage": "https://github.com/tiangong-lca/cli#readme",
+  "homepage": "https://docs.tiangong.earth/en/",
   "bugs": {
     "url": "https://github.com/tiangong-lca/cli/issues"
   },
@@ -88,7 +88,11 @@
   },
   "keywords": [
     "tiangong-lca",
+    "life-cycle-assessment",
     "lca",
+    "lci",
+    "tidas",
+    "ilcd",
     "cli",
     "rest"
   ],

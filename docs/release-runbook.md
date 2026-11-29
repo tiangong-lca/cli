@@ -25,9 +25,9 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-11-28
-lastReviewedCommit: 4ec8e36fe2067a823c3850beb042d16e994bea30
-lastReviewedNote: 'CLI #568 reviewed published-only reference policy (#504), write evidence and unresolved target guards (#517), and canonical resulting-process metadata (#505).'
+lastReviewedAt: 2026-11-29
+lastReviewedCommit: d9df4916c5ccb6363c947f483e7f00517f37a4d3
+lastReviewedNote: 'CLI #574: reviewed package.json homepage/keywords metadata and README public site links; release procedures and version policy remain unchanged.'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml

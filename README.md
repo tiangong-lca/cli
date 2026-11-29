@@ -13,12 +13,14 @@ whenToUpdate:
 checkPaths:
   - README.md
   - src/commands/**
-lastReviewedAt: 2026-11-28
-lastReviewedCommit: 4ec8e36fe2067a823c3850beb042d16e994bea30
-lastReviewedNote: 'CLI #425 reviewed the installed SDK amount diagnostic, the static inventory guard before projection, and adoption of the released public rules.'
+lastReviewedAt: 2026-11-29
+lastReviewedCommit: d9df4916c5ccb6363c947f483e7f00517f37a4d3
+lastReviewedNote: 'CLI #574：更新 package.json homepage/keywords 元数据，并在 README 顶部补充文档、数据库、TIDAS 与知识库入口链接；命令面、导出与版本号不变。'
 ---
 
 # TianGong LCA CLI
+
+[天工 LCA 文档](https://docs.tiangong.earth/) | [天工 LCA 数据库](https://www.tiangong.earth/zh-CN/lca-database) | [TIDAS 数据系统](https://tidas.tiangong.earth/) | [天工 LCA 知识库](https://prism.tiangong.earth/)
 
 为人和 AI 提供明确、原子化、可组合的 LCA 业务操作：发现数据、准备内容、执行操作并准确读取结果。AI 或调用方决定目标与操作顺序，CLI 负责执行和表达实际效果。
 

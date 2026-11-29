@@ -14,9 +14,9 @@ checkPaths:
   - docs/**
   - AGENTS.md
   - .docpact/config.yaml
-lastReviewedAt: 2026-11-28
-lastReviewedCommit: 92962a8d5515c198275db9993f2fb0fc5be6e321
-lastReviewedNote: 'CLI #568 reviewed published-only reference policy (#504), write evidence and unresolved target guards (#517), and canonical resulting-process metadata (#505).'
+lastReviewedAt: 2026-11-29
+lastReviewedCommit: d9df4916c5ccb6363c947f483e7f00517f37a4d3
+lastReviewedNote: 'CLI #574: reviewed package.json homepage/keywords metadata and README public site links; documentation rules remain unchanged.'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml
