@@ -25,9 +25,9 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-11-29
-lastReviewedCommit: d9df4916c5ccb6363c947f483e7f00517f37a4d3
-lastReviewedNote: 'CLI #574: reviewed package.json homepage/keywords metadata and README public site links; release procedures and version policy remain unchanged.'
+lastReviewedAt: 2026-11-30
+lastReviewedCommit: 65ef5a20f14c219082906e9a187bfed9df5cddf2
+lastReviewedNote: 'CLI #319 reviewed the ordinary validation and release path for the OAuth fix.'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml
