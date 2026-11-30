@@ -1,8 +1,8 @@
 version: 1
 layout: repo
-lastReviewedAt: '2026-11-29'
-lastReviewedCommit: 'd9df4916c5ccb6363c947f483e7f00517f37a4d3'
-lastReviewedNote: 'CLI #574: reviewed package.json homepage/keywords metadata and README public site links; ownership, routing, and governance rules remain unchanged.'
+lastReviewedAt: "2026-11-30"
+lastReviewedCommit: "65ef5a20f14c219082906e9a187bfed9df5cddf2"
+lastReviewedNote: 'CLI #319 review covered loopback callback completion, socket cleanup and the existing routing rules.'
 
 catalog:
   repos:

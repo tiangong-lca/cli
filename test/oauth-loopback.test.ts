@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
-import { createServer } from 'node:net';
+import { once } from 'node:events';
+import { createConnection, createServer, type Socket } from 'node:net';
 import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { CliError } from '../src/shared/errors.js';
 import {
   __testInternals,
@@ -186,6 +188,38 @@ test('loopback callback ignores unrelated paths and accepts one state-bound code
   assert.equal(authorizationCode, 'authorization-code');
 });
 
+test('loopback callback flushes the response and closes a speculative browser connection', async () => {
+  const port = await freePort();
+  const uri = redirectUri(port);
+  let preconnect: Socket | undefined;
+  let preconnectClosed: Promise<unknown> | undefined;
+  let browserReply: Promise<Response> | undefined;
+  try {
+    const code = await Promise.race([
+      receiveOAuthLoopbackCallback({
+        redirectUri: uri,
+        expectedState: STATE,
+        timeoutMs: 1000,
+        onListening: async () => {
+          preconnect = createConnection({ host: '127.0.0.1', port });
+          preconnectClosed = once(preconnect, 'close');
+          await once(preconnect, 'connect');
+          browserReply = fetch(`${uri}?state=${STATE}&code=authorization-code`);
+          await browserReply;
+        },
+      }),
+      delay(1500, undefined, { ref: false }).then(() => assert.fail('The callback did not finish')),
+    ]);
+    assert.equal(code, 'authorization-code');
+    const reply = await browserReply;
+    assert.equal(reply?.status, 200);
+    assert.match((await reply?.text()) ?? '', /You can close this window and return to the CLI\./u);
+    await preconnectClosed;
+  } finally {
+    preconnect?.destroy();
+  }
+});
+
 test('loopback callback rejects state mismatches and sanitized authorization errors', async () => {
   for (const scenario of [
     {
@@ -283,16 +317,29 @@ test('loopback callback validates state and timeout before binding', async () =>
 
 test('loopback callback handles timeout and authorization-start errors', async () => {
   const timeoutPort = await freePort();
-  await assert.rejects(
-    () =>
-      receiveOAuthLoopbackCallback({
-        redirectUri: redirectUri(timeoutPort),
-        expectedState: STATE,
-        timeoutMs: 5,
-        onListening: () => undefined,
-      }),
-    expectCliCode('OAUTH_LOGIN_TIMEOUT'),
-  );
+  let preconnect: Socket | undefined;
+  try {
+    await assert.rejects(
+      () =>
+        Promise.race([
+          receiveOAuthLoopbackCallback({
+            redirectUri: redirectUri(timeoutPort),
+            expectedState: STATE,
+            timeoutMs: 150,
+            onListening: async () => {
+              preconnect = createConnection({ host: '127.0.0.1', port: timeoutPort });
+              await once(preconnect, 'connect');
+            },
+          }),
+          delay(1500, undefined, { ref: false }).then(() =>
+            assert.fail('The timeout did not finish'),
+          ),
+        ]),
+      expectCliCode('OAUTH_LOGIN_TIMEOUT'),
+    );
+  } finally {
+    preconnect?.destroy();
+  }
 
   for (const error of [
     new CliError('browser failed', { code: 'CUSTOM_BROWSER_ERROR', exitCode: 1 }),

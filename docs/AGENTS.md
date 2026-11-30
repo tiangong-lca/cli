@@ -14,9 +14,9 @@ checkPaths:
   - docs/**
   - AGENTS.md
   - .docpact/config.yaml
-lastReviewedAt: 2026-11-29
-lastReviewedCommit: d9df4916c5ccb6363c947f483e7f00517f37a4d3
-lastReviewedNote: 'CLI #574: reviewed package.json homepage/keywords metadata and README public site links; documentation rules remain unchanged.'
+lastReviewedAt: 2026-11-30
+lastReviewedCommit: 65ef5a20f14c219082906e9a187bfed9df5cddf2
+lastReviewedNote: 'CLI #319 复核了 OAuth 回调规则、回归验证及受治理文档的评审记录。'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml

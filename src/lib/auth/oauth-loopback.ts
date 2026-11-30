@@ -213,8 +213,11 @@ export async function receiveOAuthLoopbackCallback(options: {
         !STATE_PATTERN.test(stateValues[0] as string) ||
         !safeStateEqual(stateValues[0] as string, options.expectedState)
       ) {
-        writeResponse(response, 400, '<h1>OAuth state mismatch</h1>');
-        finish(callbackError('OAuth callback state did not match.', 'OAUTH_STATE_MISMATCH'));
+        finish(callbackError('OAuth callback state did not match.', 'OAUTH_STATE_MISMATCH'), {
+          response,
+          status: 400,
+          body: '<h1>OAuth state mismatch</h1>',
+        });
         return;
       }
 
@@ -222,49 +225,63 @@ export async function receiveOAuthLoopbackCallback(options: {
         const safeError = OAUTH_ERROR_PATTERN.test(errorValue)
           ? errorValue
           : 'authorization_failed';
-        writeResponse(response, 400, '<h1>Authorization was not completed</h1>');
         finish(
           callbackError('OAuth authorization was not completed.', 'OAUTH_AUTHORIZATION_DENIED', {
             error: safeError,
           }),
+          { response, status: 400, body: '<h1>Authorization was not completed</h1>' },
         );
         return;
       }
 
       const authorizationCode = codeValues.length === 1 ? trimString(codeValues[0]) : '';
       if (!authorizationCode || authorizationCode.length > 4096) {
-        writeResponse(response, 400, '<h1>Authorization code missing</h1>');
         finish(
           callbackError(
             'OAuth callback did not contain one authorization code.',
             'OAUTH_AUTHORIZATION_CODE_INVALID',
           ),
+          { response, status: 400, body: '<h1>Authorization code missing</h1>' },
         );
         return;
       }
 
-      writeResponse(
-        response,
-        200,
-        '<!doctype html><meta charset="utf-8"><title>TianGong LCA CLI</title><h1>Authorization complete</h1><p>You can close this window and return to the CLI.</p>',
+      finish(
+        null,
+        {
+          response,
+          status: 200,
+          body: '<!doctype html><meta charset="utf-8"><title>TianGong LCA CLI</title><h1>Authorization complete</h1><p>You can close this window and return to the CLI.</p>',
+        },
+        authorizationCode,
       );
-      finish(null, authorizationCode);
     });
 
-    const complete = (error: CliError | null, authorizationCode?: string) => {
-      if (error) reject(error);
-      else resolve(authorizationCode as string);
-    };
-
-    const finish = (error: CliError | null, authorizationCode?: string) => {
+    const finish = (
+      error: CliError | null,
+      reply?: { response: ServerResponse; status: number; body: string },
+      authorizationCode?: string,
+    ) => {
       if (settled) return;
       settled = true;
       if (timer) clearTimeout(timer);
-      if (server.listening) {
-        server.close(() => complete(error, authorizationCode));
-      } else {
-        complete(error, authorizationCode);
+
+      if (server.listening) server.close();
+      const complete = () => {
+        reply?.response.off('finish', complete);
+        reply?.response.off('close', complete);
+        // A speculative browser connection can outlive the callback response.
+        server.closeAllConnections();
+        if (error) reject(error);
+        else resolve(authorizationCode as string);
+      };
+      if (reply) {
+        reply.response.once('finish', complete);
+        reply.response.once('close', complete);
+        writeResponse(reply.response, reply.status, reply.body);
+        return;
       }
+      complete();
     };
 
     server.once('error', (error) => {
