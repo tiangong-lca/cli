@@ -14,9 +14,9 @@ checkPaths:
   - docs/**
   - AGENTS.md
   - .docpact/config.yaml
-lastReviewedAt: 2026-11-29
+lastReviewedAt: 2026-12-01
 lastReviewedCommit: d9df4916c5ccb6363c947f483e7f00517f37a4d3
-lastReviewedNote: 'CLI #574: reviewed package.json homepage/keywords metadata and README public site links; documentation rules remain unchanged.'
+lastReviewedNote: 'CLI #581. Reviewed documentation scope for the local inventory diagnostics contract.'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml

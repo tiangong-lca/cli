@@ -13,9 +13,9 @@ whenToUpdate:
 checkPaths:
   - AGENTS.md
   - src/lib/**
-lastReviewedAt: 2026-11-28
+lastReviewedAt: 2026-12-01
 lastReviewedCommit: 4ec8e36fe2067a823c3850beb042d16e994bea30
-lastReviewedNote: 'CLI #568 reviewed published-only reference policy (#504), write evidence and unresolved target guards (#517), and canonical resulting-process metadata (#505).'
+lastReviewedNote: 'CLI #581. Reviewed the unchanged service and installed command boundaries for the local diagnostics.'
 ---
 
 # Existing runtime safeguards
