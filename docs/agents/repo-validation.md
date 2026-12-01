@@ -31,9 +31,9 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-11-29
+lastReviewedAt: 2026-12-01
 lastReviewedCommit: d9df4916c5ccb6363c947f483e7f00517f37a4d3
-lastReviewedNote: 'CLI #574: reviewed package.json homepage/keywords metadata and README public site links; validation and coverage contracts remain unchanged.'
+lastReviewedNote: 'CLI #581 adds focused proof for opt-in local inventory triage.'
 related:
   - ../../AGENTS.md
   - ../../.docpact/config.yaml
@@ -64,6 +64,10 @@ The complete gate verifies bundled public rules, lint/typecheck and Data API con
 `pnpm test:entrypoints` runs outside coverage instrumentation so native launcher and process IO remain independently exercised. `pnpm test:package` likewise runs independently; its source-free installed CLI uses native Node and production dependencies. The repository-only tsx loader orchestrates tests and is not a consumer runtime requirement.
 
 The complete installed-package scenario has a five-minute aggregate test budget on all hosts, with elapsed stage diagnostics for dependency installation, packaging, launchers, recovery, business operations and reports. Per-process timeouts and all behavioral assertions remain required; this aggregate CI budget is not a product performance promise.
+
+## Local inventory triage
+
+Run `node --import tsx --test test/inventory-triage.test.ts` for the deterministic rule and exact-row attachment tests. The full coverage gate also includes this module. The local validation library accepts optional `inventoryTriage` evidence keyed by row index and emits `inventory_triage.v1` only for a matching Process ID and version. The caller supplies exact resolved flow, property and characterization evidence. The diagnostic does not fetch references, execute its patch hints, or change the default validation status.
 
 ## Architecture and behavior regressions
 

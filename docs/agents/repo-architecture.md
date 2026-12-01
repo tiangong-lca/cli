@@ -30,9 +30,9 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-11-29
+lastReviewedAt: 2026-12-01
 lastReviewedCommit: d9df4916c5ccb6363c947f483e7f00517f37a4d3
-lastReviewedNote: 'CLI #574: reviewed package.json homepage/keywords metadata and README public site links; architecture and public subpaths remain unchanged.'
+lastReviewedNote: 'CLI #581. Reviewed the diagnostic contract at the local validation layer.'
 related:
   - ../../AGENTS.md
   - ../../.docpact/config.yaml

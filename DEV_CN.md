@@ -22,9 +22,9 @@ checkPaths:
   - src/**
   - scripts/**
   - .github/workflows/**
-lastReviewedAt: 2026-11-29
+lastReviewedAt: 2026-12-01
 lastReviewedCommit: d9df4916c5ccb6363c947f483e7f00517f37a4d3
-lastReviewedNote: 'CLI #574：复核 package.json 元数据与 README 公开站点链接更新；开发指南与运行契约保持不变。'
+lastReviewedNote: 'CLI #581：复核离线清单诊断。开发入口及已安装命令保持原契约。'
 related:
   - AGENTS.md
   - .docpact/config.yaml

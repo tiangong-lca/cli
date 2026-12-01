@@ -21,9 +21,9 @@ checkPaths:
   - .oxlintrc.json
   - src/**
   - test/**
-lastReviewedAt: 2026-11-29
+lastReviewedAt: 2026-12-01
 lastReviewedCommit: d9df4916c5ccb6363c947f483e7f00517f37a4d3
-lastReviewedNote: 'CLI #574：复核 package.json 元数据与 README 公开站点链接更新；实现结构与运行契约保持不变。'
+lastReviewedNote: 'CLI #581. 复核本地清单诊断。命令入口与默认校验保持原契约。'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml

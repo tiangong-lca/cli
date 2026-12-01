@@ -23,6 +23,11 @@ import {
 } from '../validation/tidas-sdk-validation.js';
 import { withOptionalReviewReportReference } from '../validation/tidas-review-report-optionality.js';
 import { buildDatasetValidationLayers, type DatasetValidationLayers } from './validation-layers.js';
+import {
+  analyzeInventoryTriage,
+  type InventoryTriageInput,
+  type InventoryTriageReport,
+} from '../validation/inventory-triage.js';
 
 type DatasetValidateType = 'auto' | DatasetKind;
 
@@ -43,6 +48,7 @@ export type DatasetValidateRowReport = {
   issues: DatasetValidateIssue[];
   payload_sha256?: string;
   validation_layers?: DatasetValidationLayers;
+  inventory_triage?: InventoryTriageReport;
   annual_volume?: ReturnType<typeof validateProcessPayload>['annual_volume'];
   allocation_semantics?: ReturnType<typeof validateProcessPayload>['allocation_semantics'];
   flow_reference_names?: ReturnType<typeof validateProcessPayload>['flow_reference_names'];
@@ -68,6 +74,8 @@ export type DatasetValidateReport = {
 };
 
 export type RunDatasetValidateOptions = {
+  /** Optional exact evidence keyed by input row index. */
+  inventoryTriage?: ReadonlyMap<number, InventoryTriageInput>;
   referenceDocuments?: readonly Record<string, unknown>[];
   inputPath: string;
   type?: string | null;
@@ -388,12 +396,22 @@ export async function runDatasetValidate(
 ): Promise<DatasetValidateReport> {
   const requestedType = normalizeType(options.type);
   const rows = materializeDatasetRows(options.inputPath, options.rawInput);
-  const reports = rows.map((row) =>
-    validateRow(row, requestedType, options.schemas, {
+  const reports = rows.map((row) => {
+    const report = validateRow(row, requestedType, options.schemas, {
       ...semanticContextFromInput(row.row),
       reference_documents: options.referenceDocuments,
-    }),
-  );
+    });
+    const evidence = options.inventoryTriage?.get(report.index);
+    if (
+      evidence?.subject.kind === 'process' &&
+      report.type === 'process' &&
+      evidence.subject.id === report.id &&
+      evidence.subject.version === report.version
+    ) {
+      report.inventory_triage = analyzeInventoryTriage(evidence);
+    }
+    return report;
+  });
   const invalidRows = reports.filter((row) => row.status === 'invalid');
   const files = buildFiles(options.outDir);
 
