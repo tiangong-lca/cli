@@ -13,9 +13,9 @@ whenToUpdate:
 checkPaths:
   - README.md
   - src/commands/**
-lastReviewedAt: 2026-11-29
-lastReviewedCommit: d9df4916c5ccb6363c947f483e7f00517f37a4d3
-lastReviewedNote: 'CLI #574：更新 package.json homepage/keywords 元数据，并在 README 顶部补充文档、数据库、TIDAS 与知识库入口链接；命令面、导出与版本号不变。'
+lastReviewedAt: 2026-12-04
+lastReviewedCommit: 7a9adbd97539deaf871bbdc882420f93a12ac079
+lastReviewedNote: 'CLI #585：复核 0.4.6 仅版本号发布、保持依赖锁文件不变及既有安装包、四平台门禁与发布验签契约。'
 ---
 
 # TianGong LCA CLI

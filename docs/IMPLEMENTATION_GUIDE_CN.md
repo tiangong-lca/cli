@@ -22,8 +22,8 @@ checkPaths:
   - src/**
   - test/**
 lastReviewedAt: 2026-12-04
-lastReviewedCommit: 289717c0f02aac24c1465fdf59eee8e238fef7b0
-lastReviewedNote: 'CLI #583：复核 OAuth 本地回调页视觉与四语言支持改造；模块分层、实现结构与运行契约保持不变。'
+lastReviewedCommit: 7a9adbd97539deaf871bbdc882420f93a12ac079
+lastReviewedNote: 'CLI #585：复核 0.4.6 仅版本号发布；实现结构与运行契约保持不变。'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml
