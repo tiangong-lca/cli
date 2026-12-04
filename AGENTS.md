@@ -40,8 +40,8 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-04
-lastReviewedCommit: 289717c0f02aac24c1465fdf59eee8e238fef7b0
-lastReviewedNote: 'CLI #583: reviewed styled and localized OAuth loopback callback HTML in src/lib/auth/oauth-loopback.ts; commands, exports, security boundaries, and validation contracts remain unchanged.'
+lastReviewedCommit: 7a9adbd97539deaf871bbdc882420f93a12ac079
+lastReviewedNote: 'CLI #585: reviewed 0.4.6 version-only release with unchanged lockfile, dependencies, exports, and validation contracts.'
 related:
   - .docpact/config.yaml
   - docs/agents/repo-validation.md

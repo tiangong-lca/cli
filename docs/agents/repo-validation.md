@@ -32,8 +32,8 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-04
-lastReviewedCommit: 289717c0f02aac24c1465fdf59eee8e238fef7b0
-lastReviewedNote: 'CLI #583: updated OAuth regression summary for Accept-Language negotiation, zero-JS language switching, and non-reflection on loopback callback HTML; validation and 100% coverage gates remain unchanged.'
+lastReviewedCommit: 7a9adbd97539deaf871bbdc882420f93a12ac079
+lastReviewedNote: 'CLI #585: reviewed 0.4.6 version-only release; validation, four-platform quality gate, and 100% coverage contracts remain unchanged.'
 related:
   - ../../AGENTS.md
   - ../../.docpact/config.yaml
