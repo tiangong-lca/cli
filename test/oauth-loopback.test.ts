@@ -4,11 +4,13 @@ import test from 'node:test';
 import { CliError } from '../src/shared/errors.js';
 import {
   __testInternals,
+  OAUTH_CALLBACK_LOCALES,
   OAUTH_LOGIN_TIMEOUT_MAX_MS,
   openSystemBrowser,
   receiveOAuthLoopbackCallback,
   requireOAuthLoopbackRedirectUri,
   type BrowserSpawn,
+  type OAuthCallbackPageKind,
 } from '../src/lib/auth/oauth-loopback.js';
 import { loadDistModule } from './helpers/load-dist-module.js';
 
@@ -170,20 +172,57 @@ test('loopback callback ignores unrelated paths and accepts one state-bound code
     expectedState: STATE,
     timeoutMs: 1000,
     onListening: async () => {
-      const unrelated = await fetch(`http://127.0.0.1:${port}/favicon.ico`);
+      const unrelated = await fetch(`http://127.0.0.1:${port}/favicon.ico?probe=secret-probe`);
       assert.equal(unrelated.status, 404);
       assert.equal(unrelated.headers.get('cache-control'), 'no-store');
+      assert.equal(unrelated.headers.get('content-language'), 'en-US');
+      assert.equal(unrelated.headers.get('vary'), 'Accept-Language');
+      const unrelatedHtml = await unrelated.text();
+      assert.match(unrelatedHtml, /<html lang="en-US">/u);
+      assert.doesNotMatch(unrelatedHtml, /secret-probe|favicon\.ico/u);
+
       const accepted = await fetch(`${uri}?state=${STATE}&code=authorization-code`);
       assert.equal(accepted.status, 200);
-      assert.match(await accepted.text(), /Authorization complete/u);
+      assert.equal(accepted.headers.get('content-language'), 'en-US');
+      assert.equal(accepted.headers.get('vary'), 'Accept-Language');
+      const acceptedHtml = await accepted.text();
+      assert.match(acceptedHtml, /<html lang="en-US">/u);
+      assert.match(acceptedHtml, /Authorization complete/u);
+      assert.match(acceptedHtml, /id="locale-en-US" checked/u);
+      assert.doesNotMatch(acceptedHtml, /authorization-code/u);
       assert.equal(
-        accepted.headers.get('content-security-policy')?.includes("default-src 'none'"),
-        true,
+        accepted.headers.get('content-security-policy'),
+        "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'",
       );
       throw new Error('late authorization callback error must be ignored after success');
     },
   });
   assert.equal(authorizationCode, 'authorization-code');
+});
+
+test('loopback callback negotiates Accept-Language and renders localized pages without reflecting untrusted parameters', async () => {
+  const port = await freePort();
+  const uri = redirectUri(port);
+  const authorizationCode = await receiveOAuthLoopbackCallback({
+    redirectUri: uri,
+    expectedState: STATE,
+    timeoutMs: 1000,
+    onListening: async () => {
+      const accepted = await fetch(`${uri}?state=${STATE}&code=secret-code-123`, {
+        headers: { 'Accept-Language': 'zh-CN,zh;q=0.9,en-US;q=0.8' },
+      });
+      assert.equal(accepted.status, 200);
+      assert.equal(accepted.headers.get('content-language'), 'zh-CN');
+      assert.equal(accepted.headers.get('vary'), 'Accept-Language');
+      const html = await accepted.text();
+      assert.match(html, /<html lang="zh-CN">/u);
+      assert.match(html, /<title>授权已完成 - 天工 LCA CLI<\/title>/u);
+      assert.match(html, /id="locale-zh-CN" checked/u);
+      assert.doesNotMatch(html, /secret-code-123/u);
+      assert.doesNotMatch(html, /<script/iu);
+    },
+  });
+  assert.equal(authorizationCode, 'secret-code-123');
 });
 
 test('loopback callback rejects state mismatches and sanitized authorization errors', async () => {
@@ -216,8 +255,15 @@ test('loopback callback rejects state mismatches and sanitized authorization err
           expectedState: STATE,
           timeoutMs: 1000,
           onListening: async () => {
-            const rejected = await fetch(`${uri}?${scenario.query}`);
+            const rejected = await fetch(`${uri}?${scenario.query}`, {
+              headers: { 'Accept-Language': 'de-DE,de;q=0.9' },
+            });
             assert.equal(rejected.status, 400);
+            assert.equal(rejected.headers.get('content-language'), 'de-DE');
+            const html = await rejected.text();
+            assert.match(html, /<html lang="de-DE">/u);
+            assert.match(html, /role="alert"/u);
+            assert.doesNotMatch(html, /do-not-log|BAD ERROR|access_denied/u);
           },
         }),
       (error) =>
@@ -352,6 +398,55 @@ test('constant-time state helper covers equal, unequal, and length-mismatch inpu
   assert.equal(__testInternals.trimString(' value '), 'value');
   const error = __testInternals.callbackError('message', 'CODE');
   assert.equal(error.code, 'CODE');
+});
+
+test('Accept-Language resolution maps supported locales with RFC quality weights and en-US fallback', () => {
+  const { resolveOAuthCallbackLocale } = __testInternals;
+  assert.equal(resolveOAuthCallbackLocale(undefined), 'en-US');
+  assert.equal(resolveOAuthCallbackLocale(''), 'en-US');
+  assert.equal(resolveOAuthCallbackLocale('zh-CN,zh;q=0.9,en-US;q=0.8'), 'zh-CN');
+  assert.equal(resolveOAuthCallbackLocale('zh-Hant-TW'), 'zh-CN');
+  assert.equal(resolveOAuthCallbackLocale('ja-JP,de-AT;q=0.7,en;q=0.5'), 'de-DE');
+  assert.equal(resolveOAuthCallbackLocale('zh-CN;q=0,fr-CA;q=0.8'), 'fr-FR');
+  assert.equal(resolveOAuthCallbackLocale('fr;level=1;q=0.9,de;q=0.8'), 'fr-FR');
+  assert.equal(resolveOAuthCallbackLocale('fr;q=invalid,de;q=0.5'), 'de-DE');
+  assert.equal(resolveOAuthCallbackLocale('fr-FR;q=0.8,de-DE;q=0.8'), 'fr-FR');
+  assert.equal(resolveOAuthCallbackLocale('es-ES,ja-JP,*;q=0.5'), 'en-US');
+});
+
+test('loopback callback page renderer produces self-contained localized markup for every state', () => {
+  const { renderOAuthCallbackPage } = __testInternals;
+  const kinds: OAuthCallbackPageKind[] = [
+    'complete',
+    'denied',
+    'state_mismatch',
+    'code_missing',
+    'not_found',
+  ];
+  for (const kind of kinds) {
+    for (const locale of OAUTH_CALLBACK_LOCALES) {
+      const html = renderOAuthCallbackPage(kind, locale);
+      assert.match(html, new RegExp(`^<!doctype html><html lang="${locale}">`, 'u'));
+      assert.match(html, new RegExp(`id="locale-${locale}" checked`, 'u'));
+      assert.doesNotMatch(html, /<script/iu);
+      assert.doesNotMatch(html, /\b(?:href|src)\s*=\s*["']https?:/iu);
+      for (const pillLocale of OAUTH_CALLBACK_LOCALES) {
+        assert.match(html, new RegExp(`for="locale-${pillLocale}"`, 'u'));
+        assert.match(html, new RegExp(`data-locale="${pillLocale}"`, 'u'));
+      }
+      if (kind === 'complete') {
+        assert.match(html, /class="status-box status-success" role="status"/u);
+        assert.doesNotMatch(html, /class="note-command"/u);
+      } else {
+        assert.match(html, /class="status-box status-error" role="alert"/u);
+        if (kind === 'not_found') {
+          assert.doesNotMatch(html, /class="note-command"/u);
+        } else {
+          assert.match(html, /<code class="note-command">tiangong-lca auth login<\/code>/u);
+        }
+      }
+    }
+  }
 });
 
 test('OAuth loopback redirect validation behaves identically from the built runtime', async () => {

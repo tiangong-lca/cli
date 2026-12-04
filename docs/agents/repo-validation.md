@@ -31,9 +31,9 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-11-29
-lastReviewedCommit: d9df4916c5ccb6363c947f483e7f00517f37a4d3
-lastReviewedNote: 'CLI #574: reviewed package.json homepage/keywords metadata and README public site links; validation and coverage contracts remain unchanged.'
+lastReviewedAt: 2026-12-04
+lastReviewedCommit: 289717c0f02aac24c1465fdf59eee8e238fef7b0
+lastReviewedNote: 'CLI #583: updated OAuth regression summary for Accept-Language negotiation, zero-JS language switching, and non-reflection on loopback callback HTML; validation and 100% coverage gates remain unchanged.'
 related:
   - ../../AGENTS.md
   - ../../.docpact/config.yaml
@@ -115,7 +115,7 @@ Ordinary maintenance tests retain complete PostgREST exact-count traversal, owne
 
 ## OAuth and public primitives
 
-OAuth regressions cover PKCE/state/exact loopback callbacks, private atomic session storage, token rotation before profile success, expiry and refresh locking, terminal rejection versus transient failures, concurrent state drift and safe redacted errors. Headless tokens require explicit complete targets, online identity checks and process-only caching. Credential, provider-message and session-path leakage is forbidden. [Live-account testing](live-case-testing.md) requires separate explicit authorization; deterministic gates contain no live account credentials.
+OAuth regressions cover PKCE/state/exact loopback callbacks, localized self-contained callback HTML (`Accept-Language` negotiation, zero-JS language switching, and non-reflection of untrusted query/path values), private atomic session storage, token rotation before profile success, expiry and refresh locking, terminal rejection versus transient failures, concurrent state drift and safe redacted errors. Headless tokens require explicit complete targets, online identity checks and process-only caching. Credential, provider-message and session-path leakage is forbidden. [Live-account testing](live-case-testing.md) requires separate explicit authorization; deterministic gates contain no live account credentials.
 
 Public receipt parsing retains exact safe fields and object identity. CommandSpec execution remains shell-free and bound artifacts are rehashed. Batch scheduling retains claim-time identity/content/policy/resource binding, bounded concurrency and timers, FIFO key ordering, fatal-claim closure, awaited event delivery and drainage of in-flight work. A canonical run directory remains one cross-process lock domain; changing identity cannot bypass it. Public-library architecture, declaration and ESM/CJS/bin consumer tests stay independent of business command cleanup. The core CLI runtime import closure excludes the Batch facade and scheduler; shared lock and public lock functions/errors retain identity and lock-domain behavior.
 
