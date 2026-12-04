@@ -13,9 +13,9 @@ whenToUpdate:
 checkPaths:
   - AGENTS.md
   - src/lib/**
-lastReviewedAt: 2026-11-28
-lastReviewedCommit: 4ec8e36fe2067a823c3850beb042d16e994bea30
-lastReviewedNote: 'CLI #568 reviewed published-only reference policy (#504), write evidence and unresolved target guards (#517), and canonical resulting-process metadata (#505).'
+lastReviewedAt: 2026-12-04
+lastReviewedCommit: 289717c0f02aac24c1465fdf59eee8e238fef7b0
+lastReviewedNote: 'CLI #583: reviewed styled and localized OAuth loopback callback HTML in src/lib/auth/oauth-loopback.ts; OAuth/PKCE, literal loopback, CSP, and session boundaries remain unchanged.'
 ---
 
 # Existing runtime safeguards

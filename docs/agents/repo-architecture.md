@@ -30,9 +30,9 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-11-29
-lastReviewedCommit: d9df4916c5ccb6363c947f483e7f00517f37a4d3
-lastReviewedNote: 'CLI #574: reviewed package.json homepage/keywords metadata and README public site links; architecture and public subpaths remain unchanged.'
+lastReviewedAt: 2026-12-04
+lastReviewedCommit: 289717c0f02aac24c1465fdf59eee8e238fef7b0
+lastReviewedNote: 'CLI #583: updated src/lib/auth/oauth-loopback.ts path-map role for self-contained localized OAuth callback HTML; architecture layers and public subpaths remain unchanged.'
 related:
   - ../../AGENTS.md
   - ../../.docpact/config.yaml
@@ -98,7 +98,7 @@ The stable launcher composes current command/application/adapter layers and the 
 | `src/batch.ts` | stable re-export facade for the supported batch package subpath |
 | `src/lib/batch/**` | bounded acyclic owners for batch types, contracts/errors, projection, scheduler runtime, attempts/recovery, and engine coordination |
 | `src/lib/auth/oauth-pkce.ts` | strict Supabase public-client authorize/token/refresh/UserInfo protocol with S256 PKCE and bounded responses |
-| `src/lib/auth/oauth-loopback.ts` | exact literal-loopback callback, state/code validation, and shell-free platform browser launch |
+| `src/lib/auth/oauth-loopback.ts` | exact literal-loopback callback, state/code validation, self-contained localized callback HTML (`en-US`/`zh-CN`/`de-DE`/`fr-FR` via `Accept-Language` and zero-JS CSS switching), and shell-free platform browser launch |
 | `src/lib/locks/**` | shared lock, lock identity/types/errors and state-file locking, independent of Batch scheduling |
 | `src/lib/{auth,config,transport}/` | identity/session, public configuration and remote protocol owners |
 | `src/lib/{dataset,validation,model,maintenance}/` | object content, scientific checks, model calculation and ordinary maintenance |

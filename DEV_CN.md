@@ -22,9 +22,9 @@ checkPaths:
   - src/**
   - scripts/**
   - .github/workflows/**
-lastReviewedAt: 2026-11-29
-lastReviewedCommit: d9df4916c5ccb6363c947f483e7f00517f37a4d3
-lastReviewedNote: 'CLI #574：复核 package.json 元数据与 README 公开站点链接更新；开发指南与运行契约保持不变。'
+lastReviewedAt: 2026-12-04
+lastReviewedCommit: 289717c0f02aac24c1465fdf59eee8e238fef7b0
+lastReviewedNote: 'CLI #583：复核 OAuth 本地回调页视觉与四语言支持改造；开发指南、认证边界与运行契约保持不变。'
 related:
   - AGENTS.md
   - .docpact/config.yaml
