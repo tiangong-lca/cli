@@ -23,7 +23,7 @@ checkPaths:
   - scripts/**
   - .github/workflows/**
 lastReviewedAt: 2026-12-06
-lastReviewedCommit: 63b86c90ccc508f083a32b7d605ea0f9f6816be8
+lastReviewedCommit: 5191e53fc7af323471c287334886e3498ca11047
 lastReviewedNote: 'CLI #588：更新 auth login 身份防护、session-store 拆分、离线 process admit、单进程 batch-apply、--json stdout 错误一致性及维护只读刷新/自适应分页说明。'
 related:
   - AGENTS.md

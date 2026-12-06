@@ -31,7 +31,7 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-06
-lastReviewedCommit: 63b86c90ccc508f083a32b7d605ea0f9f6816be8
+lastReviewedCommit: 5191e53fc7af323471c287334886e3498ca11047
 lastReviewedNote: 'CLI #588: documented session-store extraction, auth login identity verification, complete --help --json metadata/unknown-command suggestions, --json stdout error parity, offline process admit, single-process batch-apply, and read-only maintenance token refresh and adaptive pagination.'
 related:
   - ../../AGENTS.md

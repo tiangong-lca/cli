@@ -32,7 +32,7 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-06
-lastReviewedCommit: 63b86c90ccc508f083a32b7d605ea0f9f6816be8
+lastReviewedCommit: 5191e53fc7af323471c287334886e3498ca11047
 lastReviewedNote: 'CLI #588: added validation notes for auth login hardening, help/unknown-command/--json error parity, offline process admit, single-process batch-apply, maintenance read-only token refresh, and adaptive pagination; 100% coverage and four-platform gate remain unchanged.'
 related:
   - ../../AGENTS.md
