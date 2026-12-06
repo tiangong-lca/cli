@@ -26,9 +26,8 @@ type UnsafePublicOwnershipOverrides = Extract<
   'host' | 'now' | 'pid'
 >;
 type PublicRunLockOptionsHideOwnershipOverrides = AssertNever<UnsafePublicOwnershipOverrides>;
-const publicRunLockOptionsHideOwnershipOverrides: PublicRunLockOptionsHideOwnershipOverrides =
+const _publicRunLockOptionsHideOwnershipOverrides: PublicRunLockOptionsHideOwnershipOverrides =
   undefined as never;
-void publicRunLockOptionsHideOwnershipOverrides;
 
 test('batch run-lock paths are canonical and run-directory-bound', () => {
   const runPath = path.join(os.tmpdir(), 'batch-run-lock-path');

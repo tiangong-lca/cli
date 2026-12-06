@@ -21,8 +21,8 @@ checkPaths:
   - .oxlintrc.json
   - src/**
   - test/**
-lastReviewedAt: 2026-12-06
-lastReviewedCommit: 5859ea0a69da4623d8d9e4bc3666b7b8b41ff9de
+lastReviewedAt: 2026-12-07
+lastReviewedCommit: db2df0737d4625b7faa41abe24a74a179b006f6e
 lastReviewedNote: 'CLI #588：补充 auth login 身份防护、--help --json 与 --json stdout 错误一致性、离线 process admit、单进程 batch-apply 以及维护只读刷新与自适应分页实现说明。'
 related:
   - ../AGENTS.md
