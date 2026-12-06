@@ -252,6 +252,10 @@ test('OAuth login runs real PKCE/loopback/token flow and persists a private rota
       expiresAt: 1_788_138_000,
       grantedScopes: ['email', 'openid', 'profile'],
       sessionCache: 'private-file',
+      identity: {
+        userId: USER_ID,
+        emailRedacted: 'oa****@example.com',
+      },
     });
     assert.equal(JSON.stringify(receipt).includes('oauth-access'), false);
     assert.equal(JSON.stringify(receipt).includes('oauth@example.com'), false);

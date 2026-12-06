@@ -3,7 +3,10 @@ import { result, CommandInputError, type CommandIO } from '../shared/command-res
 import { attachReplyTemplate, renderResult } from '../shared/command-presentation.js';
 import { writeCommandOutput } from '../shared/command-files.js';
 import { commandFailure } from '../shared/command-errors.js';
+import { commandErrorCategories } from '../shared/command-error-categories.js';
 import { isObject } from '../application/dataset-types.js';
+import { redactEmail } from '../lib/auth/credential-safety.js';
+import { suggestionNextActions } from './command-suggestions.js';
 
 const actions = ['login', 'status', 'whoami', 'identity-receipt', 'doctor-auth', 'logout'];
 export async function runAuthCommand(
@@ -24,6 +27,7 @@ export async function runAuthCommand(
       ...(['login', 'whoami', 'doctor-auth', 'identity-receipt'].includes(action ?? '')
         ? ['timeout-ms']
         : []),
+      ...(action === 'login' ? ['expect-email', 'expect-user-id', 'prompt-login'] : []),
       ...(action === 'identity-receipt' ? ['expected-project-ref', 'expected-user-id'] : []),
     ];
     let parsed: ReturnType<typeof parseArgs>;
@@ -37,7 +41,7 @@ export async function runAuthCommand(
           allowed.map((name) => [
             name,
             {
-              type: ['help', 'json', 'force'].includes(name) ? 'boolean' : 'string',
+              type: ['help', 'json', 'force', 'prompt-login'].includes(name) ? 'boolean' : 'string',
               ...(name === 'help' ? { short: 'h' } : {}),
             },
           ]),
@@ -79,10 +83,10 @@ export async function runAuthCommand(
         stderr: '',
       };
     }
-    if (flags.force && !flags.output)
+    if (flags.force && !flags.output && action !== 'login')
       throw new CommandInputError('OUTPUT_REQUIRED', '--force requires --output.');
     const forwarded = Object.entries(flags)
-      .filter(([name]) => !['output', 'force'].includes(name))
+      .filter(([name]) => name !== 'output' && (name !== 'force' || action === 'login'))
       .flatMap(([name, value]) => (value === true ? [`--${name}`] : [`--${name}`, String(value)]));
     // Existing OAuth, PKCE, exact identity receipts and private session helpers remain authoritative.
     const response = await execute([action, ...forwarded]);
@@ -110,9 +114,15 @@ export async function runAuthCommand(
       ? null
       : typeof identity.user_id === 'string'
         ? identity.user_id
-        : live.onlineVerified === true && typeof live.actorId === 'string'
-          ? live.actorId
-          : null;
+        : typeof identity.userId === 'string'
+          ? identity.userId
+          : live.onlineVerified === true && typeof live.actorId === 'string'
+            ? live.actorId
+            : null;
+    const emailRedacted =
+      typeof identity.emailRedacted === 'string' && identity.emailRedacted
+        ? identity.emailRedacted
+        : null;
     value.context = {
       environment:
         project.project_base_url ?? payload.projectBaseUrl ?? live.origin ?? configuredOrigin,
@@ -123,6 +133,13 @@ export async function runAuthCommand(
           ? { expectedProjectRef: flags['expected-project-ref'] }
           : {}),
         ...(flags['expected-user-id'] ? { expectedUserId: flags['expected-user-id'] } : {}),
+        ...(flags['expect-email']
+          ? { expectEmailRedacted: redactEmail(String(flags['expect-email'])) }
+          : {}),
+        ...(flags['expect-user-id'] ? { expectUserId: flags['expect-user-id'] } : {}),
+        ...(flags['prompt-login'] || (action === 'login' && flags.force)
+          ? { promptLogin: true }
+          : {}),
       },
       observation: {
         source: localOnly
@@ -159,7 +176,9 @@ export async function runAuthCommand(
             ? 'Selected local session was already absent; remote authorization was not revoked.'
             : 'Selected local session removed; remote authorization was not revoked.'
           : action === 'login'
-            ? 'Selected session established through the existing OAuth flow.'
+            ? emailRedacted
+              ? `Selected session established through the existing OAuth flow (${emailRedacted}).`
+              : 'Selected session established through the existing OAuth flow.'
             : 'Selected identity operation completed; business authorization remains service-owned.';
     if (response.exitCode) {
       value.status = 'failed';
@@ -171,7 +190,9 @@ export async function runAuthCommand(
       // Unstructured failure text is not an identity receipt or a safe public diagnostic.
       if (payload.error) value.data = { receipt: { error: { code } } };
       value.error = {
-        category: response.exitCode === 2 ? 'input' : 'authentication',
+        category:
+          commandErrorCategories.get(code) ??
+          (response.exitCode === 2 ? 'input' : 'authentication'),
         code,
         message: value.summary,
       };
@@ -230,6 +251,13 @@ export async function runAuthCommand(
     value.summary = failure.message;
     value.error = { category: failure.category, code: failure.code, message: failure.message };
     value.nextActions = [
+      ...(action && !actions.includes(action)
+        ? suggestionNextActions(
+            action,
+            actions,
+            (candidate) => `tiangong-lca auth ${candidate} --help --json`,
+          )
+        : []),
       {
         description: 'Inspect the authentication contract.',
         command: 'tiangong-lca auth --help --json',

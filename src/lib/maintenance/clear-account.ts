@@ -319,14 +319,14 @@ async function fetchTableRows(options: {
     table: options.table,
     requestedPageSize: options.pageSize,
     rowIdentity: (row: DatasetMaintenanceClearAccountRow) => `${row.id!}\u0000${row.version!}`,
-    fetchPage: async (offset) => {
+    fetchPage: async (offset, currentPageSize) => {
       const capability = resolveDataApiCapability({
         kind: 'relation',
         name: options.table,
       });
       const url = buildTableFilterUrl(options);
       url.searchParams.set('order', 'id.asc,version.asc');
-      url.searchParams.set('limit', String(options.pageSize));
+      url.searchParams.set('limit', String(currentPageSize));
       url.searchParams.set('offset', String(offset));
 
       const sourceUrl = url.toString();

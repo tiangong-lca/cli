@@ -22,6 +22,7 @@ export function runDatasetHelp(args: string[]): CommandIO {
       sharedDiscovery: ['classification children', 'classification path'],
       packageTools: ['import-lca convert'],
       maintenance: ['plan', 'apply', 'verify', 'clear-account'],
+      batchApply: ['dataset batch-apply --manifest <path>'],
       effects:
         'Help is read-only. Inspect an action help for exact inputs, service semantics and recovery.',
     };
@@ -33,7 +34,7 @@ export function runDatasetHelp(args: string[]): CommandIO {
             .map(([type, actions]) => `${type}: ${actions.join(' | ')}`)
             .join(
               '\n',
-            )}\n\nShared discovery: dataset classification children | path\nPackage tools: dataset import-lca convert\nMaintenance: dataset maintenance plan | apply | verify | clear-account\n\nUse dataset <type> <action> --help --json for inputs, effects, outputs and limits.\n`,
+            )}\n\nShared discovery: dataset classification children | path\nBatch writes: dataset batch-apply --manifest <path> [--concurrency 1..8] [--checkpoint <path>] [--dry-run] [--readback]\nPackage tools: dataset import-lca convert\nMaintenance: dataset maintenance plan | apply | verify | clear-account\n\nUse dataset <type> <action> --help --json for inputs, effects, outputs and limits.\n`,
       stderr: '',
     };
   } catch {
@@ -55,6 +56,7 @@ export const flags: Record<CanonicalDatasetAction, string[]> = {
   contract: ['include'],
   'list-references': ['id', 'version', 'input', 'limit', 'cursor'],
   validate: ['input', 'checks', 'reference-documents'],
+  admit: ['input', 'reference-documents', 'allow-unknown-annual'],
   diff: ['input'],
   patch: ['input'],
   'translations extract': ['input'],
@@ -89,6 +91,13 @@ export const requestShapes: Partial<Record<CanonicalDatasetAction, unknown>> = {
     content: 'canonical dataset JSON in --input',
     referenceDocuments:
       'optional --reference-documents JSON object {documents: [...]} of exact Flow documents to check every exchange name and FlowProperty/UnitGroup documents for annual evidence',
+  },
+  admit: {
+    input: 'single Process JSON/JSONL file or directory of Process JSON/JSONL files',
+    referenceDocuments:
+      'optional --reference-documents JSON file or directory of exact Flow, FlowProperty, and UnitGroup documents',
+    allowUnknownAnnual:
+      'optional --allow-unknown-annual opt-in for process-metadata-unknown-annual.v1 (annualSupplyOrProductionVolume: [], emits ruleVerification: false without fabricating quantities)',
   },
   create: {
     id: 'UUID',
@@ -216,6 +225,8 @@ function actionExample(type: DatasetType, action: CanonicalDatasetAction): strin
     case 'validate':
     case 'list-references':
       return `${command} --input content.json --json`;
+    case 'admit':
+      return `${command} --input ./processes --reference-documents ./references.json --json`;
     case 'create':
     case 'save':
     case 'delete':
@@ -262,15 +273,17 @@ export function help(type: DatasetType, action?: CanonicalDatasetAction) {
     defaults:
       action === 'validate'
         ? { checks: type === 'lciamethod' ? ['schema'] : ['schema', 'business'] }
-        : action === 'search'
-          ? { limit: 20, scope: 'current-user' }
-          : action && ['list', 'versions', 'list-references'].includes(action)
-            ? { limit: 20 }
-            : action === 'statistics'
-              ? { scope: 'visible', groupBy: ['state'], maxRows: 10000 }
-              : action && ['create', 'save', 'delete', 'upload-attachments'].includes(action)
-                ? { dryRun: false }
-                : {},
+        : action === 'admit'
+          ? { allowUnknownAnnual: false }
+          : action === 'search'
+            ? { limit: 20, scope: 'current-user' }
+            : action && ['list', 'versions', 'list-references'].includes(action)
+              ? { limit: 20 }
+              : action === 'statistics'
+                ? { scope: 'visible', groupBy: ['state'], maxRows: 10000 }
+                : action && ['create', 'save', 'delete', 'upload-attachments'].includes(action)
+                  ? { dryRun: false }
+                  : {},
     limitations:
       action === 'calculate'
         ? [
@@ -296,9 +309,13 @@ export function help(type: DatasetType, action?: CanonicalDatasetAction) {
                   ? [
                       'Remote reference relationship checks require independently selected evidence.',
                     ]
-                  : action && ['create', 'save', 'delete'].includes(action)
-                    ? ['Unavailable server protections fail explicitly before mutation.']
-                    : [],
+                  : action === 'admit'
+                    ? [
+                        'Strictly offline with zero network calls. Evaluates schema, content hygiene, flow-name admission (against --reference-documents), batch duplicate/version collisions, and annualSupplyOrProductionVolume. --allow-unknown-annual enables process-metadata-unknown-annual.v1 only for explicit [] and emits ruleVerification: false.',
+                      ]
+                    : action && ['create', 'save', 'delete'].includes(action)
+                      ? ['Unavailable server protections fail explicitly before mutation.']
+                      : [],
     errors: {
       0: 'completed or accepted',
       1: 'business failure, partial/incomplete or unknown result',

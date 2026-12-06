@@ -7,6 +7,7 @@ export type ProcessSemanticContext = {
   reference_documents?: readonly JsonObject[];
   /** Complete exact Flow documents; identity, type and hash are recomputed on every admission. */
   flow_documents?: readonly JsonObject[];
+  allow_unknown_annual?: boolean;
   candidate_sha256?: string;
   allocation_transformation?: JsonObject;
   invalid_bindings?: string[];

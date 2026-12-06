@@ -69,8 +69,12 @@ function renderAuthLoginHelp(): string {
   tiangong-lca auth login [options]
 
 Options:
-  --timeout-ms <n>  Browser callback timeout 1..${OAUTH_LOGIN_TIMEOUT_MAX_MS} ms (default: 180000)
-  --json            Print compact JSON; default output is pretty JSON
+  --expect-email <email>  Require the authenticated account email (case-insensitive) and pass login_hint + prompt=login
+  --expect-user-id <uuid> Require the authenticated account user ID (canonical UUID) and pass prompt=login
+  --prompt-login          Include prompt=login so the provider asks for explicit account confirmation
+  --force                 Force prompt=login (and permit replacing --output when paired with --output)
+  --timeout-ms <n>        Browser callback timeout 1..${OAUTH_LOGIN_TIMEOUT_MAX_MS} ms (default: 180000)
+  --json                  Print compact JSON; default output is pretty JSON
   -h, --help
 
 Official Production requires no environment configuration. Run auth login directly.
@@ -84,9 +88,10 @@ Optional env:
   TIANGONG_LCA_OAUTH_REDIRECT_URI (default: exact registered 127.0.0.1 callback)
   TIANGONG_LCA_SESSION_FILE
 
-The CLI binds only 127.0.0.1, opens the system browser without a shell, verifies state and S256
-PKCE, and atomically writes access/rotating refresh tokens to a private session file. It never
-accepts a username, password, authorization code, access token, or refresh token as an argv value.
+The CLI binds only 127.0.0.1, prints the authorization URL to stderr before opening the system browser
+without a shell, verifies state and S256 PKCE, enforces any --expect-email / --expect-user-id match
+before persisting, and atomically writes access/rotating refresh tokens to a private session file. It
+never accepts a username, password, authorization code, access token, or refresh token as an argv value.
 `.trim();
 }
 
@@ -189,6 +194,10 @@ function parseAuthLoginFlags(args: string[]): {
   help: boolean;
   json: boolean;
   timeoutMs: number;
+  expectEmail: string | null;
+  expectUserId: string | null;
+  promptLogin: boolean;
+  force: boolean;
 } {
   const parsed = parseArgs({
     args,
@@ -198,6 +207,10 @@ function parseAuthLoginFlags(args: string[]): {
     options: {
       help: { type: 'boolean', short: 'h' },
       json: { type: 'boolean' },
+      force: { type: 'boolean' },
+      'prompt-login': { type: 'boolean' },
+      'expect-email': { type: 'string' },
+      'expect-user-id': { type: 'string' },
       'timeout-ms': { type: 'string' },
     },
   });
@@ -219,6 +232,12 @@ function parseAuthLoginFlags(args: string[]): {
     help: Boolean(parsed.values.help),
     json: Boolean(parsed.values.json),
     timeoutMs,
+    expectEmail:
+      typeof parsed.values['expect-email'] === 'string' ? parsed.values['expect-email'] : null,
+    expectUserId:
+      typeof parsed.values['expect-user-id'] === 'string' ? parsed.values['expect-user-id'] : null,
+    promptLogin: Boolean(parsed.values['prompt-login']),
+    force: Boolean(parsed.values.force),
   };
 }
 
@@ -389,6 +408,9 @@ export async function executeAuthService(
         runtime: requireSupabaseRestRuntime(deps.env),
         fetchImpl: deps.fetchImpl,
         loginTimeoutMs: authFlags.timeoutMs,
+        ...(authFlags.expectEmail !== null ? { expectEmail: authFlags.expectEmail } : {}),
+        ...(authFlags.expectUserId !== null ? { expectUserId: authFlags.expectUserId } : {}),
+        ...(authFlags.promptLogin || authFlags.force ? { promptLogin: true } : {}),
       });
       return { exitCode: 0, stdout: stringifyJson(receipt, authFlags.json), stderr: '' };
     }

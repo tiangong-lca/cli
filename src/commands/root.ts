@@ -29,7 +29,8 @@ Dataset discovery and content:
   diff | patch | translations extract/apply
   create | save | delete (type-specific, existing service safeguards)
   model graph | model build-resulting-process (alias aggregate)
-  process statistics | source upload-attachments
+  process admit | process statistics | source upload-attachments
+  dataset batch-apply --manifest <path> [--concurrency 1..8] [--checkpoint <path>] [--dry-run] [--readback]
   Actions are type-specific. Use dataset <type> <action> --help --json.
 
 Retained tools:
@@ -42,11 +43,16 @@ Runtime support:
   pcr        snapshot ensure | snapshot status | exec
 
 Examples:
+  tiangong-lca auth login --expect-email user@example.com --prompt-login --json
   tiangong-lca auth whoami --json
   tiangong-lca auth identity-receipt --json
   tiangong-lca dataset flow search --query electricity --json
   tiangong-lca dataset process get --id <id> --version <version> --output process.json --json
   tiangong-lca dataset process validate --input process.json --json
+  tiangong-lca dataset process admit --input ./processes --reference-documents ./references.json --json
+  tiangong-lca dataset batch-apply --manifest ./manifest.json --concurrency 4 --checkpoint ./checkpoint.json --dry-run --json
+  tiangong-lca dataset maintenance plan --scope ./scope.json --operation delete_drafts --out-dir ./plan --json
+  tiangong-lca dataset import-lca convert --input ./source.zip --output-dir ./imported --json
   tiangong-lca dataset model aggregate --help --json
   tiangong-lca review --help --json
 

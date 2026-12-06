@@ -1,4 +1,7 @@
-import { ANNUAL_PERIOD_PATTERN } from './process-annual-projection.js';
+import {
+  ANNUAL_PERIOD_PATTERN,
+  isExplicitUnknownAnnualSupply,
+} from './process-annual-projection.js';
 import type { JsonObject } from '../dataset/local.js';
 import { datasetRoot, firstNonEmpty, isRecord } from '../dataset/json.js';
 
@@ -150,6 +153,7 @@ function collectCommissionerIssue(root: JsonObject): ProcessRequiredFieldIssue |
 
 export function collectProcessRequiredFieldIssues(
   payload: JsonObject,
+  options: { allowUnknownAnnual?: boolean } = {},
 ): ProcessRequiredFieldIssue[] {
   const root = datasetRoot(payload, 'process');
   const modelling = isRecord(root.modellingAndValidation) ? root.modellingAndValidation : {};
@@ -194,7 +198,10 @@ export function collectProcessRequiredFieldIssues(
   }
 
   const annualSupply = dataSources.annualSupplyOrProductionVolume;
-  if (isValidAnnualSupplyVolume(annualSupply)) {
+  if (
+    isValidAnnualSupplyVolume(annualSupply) ||
+    (options.allowUnknownAnnual === true && isExplicitUnknownAnnualSupply(annualSupply))
+  ) {
     return issues;
   }
 
