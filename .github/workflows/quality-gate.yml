@@ -20,6 +20,7 @@ on:
       - pnpm-workspace.yaml
       - .npmrc
       - .nvmrc
+      - .prettierignore
       - .github/dependabot.yml
       - .github/workflows/**
       - scripts/ci/run-quality-gate.mjs
