@@ -13,9 +13,9 @@ whenToUpdate:
 checkPaths:
   - README.md
   - src/commands/**
-lastReviewedAt: 2026-12-04
-lastReviewedCommit: 7a9adbd97539deaf871bbdc882420f93a12ac079
-lastReviewedNote: 'CLI #585：复核 0.4.6 仅版本号发布、保持依赖锁文件不变及既有安装包、四平台门禁与发布验签契约。'
+lastReviewedAt: 2026-12-06
+lastReviewedCommit: 63b86c90ccc508f083a32b7d605ea0f9f6816be8
+lastReviewedNote: 'CLI #588：更新 auth login 身份校验与 URL 输出、--help --json 完整元数据、未知命令建议与 --json stdout 错误一致性、离线 dataset process admit 与单进程 dataset batch-apply 说明。'
 ---
 
 # TianGong LCA CLI
@@ -56,7 +56,7 @@ tiangong-lca auth login
 tiangong-lca auth whoami --json
 ```
 
-下列示例使用类型化 Dataset 接口。官方环境登录使用浏览器 OAuth。短期令牌只能通过受支持的秘密环境边界注入，不写入命令参数。身份、权限和配置说明见[认证设计](docs/interfaces/identity.md)及安装版本的 `auth --help`。
+下列示例使用类型化 Dataset 接口。官方环境登录使用浏览器 OAuth：`auth login` 在等待回调前向 `stderr` 输出授权链接，支持 `--expect-email`、`--expect-user-id` 与 `--prompt-login`（向授权请求附加 `prompt=login` 与 `login_hint`），写入本地会话前校验已登录身份并在不匹配时快速失败（`AUTH_ACCOUNT_MISMATCH`），结果仅展示脱敏身份。短期令牌只能通过受支持的秘密环境边界注入，不写入命令参数。身份、权限和配置说明见[认证设计](docs/interfaces/identity.md)及安装版本的 `auth --help`。
 
 ## 能力组织
 
@@ -75,11 +75,13 @@ tiangong-lca auth whoami --json
 tiangong-lca dataset process get --help --json
 tiangong-lca dataset process get --id <process-id> --version <version> --output process.json --json
 tiangong-lca dataset process validate --input process.json --output validation.json --json
+tiangong-lca dataset process admit --input ./processes --reference-documents flows.json --json
+tiangong-lca dataset batch-apply --manifest ./ops.jsonl --concurrency 4 --checkpoint ./batch.checkpoint.json --json
 ```
 
 `get` 必须显式选择精确版本或 `latest`，精确版本不存在时不回退。`--output` 保存完整内容，默认拒绝覆盖已有文件。未指定输出文件时 JSON 包含完整内容；人类输出只呈现摘要。
 
-`validate` 接收单个规范对象内容，复用现有结构、业务、多语言和适用分配检查；显式 `--checks references` 执行现有远程精确引用准入校验。报告区分实际检查与未覆盖的科学适用性和跨对象定量一致性。LCIA Method 仅支持契约和 schema 校验。
+`validate` 接收单个规范对象内容，复用现有结构、业务、多语言和适用分配检查；显式 `--checks references` 执行现有远程精确引用准入校验。离线 `dataset process admit` 零网络评估单个文件或目录的 schema、内容卫生、对照 `--reference-documents` 的 Flow 名称准入、批内重复 `(id, version)` 冲突及年度量，并在一份汇总报告中列出全部发现；显式传入 `--allow-unknown-annual` 时对 `annualSupplyOrProductionVolume: []` 启用 `process-metadata-unknown-annual.v1`（输出诚实的 `ruleVerification: false` 且不虚构数值），未传入时保持默认严格校验不变。单进程 `dataset batch-apply --manifest` 在保持连接复用的单一 Node 进程内按清单执行 `create`/`save`/`delete`，提供可恢复私有 checkpoint（跳过已完成项并阻断未知派发项）、`save` 强制服务端 CAS（`expectedJsonOrdered`）及可选 `--readback` 写后核验。报告区分实际检查与未覆盖的科学适用性和跨对象定量一致性。LCIA Method 仅支持契约和 schema 校验。
 
 Flow 业务校验按声明的内部 ID 唯一定位参考属性，要求所有属性因子为有限正数、参考因子精确等于十进制 1。`create/save` 在派发前执行相同检查；校验只报告具体字段问题，不自动归一化或修改数据。详见 [Flow 约束](docs/interfaces/datasets/flows.md#业务约束)。
 
@@ -116,7 +118,7 @@ tiangong-lca report render --input report.json --output report.html --json
 
 结果发布身份和分页由 CLI 内部管理；调用方不提供 hash。完整 LCI 写入文件，终端只返回摘要。存在多个结果时用 `--result-id` 明确选择；读取不会触发计算。`--max-items` 调整本次读取预算，默认 100000。
 
-普通 `--help` 返回可读文本，`--help --json` 返回实际动作的机器契约、默认值与限制。新入口的 JSON 返回业务结果、完整性和上下文。下一步提示仅包含说明与可选命令，回复模板为安装包中的 Markdown 路径。大校验报告可通过 `--output` 保存；终端只显示有界摘要。缺少模板时仍保留真实业务结果。
+普通 `--help` 返回可读文本，`--help --json` 返回完整的命令元数据、可复制示例、实际动作的机器契约、默认值与限制。对未知且非已退役的命令/动作，`nextActions` 给出确定性的最相近命令建议；以 `--json` 调用的活跃命令出错时会在 `stdout` 输出结构化 JSON 错误（已退役入口仍保持空 `stdout` 与 `UNKNOWN_COMMAND`）。新入口的 JSON 返回业务结果、完整性和上下文。下一步提示仅包含说明与可选命令，回复模板为安装包中的 Markdown 路径。大校验报告可通过 `--output` 保存；终端只显示有界摘要。缺少模板时仍保留真实业务结果。
 
 安装包入口支持 macOS ARM64、Linux glibc x64/ARM64、Windows x64，要求明确选择与当前平台匹配的可信本地包。已有引擎也可通过 `--engine <executable> --static-cache <directory>` 配置；`setup model-calculation --check` 检查保存的环境。发布包覆盖上述四个平台；Linux 包要求 glibc 2.39 或更新版本。包内包含原生依赖、方法缓存与组件许可，同一发布提供对应源码和各平台验收记录。
 

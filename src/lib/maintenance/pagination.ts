@@ -167,11 +167,32 @@ export function parseExactContentRange(
   return { start, end, total };
 }
 
+const DEFAULT_ADAPTIVE_MIN_PAGE_SIZE = 50;
+const DEFAULT_MAX_ADAPTIVE_RETRIES = 6;
+const TRANSIENT_HTTP_STATUSES = new Set([521, 502, 503, 504]);
+
+export function isTransientPaginationError(error: unknown): boolean {
+  if (error instanceof CliError) {
+    if (error.code === 'DATASET_MAINTENANCE_SNAPSHOT_INCOMPLETE') return false;
+    if (
+      isRecord(error.details) &&
+      typeof error.details.status === 'number' &&
+      TRANSIENT_HTTP_STATUSES.has(error.details.status)
+    ) {
+      return true;
+    }
+    return /\bHTTP (?:521|502|503|504)\b/u.test(error.message);
+  }
+  return error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
+}
+
 export async function fetchCompletePostgrestPages<T>(options: {
   table: string;
   requestedPageSize: number;
-  fetchPage: (offset: number) => Promise<DatasetMaintenancePage<T>>;
+  fetchPage: (offset: number, pageSize: number) => Promise<DatasetMaintenancePage<T>>;
   rowIdentity: (row: T) => string | null;
+  minPageSize?: number;
+  maxAdaptiveRetries?: number;
 }): Promise<{
   rows: T[];
   source_urls: string[];
@@ -184,9 +205,32 @@ export async function fetchCompletePostgrestPages<T>(options: {
   let pagesFetched = 0;
   let effectivePageSize = 0;
   let previousIdentity: string | null = null;
+  let currentPageSize = options.requestedPageSize;
+  const minPageSize = Math.min(
+    options.requestedPageSize,
+    Math.max(1, options.minPageSize ?? DEFAULT_ADAPTIVE_MIN_PAGE_SIZE),
+  );
+  const maxAdaptiveRetries = options.maxAdaptiveRetries ?? DEFAULT_MAX_ADAPTIVE_RETRIES;
 
   while (true) {
-    const page = await options.fetchPage(offset);
+    let page: DatasetMaintenancePage<T>;
+    let retries = 0;
+    while (true) {
+      try {
+        page = await options.fetchPage(offset, currentPageSize);
+        break;
+      } catch (error) {
+        if (
+          !isTransientPaginationError(error) ||
+          retries >= maxAdaptiveRetries ||
+          currentPageSize <= minPageSize
+        ) {
+          throw error;
+        }
+        retries += 1;
+        currentPageSize = Math.max(minPageSize, Math.floor(currentPageSize / 2));
+      }
+    }
     pagesFetched += 1;
     sourceUrls.push(page.source_url);
     effectivePageSize = Math.max(effectivePageSize, page.rows.length);
@@ -240,7 +284,7 @@ export async function fetchCompletePostgrestPages<T>(options: {
     }
 
     if (
-      page.rows.length > options.requestedPageSize ||
+      page.rows.length > currentPageSize ||
       range.start !== offset ||
       range.end !== offset + page.rows.length - 1
     ) {

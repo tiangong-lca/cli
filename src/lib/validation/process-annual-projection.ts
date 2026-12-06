@@ -3,6 +3,7 @@ import { sha256Json } from '../platform/canonical-json-hash.js';
 import { list, record, resolveProcessReferenceUnit } from './process-reference-unit.js';
 
 type Json = Record<string, unknown>;
+export const PROCESS_UNKNOWN_ANNUAL_POLICY = 'process-metadata-unknown-annual.v1' as const;
 const SOURCES = 'processDataSet.modellingAndValidation.dataSourcesTreatmentAndRepresentativeness';
 const FIELD = `${SOURCES}.annualSupplyOrProductionVolume`;
 const METHOD = `${SOURCES}.dataTreatmentAndExtrapolationsPrinciples`;
@@ -56,6 +57,9 @@ export function decimalIdentity(text: string): string | null {
   const all = (integer + fraction).replace(/^0+/u, '');
   return `${digits}e${Number(exponent) - fraction.length + all.length - digits.length}`;
 }
+export function isExplicitUnknownAnnualSupply(value: unknown): boolean {
+  return Array.isArray(value) && value.length === 0;
+}
 export function annualProjectionRequired(payload: Json): boolean {
   const root = datasetRoot(payload, 'process');
   const values = localized(
@@ -64,13 +68,30 @@ export function annualProjectionRequired(payload: Json): boolean {
   );
   return !!values?.some((x) => QUANTITY.test(x.text) && !ANNUAL_PERIOD_PATTERN.test(x.text));
 }
-export function analyzeProcessAnnualVolume(payload: Json, documents: readonly Json[] = []) {
+export function analyzeProcessAnnualVolume(
+  payload: Json,
+  documents: readonly Json[] = [],
+  options: { allowUnknownAnnual?: boolean } = {},
+) {
   const root = datasetRoot(payload, 'process');
   const sources = record(
     record(root.modellingAndValidation).dataSourcesTreatmentAndRepresentativeness,
   );
-  const values = localized(sources.annualSupplyOrProductionVolume);
   const candidate_sha256 = sha256Json(payload);
+  if (
+    options.allowUnknownAnnual === true &&
+    isExplicitUnknownAnnualSupply(sources.annualSupplyOrProductionVolume)
+  ) {
+    return {
+      status: 'accepted_unknown' as const,
+      policy: PROCESS_UNKNOWN_ANNUAL_POLICY,
+      representation: 'unknown_annual_opt_in' as const,
+      ruleVerification: false as const,
+      candidate_sha256,
+      issues: [] as Array<{ code: string; message: string; path: string }>,
+    };
+  }
+  const values = localized(sources.annualSupplyOrProductionVolume);
   const result = (
     status: 'passed' | 'failed' | 'unresolved' | 'not_applicable',
     code?: string,

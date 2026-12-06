@@ -22,9 +22,9 @@ checkPaths:
   - src/**
   - scripts/**
   - .github/workflows/**
-lastReviewedAt: 2026-12-04
-lastReviewedCommit: 7a9adbd97539deaf871bbdc882420f93a12ac079
-lastReviewedNote: 'CLI #585：复核 0.4.6 仅版本号发布与不变的锁文件及发布契约；开发指南与运行契约保持不变。'
+lastReviewedAt: 2026-12-06
+lastReviewedCommit: 63b86c90ccc508f083a32b7d605ea0f9f6816be8
+lastReviewedNote: 'CLI #588：更新 auth login 身份防护、session-store 拆分、离线 process admit、单进程 batch-apply、--json stdout 错误一致性及维护只读刷新/自适应分页说明。'
 related:
   - AGENTS.md
   - .docpact/config.yaml
@@ -53,7 +53,7 @@ pnpm dev
 
 ## 命令与模块
 
-数据能力使用 `dataset <type> <action>`，审核使用 `review <action>`。`create` 和 `save` 是不同写入意图，查询必须明确选择精确版本或 `latest`。本地修改、校验、Model 结果生成和 Source 附件传输不自动保存对象。`dataset model aggregate` 保留为 `build-resulting-process` 的正式别名。
+数据能力使用 `dataset <type> <action>`（含离线批量准入 `dataset process admit` 与单进程清单执行 `dataset batch-apply`），审核使用 `review <action>`。`create` 和 `save` 是不同写入意图，查询必须明确选择精确版本或 `latest`。本地修改、校验、Model 结果生成和 Source 附件传输不自动保存对象。`dataset model aggregate` 保留为 `build-resulting-process` 的正式别名。
 
 旧 `search/flow/process/lifecyclemodel/qa/publish` 以及通用 Dataset 工作流入口已经删除；它们返回 `UNKNOWN_COMMAND`，不执行转接。普通维护、分类维护、Study、Release、admin、runtime/PCR 和文件包工具按独立契约保留。准确范围见[能力对照](docs/analysis/cli-interface-comparison.md#旧入口处置与保留边界)。
 
@@ -63,7 +63,7 @@ pnpm dev
 
 配置项说明见 `.env.example`；启动过程由 `src/main.ts`、`src/lib/config/dotenv.ts` 和 `src/lib/config/env.ts` 负责。Runtime 命令不加载项目 `.env`。官方公共 OAuth 配置可使用默认值，自定义环境必须提供完整且匹配的配置，不能混用默认身份或目标。
 
-交互登录使用 OAuth/PKCE；headless 访问只通过获准的环境或秘密注入边界使用短期令牌，不持久化或自动刷新。令牌、密码、授权码及私有会话不得进入 argv、日志、fixture、产物或 Git。Auth 的在线身份回执放在 `data.receipt`，`--output` 可保存原始安全回执。`doctor` 的本地观察和显式在线健康检查不代表账号业务权限。
+交互登录使用 OAuth/PKCE（会话存储拆分于 `src/lib/auth/session-store.ts`）；`auth login` 支持 `--expect-email`、`--expect-user-id` 与 `--prompt-login`，在等待回调前将授权 URL 输出至 `stderr`，并在落盘前对期望身份执行失败关闭校验（`AUTH_ACCOUNT_MISMATCH`），仅输出脱敏身份。headless 访问只通过获准的环境或秘密注入边界使用短期令牌，不持久化或自动刷新。令牌、密码、授权码及私有会话不得进入 argv、日志、fixture、产物或 Git。Auth 的在线身份回执放在 `data.receipt`，`--output` 可保存原始安全回执。`doctor` 的本地观察和显式在线健康检查不代表账号业务权限。
 
 ```bash
 node bin/tiangong-lca.js doctor --json
@@ -89,4 +89,4 @@ pnpm prepush:gate
 
 发布流程由[发布手册](docs/release-runbook.md)与[发布配置](docs/release-setup.md)维护。软件源码、版本发布、下游采用和 workspace 集成是独立状态；下游升级在 CLI Release 后分别进行。
 
-业务写入的明确拒绝和未知结果分别验证；相同请求身份返回已记录的原拒绝，不自动重新派发。普通帮助为可读文本，机器契约使用 `--help --json`。
+业务写入的明确拒绝和未知结果分别验证；相同请求身份返回已记录的原拒绝，不自动重新派发。普通帮助为可读文本，机器契约使用 `--help --json`（含完整命令元数据与示例）；活跃命令以 `--json` 运行失败时向 `stdout` 输出结构化 JSON 错误，未知非退役命令在 `nextActions` 给出最相近建议。维护扫描在只读 `GET`/`HEAD` 上支持临期/`401` 令牌刷新与 `521`/`5xx`/超时页大小自适应减半（下限 `50`），写入永不自动重试。

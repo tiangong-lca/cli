@@ -48,6 +48,7 @@ import {
 } from '../shared/command-result.js';
 import { commonFor, flags, datasetHelpOutput, translationsHelp } from './dataset/help.js';
 import { validationSummary, artifactSummary } from './dataset/presentation.js';
+import { suggestionNextActions } from './command-suggestions.js';
 export { runDatasetHelp } from './dataset/help.js';
 
 export const positiveLimit = (value: unknown) => {
@@ -125,7 +126,9 @@ export async function runDatasetCommand(
           allowed.map((name) => [
             name,
             {
-              type: ['help', 'json', 'force', 'dry-run'].includes(name) ? 'boolean' : 'string',
+              type: ['help', 'json', 'force', 'dry-run', 'allow-unknown-annual'].includes(name)
+                ? 'boolean'
+                : 'string',
               ...(name === 'help' ? { short: 'h' } : {}),
             },
           ]),
@@ -476,6 +479,46 @@ export async function runDatasetCommand(
               },
         );
       }
+    } else if (action === 'admit') {
+      const inputPath = text(values.input, '--input');
+      const referenceDocumentsPath = string('reference-documents');
+      const allowUnknownAnnual = values['allow-unknown-annual'] === true;
+      if (values.output) {
+        assertSeparateCommandFiles(String(values.output), inputPath);
+        if (referenceDocumentsPath) {
+          assertSeparateCommandFiles(String(values.output), referenceDocumentsPath);
+        }
+      }
+      value = local;
+      const admission = await ports.operations({
+        type: 'process',
+        action: 'admit',
+        inputPath,
+        request: {
+          ...(referenceDocumentsPath ? { referenceDocumentsPath } : {}),
+          allowUnknownAnnual,
+        },
+      });
+      value.data = { admission };
+      artifact = admission;
+      const admitStatus = String(admission.status);
+      if (admitStatus === 'failed') value.status = 'failed';
+      else if (admitStatus === 'incomplete') value.status = 'partial';
+      value.outcome = `process_admit_${admitStatus}`;
+      const counts = object(admission.counts, 'admission counts');
+      value.summary = `process offline admission ${admitStatus}: ${counts.total} dataset(s), ${counts.admitted} admitted, ${counts.admittedWithUnknownAnnual} admitted_with_unknown_annual, ${counts.incomplete} incomplete, ${counts.rejected} rejected.`;
+      value.context.effectiveInput = {
+        inputPath,
+        ...(referenceDocumentsPath ? { referenceDocumentsPath } : {}),
+        allowUnknownAnnual,
+      };
+      value.context.defaultedInputs =
+        values['allow-unknown-annual'] === undefined ? { allowUnknownAnnual: false } : {};
+      value.completeness = {
+        scope: 'offline_process_admission',
+        networkUsed: false,
+        truncated: false,
+      };
     } else {
       const inputPath =
         action === 'statistics' && values.input === undefined ? '-' : text(values.input, '--input');
@@ -719,7 +762,7 @@ export async function runDatasetCommand(
                 : 'operation-completed'
               : value.status === 'failed'
                 ? 'command-failed'
-                : action === 'validate'
+                : action === 'validate' || action === 'admit'
                   ? 'validation-result'
                   : [
                         'diff',
@@ -754,6 +797,18 @@ export async function runDatasetCommand(
       value.summary = error.message;
       value.error.message = error.message;
       value.data.validation = { flow_reference_names: validationSummary(error.report) };
+    }
+    if (action && !action.startsWith('-') && datasetTypes.includes(type)) {
+      const supported = actionsFor(type);
+      if (!supported.includes(action)) {
+        value.nextActions.push(
+          ...suggestionNextActions(
+            action,
+            supported,
+            (candidate) => `tiangong-lca dataset ${type} ${candidate} --help --json`,
+          ),
+        );
+      }
     }
     value.nextActions.push({
       description: 'Inspect the command contract.',

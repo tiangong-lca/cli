@@ -48,6 +48,9 @@ export type DatasetMaintenanceRemoteContext = {
   };
   fetch_impl: FetchLike;
   timeout_ms: number;
+  refresh_access_token?: () => Promise<string>;
+  token_expires_at?: number | null;
+  now?: () => Date;
 };
 
 function trimToken(value: unknown): string | null {
@@ -94,38 +97,64 @@ export function normalizeMaintenanceTimeout(value?: number): number {
 async function fetchJsonResponse(options: {
   context: Pick<
     DatasetMaintenanceRemoteContext,
-    'publishable_key' | 'access_token' | 'fetch_impl' | 'timeout_ms'
+    | 'publishable_key'
+    | 'access_token'
+    | 'fetch_impl'
+    | 'timeout_ms'
+    | 'refresh_access_token'
+    | 'token_expires_at'
+    | 'now'
   >;
   url: string;
   init?: RequestInit;
   label: string;
 }): Promise<{ body: unknown; headers: ResponseLike['headers'] }> {
-  const method = options.init?.method ?? 'GET';
-  const authHeaders = new Headers(
-    buildSupabaseAuthHeaders(options.context.publishable_key, options.context.access_token),
-  );
-  new Headers(options.init?.headers).forEach((value, name) => {
-    authHeaders.set(name, value);
-  });
-  const requestHeaders = Object.fromEntries(authHeaders.entries());
-  const isDataApiRequest = isDataApiUrl(options.url);
-  const response = await options.context.fetch_impl(options.url, {
-    ...options.init,
-    headers: isDataApiRequest
-      ? applyDataApiProfileHeaders(
-          requestHeaders,
-          resolveDataApiCapabilityFromUrl({ url: options.url, method }),
-          method,
-        )
-      : requestHeaders,
-    signal: AbortSignal.timeout(options.context.timeout_ms),
-  });
+  const method = (options.init?.method ?? 'GET').toUpperCase();
+  const isReadOnly = method === 'GET' || method === 'HEAD';
+  const nowDate = options.context.now ? options.context.now() : new Date();
+  const nowEpoch = Math.floor(nowDate.getTime() / 1000);
+  if (
+    isReadOnly &&
+    options.context.refresh_access_token &&
+    typeof options.context.token_expires_at === 'number' &&
+    options.context.token_expires_at <= nowEpoch + 60
+  ) {
+    options.context.access_token = await options.context.refresh_access_token();
+  }
+
+  const send = async (accessToken: string) => {
+    const authHeaders = new Headers(
+      buildSupabaseAuthHeaders(options.context.publishable_key, accessToken),
+    );
+    new Headers(options.init?.headers).forEach((value, name) => {
+      authHeaders.set(name, value);
+    });
+    const requestHeaders = Object.fromEntries(authHeaders.entries());
+    const isDataApiRequest = isDataApiUrl(options.url);
+    return options.context.fetch_impl(options.url, {
+      ...options.init,
+      headers: isDataApiRequest
+        ? applyDataApiProfileHeaders(
+            requestHeaders,
+            resolveDataApiCapabilityFromUrl({ url: options.url, method }),
+            method,
+          )
+        : requestHeaders,
+      signal: AbortSignal.timeout(options.context.timeout_ms),
+    });
+  };
+
+  let response = await send(options.context.access_token);
+  if (isReadOnly && response.status === 401 && options.context.refresh_access_token) {
+    options.context.access_token = await options.context.refresh_access_token();
+    response = await send(options.context.access_token);
+  }
   const text = await response.text();
   if (!response.ok) {
     throw new CliError(`HTTP ${response.status} returned from ${options.label}`, {
       code: 'DATASET_MAINTENANCE_REMOTE_REQUEST_FAILED',
       exitCode: 1,
-      details: { url: options.url, response: text },
+      details: { url: options.url, status: response.status, response: text },
     });
   }
   if (!text.trim()) {
@@ -148,7 +177,13 @@ async function fetchJsonResponse(options: {
 async function fetchJson(options: {
   context: Pick<
     DatasetMaintenanceRemoteContext,
-    'publishable_key' | 'access_token' | 'fetch_impl' | 'timeout_ms'
+    | 'publishable_key'
+    | 'access_token'
+    | 'fetch_impl'
+    | 'timeout_ms'
+    | 'refresh_access_token'
+    | 'token_expires_at'
+    | 'now'
   >;
   url: string;
   init?: RequestInit;
@@ -232,12 +267,41 @@ export async function resolveMaintenanceRemoteContext(options: {
   const projectRef = projectHost.endsWith('.supabase.co')
     ? projectHost.slice(0, -'.supabase.co'.length)
     : projectHost;
-  const partialContext = {
+  const partialContext: Pick<
+    DatasetMaintenanceRemoteContext,
+    | 'publishable_key'
+    | 'access_token'
+    | 'fetch_impl'
+    | 'timeout_ms'
+    | 'refresh_access_token'
+    | 'token_expires_at'
+    | 'now'
+  > = {
     publishable_key: runtime.publishableKey,
     access_token: session.accessToken,
     fetch_impl: options.fetchImpl,
     timeout_ms: timeoutMs,
+    token_expires_at: session.expiresAt,
+    ...(options.now ? { now: () => options.now! } : {}),
   };
+  const refreshAccessToken =
+    runtime.authMode === 'oauth'
+      ? async () => {
+          const refreshed = await resolveSupabaseUserSession({
+            runtime,
+            fetchImpl: options.fetchImpl,
+            timeoutMs,
+            now: options.now,
+            forceRefresh: true,
+          });
+          partialContext.access_token = refreshed.accessToken;
+          partialContext.token_expires_at = refreshed.expiresAt;
+          return refreshed.accessToken;
+        }
+      : undefined;
+  if (refreshAccessToken) {
+    partialContext.refresh_access_token = refreshAccessToken;
+  }
   const currentUser = await fetchJson({
     context: partialContext,
     url: `${projectBaseUrl}/auth/v1/user`,
@@ -253,11 +317,11 @@ export async function resolveMaintenanceRemoteContext(options: {
       exitCode: 1,
     });
   }
-  return {
+  const context: DatasetMaintenanceRemoteContext = {
     project_ref: projectRef,
     rest_base_url: deriveSupabaseRestBaseUrl(projectBaseUrl),
     publishable_key: runtime.publishableKey,
-    access_token: session.accessToken,
+    access_token: partialContext.access_token,
     account: {
       user_id: userId,
       email,
@@ -265,7 +329,20 @@ export async function resolveMaintenanceRemoteContext(options: {
     },
     fetch_impl: options.fetchImpl,
     timeout_ms: timeoutMs,
+    token_expires_at: partialContext.token_expires_at,
+    ...(options.now ? { now: () => options.now! } : {}),
+    ...(refreshAccessToken
+      ? {
+          refresh_access_token: async () => {
+            const nextToken = await refreshAccessToken();
+            context.access_token = nextToken;
+            context.token_expires_at = partialContext.token_expires_at;
+            return nextToken;
+          },
+        }
+      : {}),
   };
+  return context;
 }
 
 export async function fetchMaintenanceExactRows(options: {
@@ -313,12 +390,12 @@ export async function fetchMaintenanceAccountRows(options: {
       table,
       requestedPageSize: pageSize,
       rowIdentity: (row: DatasetMaintenanceRemoteRow) => `${row.id}\u0000${row.version}`,
-      fetchPage: async (offset) => {
+      fetchPage: async (offset, currentPageSize) => {
         const url = new URL(`${options.context.rest_base_url}/${table}`);
         url.searchParams.set('select', selectForTable(table));
         url.searchParams.set('user_id', `eq.${options.userId}`);
         url.searchParams.set('order', 'id.asc,version.asc');
-        url.searchParams.set('limit', String(pageSize));
+        url.searchParams.set('limit', String(currentPageSize));
         url.searchParams.set('offset', String(offset));
         const sourceUrl = url.toString();
         const response = await fetchJsonResponse({
@@ -379,11 +456,11 @@ export async function fetchMaintenanceVisibleTableRows(options: {
     // pair. Keep the visible scan on that strict primary-key order so Postgres
     // can paginate through the index without a redundant full-result sort.
     rowIdentity: (row: DatasetMaintenanceRemoteRow) => `${row.id}\u0000${row.version}`,
-    fetchPage: async (offset) => {
+    fetchPage: async (offset, currentPageSize) => {
       const url = new URL(`${options.context.rest_base_url}/${options.table}`);
       url.searchParams.set('select', selectForTable(options.table, options.includeJson));
       url.searchParams.set('order', 'id.asc,version.asc');
-      url.searchParams.set('limit', String(pageSize));
+      url.searchParams.set('limit', String(currentPageSize));
       url.searchParams.set('offset', String(offset));
       const sourceUrl = url.toString();
       const response = await fetchJsonResponse({

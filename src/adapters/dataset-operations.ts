@@ -12,6 +12,7 @@ import { uploadSourceAttachments } from './source-attachments.js';
 import { processResults } from './process-results.js';
 import { processStatistics } from './process-statistics.js';
 import { runModelResultGroup } from './model-result-group.js';
+import { runProcessAdmit } from '../lib/validation/process-admit.js';
 import type { RunLifecyclemodelResultingProcessOptions } from '../lib/model/result/base.js';
 import type { FetchLike } from '../lib/transport/http.js';
 
@@ -32,6 +33,15 @@ export function datasetOperations(
       );
     if (type === 'source' && action === 'upload-attachments')
       return uploadSourceAttachments(request, inputPath, env, fetchImpl);
+    if (type === 'process' && action === 'admit')
+      return runProcessAdmit({
+        inputPath,
+        referenceDocumentsPath:
+          typeof request.referenceDocumentsPath === 'string'
+            ? request.referenceDocumentsPath
+            : null,
+        allowUnknownAnnual: request.allowUnknownAnnual === true,
+      });
     if (type === 'process' && action === 'statistics')
       return processStatistics(request, env, fetchImpl);
     if (type === 'process' && (action === 'results' || action === 'get-result'))

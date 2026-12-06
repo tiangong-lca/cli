@@ -22,6 +22,7 @@ import type { ReviewRead } from '../application/dataset-types.js';
 import { ReviewReadServiceError } from '../application/review-service-diagnostic.js';
 
 import { exactReviewTarget, reviewUuid } from '../application/review-opinions.js';
+import { suggestionNextActions } from './command-suggestions.js';
 
 const targetFlags = ['type', 'data-id', 'data-version'];
 const actions = [
@@ -376,6 +377,15 @@ export async function runReviewCommand(
     const { exitCode, ...diagnostic } = failure;
     value.summary = failure.message;
     value.error = diagnostic;
+    if (action && !action.startsWith('--') && !actions.includes(action)) {
+      value.nextActions.push(
+        ...suggestionNextActions(
+          action,
+          actions.filter((name) => name !== 'withdraw'),
+          (candidate) => `tiangong-lca review ${candidate} --help --json`,
+        ),
+      );
+    }
     value.nextActions.push({
       description: 'Inspect supported Review capabilities.',
       command: 'tiangong-lca review --help --json',

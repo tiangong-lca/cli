@@ -109,6 +109,8 @@ export function buildOAuthAuthorizationUrl(options: {
   redirectUri: string;
   codeChallenge: string;
   state: string;
+  promptLogin?: boolean;
+  loginHint?: string | null;
 }): string {
   const projectBaseUrl = requireProjectBaseUrl(options.projectBaseUrl);
   const clientId = requireOAuthClientId(options.clientId);
@@ -126,7 +128,7 @@ export function buildOAuthAuthorizationUrl(options: {
   }
 
   const authorizationUrl = new URL(`${projectBaseUrl}/auth/v1/oauth/authorize`);
-  authorizationUrl.search = new URLSearchParams({
+  const params = new URLSearchParams({
     response_type: 'code',
     client_id: clientId,
     redirect_uri: options.redirectUri,
@@ -134,7 +136,15 @@ export function buildOAuthAuthorizationUrl(options: {
     code_challenge: options.codeChallenge,
     code_challenge_method: 'S256',
     state: options.state,
-  }).toString();
+  });
+  if (options.promptLogin) {
+    params.set('prompt', 'login');
+  }
+  const loginHint = trimString(options.loginHint);
+  if (loginHint) {
+    params.set('login_hint', loginHint);
+  }
+  authorizationUrl.search = params.toString();
   return authorizationUrl.toString();
 }
 

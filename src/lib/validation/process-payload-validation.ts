@@ -1,5 +1,8 @@
 import { processFlowNameReport, suppliedFlowNameEvidence } from './process-flow-reference-names.js';
-import { analyzeProcessAnnualVolume } from './process-annual-projection.js';
+import {
+  analyzeProcessAnnualVolume,
+  PROCESS_UNKNOWN_ANNUAL_POLICY,
+} from './process-annual-projection.js';
 import {
   analyzeProcessPayloadSemantics,
   type ProcessSemanticContext,
@@ -39,6 +42,8 @@ export type ProcessPayloadValidationResult = {
   flow_reference_names: ReturnType<typeof processFlowNameReport>;
   payload_sha256?: string;
   validation_layers?: DatasetValidationLayers;
+  rule_verification?: boolean;
+  annual_volume_policy?: typeof PROCESS_UNKNOWN_ANNUAL_POLICY;
 } & (
   | {
       ok: true;
@@ -96,12 +101,15 @@ export function validateProcessPayload(
     ...(context.flow_documents ?? []),
   ]),
 ): ProcessPayloadValidationResult {
+  const allowUnknownAnnual = context.allow_unknown_annual === true;
   const allocation_semantics = analyzeProcessPayloadSemantics(payload, context);
   const flow_reference_names = processFlowNameReport(payload, flowNameEvidence);
   const outcome = validateSchemaWithDeepFallback(schema, structuredClone(payload), createEntity);
-  const annual_volume = analyzeProcessAnnualVolume(payload, context.reference_documents);
+  const annual_volume = analyzeProcessAnnualVolume(payload, context.reference_documents, {
+    allowUnknownAnnual,
+  });
   const requiredFieldIssues = [
-    ...collectProcessRequiredFieldIssues(payload).filter(
+    ...collectProcessRequiredFieldIssues(payload, { allowUnknownAnnual }).filter(
       (issue) =>
         !(
           issue.code === 'annual_supply_or_production_volume_not_annualized' &&
@@ -117,6 +125,13 @@ export function validateProcessPayload(
     requiredFieldIssues,
     placeholderIssues,
   );
+  const unknownAnnualMeta =
+    annual_volume.status === 'accepted_unknown'
+      ? {
+          rule_verification: false as const,
+          annual_volume_policy: PROCESS_UNKNOWN_ANNUAL_POLICY,
+        }
+      : {};
 
   if (
     allocation_semantics.status === 'passed' &&
@@ -131,6 +146,7 @@ export function validateProcessPayload(
       issue_count: 0,
       issues: [],
       ...evidence,
+      ...unknownAnnualMeta,
       allocation_semantics,
       flow_reference_names,
       annual_volume,
@@ -155,6 +171,7 @@ export function validateProcessPayload(
     issue_count: issues.length,
     issues,
     ...evidence,
+    ...unknownAnnualMeta,
     allocation_semantics,
     flow_reference_names,
     annual_volume,

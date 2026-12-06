@@ -1,5 +1,6 @@
 import { CliError } from '../shared/errors.js';
 import { stringifyJson } from '../lib/platform/io.js';
+import { suggestionNextActions } from './command-suggestions.js';
 
 import type { ResolvedCliDeps, CliResult } from './ports.js';
 import {
@@ -204,6 +205,19 @@ export async function executeMaintenanceCommand(
     {
       code: 'DATASET_MAINTENANCE_ACTION_INVALID',
       exitCode: 2,
+      details: {
+        nextActions: [
+          ...suggestionNextActions(
+            action,
+            ['plan', 'apply', 'verify', 'clear-account'],
+            (candidate) => `tiangong-lca dataset maintenance ${candidate} --help`,
+          ),
+          {
+            description: 'Inspect dataset maintenance help.',
+            command: 'tiangong-lca dataset maintenance --help',
+          },
+        ],
+      },
     },
   );
 }

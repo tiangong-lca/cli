@@ -1,4 +1,6 @@
 import { commandErrorCategories, type CommandErrorCategory } from './command-error-categories.js';
+export type NextAction = { description: string; command?: string };
+
 export type CommandResult = {
   schemaVersion: 1;
   operation: string;
@@ -17,7 +19,7 @@ export type CommandResult = {
     httpStatus?: number;
     serviceCode?: string;
   };
-  nextActions: Array<{ description: string; command?: string }>;
+  nextActions: NextAction[];
   replyTemplate: string | null;
 };
 

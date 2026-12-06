@@ -1,15 +1,5 @@
-import {
-  chmodSync,
-  mkdirSync,
-  readFileSync,
-  renameSync,
-  rmSync,
-  statSync,
-  writeFileSync,
-} from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
-import { createClient, type Session } from '@supabase/supabase-js';
+import { rmSync } from 'node:fs';
+import { createClient } from '@supabase/supabase-js';
 import { CliError } from '../../shared/errors.js';
 import type { FetchLike } from '../transport/http.js';
 import {
@@ -31,330 +21,63 @@ import {
 import { withStateFileLock } from '../locks/state-lock.js';
 import {
   createSupabaseFetch,
-  deriveSupabaseProjectBaseUrl,
   type SupabaseDataRuntime,
   type SupabaseRestRuntime,
 } from '../transport/supabase-client.js';
-import { fingerprintSecret } from './credential-safety.js';
+import { redactEmail } from './credential-safety.js';
+import {
+  buildCachedSessionRecord,
+  buildRuntimeIdentity,
+  computeExpiresAt,
+  isRecord,
+  isSessionFresh,
+  parseCachedSessionRecord,
+  readCachedSessionRecord,
+  recordMatchesRuntime,
+  resolveDefaultSessionFilePath,
+  resolveSessionFilePath,
+  sameSessionRecord,
+  toResolvedSession,
+  trimToken,
+  writeCachedSessionRecord,
+  type CachedSupabaseSessionRecord,
+  type ResolvedSupabaseUserSession,
+  type RuntimeIdentity,
+} from './session-store.js';
+
+export type { CachedSupabaseSessionRecord, ResolvedSupabaseUserSession } from './session-store.js';
 
 const DEFAULT_TIMEOUT_MS = 10_000;
-const SESSION_REFRESH_WINDOW_SECONDS = 300;
-
-export type CachedSupabaseSessionRecord = {
-  schema_version: 2;
-  auth_method: 'oauth';
-  supabase_url: string;
-  publishable_key_fingerprint: string;
-  auth_binding_fingerprint: string;
-  user_email: string;
-  access_token: string;
-  refresh_token: string;
-  expires_at: number | null;
-  granted_scopes: string[];
-  updated_at_utc: string;
-};
-
-export type ResolvedSupabaseUserSession = {
-  accessToken: string;
-  refreshToken: string;
-  expiresAt: number | null;
-  userEmail: string;
-  projectBaseUrl: string;
-  sessionFile: string | null;
-  authMethod: 'oauth' | 'access_token';
-  source: 'memory' | 'cache' | 'refresh' | 'oauth_login' | 'access_token';
-};
-
-type RuntimeIdentity = {
-  projectBaseUrl: string;
-  publishableKeyFingerprint: string;
-  authMethod: 'oauth' | 'access_token';
-  authBindingFingerprint: string;
-  sessionFilePath: string | null;
-  memoKey: string;
-};
+const EXPECTED_EMAIL_PATTERN = /^[^@\s]+@[^@\s]+\.[^@\s]+$/u;
+const EXPECTED_UUID_PATTERN =
+  /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/iu;
 
 const SESSION_MEMORY_CACHE = new Map<string, CachedSupabaseSessionRecord>();
 const ACCESS_TOKEN_MEMORY_CACHE = new Map<string, ResolvedSupabaseUserSession>();
 const SESSION_OPERATION_CHAINS = new Map<string, Promise<void>>();
 
-function trimToken(value: unknown): string {
-  return typeof value === 'string' ? value.trim() : '';
-}
-
-function nowSeconds(now: Date): number {
-  return Math.floor(now.getTime() / 1000);
-}
-
-type SessionTokenFields = Pick<
-  Session,
-  'access_token' | 'refresh_token' | 'expires_at' | 'expires_in'
->;
-
-function computeExpiresAt(session: SessionTokenFields, now: Date): number | null {
-  if (typeof session.expires_at === 'number' && Number.isFinite(session.expires_at)) {
-    return Math.floor(session.expires_at);
-  }
-
-  if (typeof session.expires_in === 'number' && Number.isFinite(session.expires_in)) {
-    return nowSeconds(now) + Math.max(Math.floor(session.expires_in), 0);
-  }
-
-  return null;
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function parseCachedSessionRecord(value: unknown): CachedSupabaseSessionRecord | null {
-  if (!isRecord(value)) {
-    return null;
-  }
-
-  if (value.schema_version !== 2) {
-    return null;
-  }
-
-  const supabaseUrl = trimToken(value.supabase_url);
-  const publishableKeyFingerprint = trimToken(value.publishable_key_fingerprint);
-  const authMethod = value.auth_method === 'oauth' ? 'oauth' : null;
-  const authBindingFingerprint = trimToken(value.auth_binding_fingerprint);
-  const userEmail = trimToken(value.user_email);
-  const accessToken = trimToken(value.access_token);
-  const refreshToken = trimToken(value.refresh_token);
-  const updatedAtUtc = trimToken(value.updated_at_utc);
-  const expiresAt =
-    typeof value.expires_at === 'number' && Number.isFinite(value.expires_at)
-      ? Math.floor(value.expires_at)
-      : value.expires_at === null
-        ? null
-        : NaN;
-  const grantedScopes =
-    Array.isArray(value.granted_scopes) &&
-    value.granted_scopes.every((scope) => typeof scope === 'string' && scope.trim())
-      ? [...new Set(value.granted_scopes.map((scope) => scope.trim()))].sort((left, right) =>
-          left.localeCompare(right),
-        )
-      : null;
-
-  if (
-    !supabaseUrl ||
-    !publishableKeyFingerprint ||
-    !authMethod ||
-    !authBindingFingerprint ||
-    !userEmail ||
-    !accessToken ||
-    !refreshToken ||
-    !updatedAtUtc ||
-    Number.isNaN(expiresAt) ||
-    grantedScopes === null
-  ) {
-    return null;
-  }
-
-  return {
-    schema_version: 2,
-    auth_method: authMethod,
-    supabase_url: supabaseUrl,
-    publishable_key_fingerprint: publishableKeyFingerprint,
-    auth_binding_fingerprint: authBindingFingerprint,
-    user_email: userEmail,
-    access_token: accessToken,
-    refresh_token: refreshToken,
-    expires_at: expiresAt,
-    granted_scopes: grantedScopes,
-    updated_at_utc: updatedAtUtc,
-  };
-}
-
-function resolveDefaultSessionFilePath(options: {
-  platform: NodeJS.Platform;
-  homeDir: string;
-  xdgStateHome: string | null;
-  localAppData: string | null;
-}): string {
-  if (options.xdgStateHome) {
-    return path.join(options.xdgStateHome, 'tiangong-lca-cli', 'session.json');
-  }
-
-  if (options.homeDir) {
-    return path.join(options.homeDir, '.local', 'state', 'tiangong-lca-cli', 'session.json');
-  }
-
-  if (options.platform === 'darwin') {
-    return path.join(
-      os.homedir(),
-      'Library',
-      'Application Support',
-      'tiangong-lca-cli',
-      'session.json',
-    );
-  }
-
-  if (options.platform === 'win32' && options.localAppData) {
-    return path.join(options.localAppData, 'tiangong-lca-cli', 'session.json');
-  }
-
-  return path.resolve('.tiangong-lca-session.json');
-}
-
-function resolveSessionFilePath(runtime: SupabaseRestRuntime): string | null {
-  if (runtime.authMode === 'access_token' || runtime.disableSessionCache) {
-    return null;
-  }
-
-  if (runtime.sessionFile) {
-    return path.resolve(runtime.sessionFile);
-  }
-
-  return resolveDefaultSessionFilePath({
-    platform: process.platform,
-    homeDir: trimToken(os.homedir()),
-    xdgStateHome: trimToken(process.env.XDG_STATE_HOME) || null,
-    localAppData: trimToken(process.env.LOCALAPPDATA) || null,
-  });
-}
-
-function buildRuntimeIdentity(runtime: SupabaseRestRuntime): RuntimeIdentity {
-  const projectBaseUrl = deriveSupabaseProjectBaseUrl(runtime.apiBaseUrl);
-  const publishableKeyFingerprint = fingerprintSecret(runtime.publishableKey);
-  const authBindingFingerprint =
-    runtime.authMode === 'oauth'
-      ? fingerprintSecret(`oauth-client:${runtime.oauthClientId as string}`)
-      : fingerprintSecret(runtime.accessToken as string);
-  const sessionFilePath = resolveSessionFilePath(runtime);
-
-  return {
-    projectBaseUrl,
-    publishableKeyFingerprint,
-    authMethod: runtime.authMode,
-    authBindingFingerprint,
-    sessionFilePath,
-    memoKey: [
-      projectBaseUrl,
-      publishableKeyFingerprint,
-      runtime.authMode,
-      authBindingFingerprint,
-      sessionFilePath ?? 'memory-only',
-    ].join('|'),
-  };
-}
-
-function recordMatchesRuntime(
-  record: CachedSupabaseSessionRecord,
-  runtime: RuntimeIdentity,
-): boolean {
-  return (
-    record.supabase_url === runtime.projectBaseUrl &&
-    record.publishable_key_fingerprint === runtime.publishableKeyFingerprint &&
-    record.auth_method === runtime.authMethod &&
-    record.auth_binding_fingerprint === runtime.authBindingFingerprint
-  );
-}
-
-function isSessionFresh(record: CachedSupabaseSessionRecord, now: Date): boolean {
-  return (
-    typeof record.expires_at === 'number' &&
-    Number.isFinite(record.expires_at) &&
-    record.expires_at > nowSeconds(now) + SESSION_REFRESH_WINDOW_SECONDS
-  );
-}
-
-function buildCachedSessionRecord(options: {
-  runtime: RuntimeIdentity;
-  session: SessionTokenFields;
-  userEmail: string;
-  grantedScopes?: string[];
-  now: Date;
-}): CachedSupabaseSessionRecord {
-  const accessToken = trimToken(options.session.access_token);
-  const refreshToken = trimToken(options.session.refresh_token);
-  if (!accessToken || !refreshToken) {
-    throw new CliError('Supabase auth did not return a usable session.', {
-      code: 'SUPABASE_AUTH_SESSION_INVALID',
-      exitCode: 1,
+function normalizeExpectedEmail(value: string | null | undefined): string | null {
+  if (value === undefined || value === null) return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 320 || !EXPECTED_EMAIL_PATTERN.test(trimmed)) {
+    throw new CliError('Expected email must be a valid email address.', {
+      code: 'AUTH_EXPECTATION_INVALID',
+      exitCode: 2,
     });
   }
-
-  return {
-    schema_version: 2,
-    auth_method: 'oauth',
-    supabase_url: options.runtime.projectBaseUrl,
-    publishable_key_fingerprint: options.runtime.publishableKeyFingerprint,
-    auth_binding_fingerprint: options.runtime.authBindingFingerprint,
-    user_email: options.userEmail,
-    access_token: accessToken,
-    refresh_token: refreshToken,
-    expires_at: computeExpiresAt(options.session, options.now),
-    granted_scopes: [...new Set(options.grantedScopes ?? [])].sort(),
-    updated_at_utc: options.now.toISOString(),
-  };
+  return trimmed;
 }
 
-function toResolvedSession(
-  record: CachedSupabaseSessionRecord,
-  runtime: RuntimeIdentity,
-  source: ResolvedSupabaseUserSession['source'],
-): ResolvedSupabaseUserSession {
-  return {
-    accessToken: record.access_token,
-    refreshToken: record.refresh_token,
-    expiresAt: record.expires_at,
-    userEmail: record.user_email,
-    projectBaseUrl: runtime.projectBaseUrl,
-    sessionFile: runtime.sessionFilePath,
-    authMethod: runtime.authMethod,
-    source,
-  };
-}
-
-function readCachedSessionRecord(
-  sessionFilePath: string,
-  platform: NodeJS.Platform = process.platform,
-): CachedSupabaseSessionRecord | null {
-  try {
-    const stat = statSync(sessionFilePath);
-    if (!stat.isFile() || (platform !== 'win32' && (stat.mode & 0o077) !== 0)) {
-      return null;
-    }
-    const text = readFileSync(sessionFilePath, 'utf8').trim();
-    if (!text) {
-      return null;
-    }
-
-    return parseCachedSessionRecord(JSON.parse(text));
-  } catch {
-    return null;
-  }
-}
-
-function writeCachedSessionRecord(
-  sessionFilePath: string,
-  record: CachedSupabaseSessionRecord,
-  platform: NodeJS.Platform = process.platform,
-): void {
-  mkdirSync(path.dirname(sessionFilePath), {
-    recursive: true,
-    mode: 0o700,
-  });
-  if (platform !== 'win32') {
-    chmodSync(path.dirname(sessionFilePath), 0o700);
-  }
-
-  const tempPath = `${sessionFilePath}.${process.pid}.${Date.now()}.tmp`;
-  try {
-    writeFileSync(tempPath, `${JSON.stringify(record, null, 2)}\n`, {
-      encoding: 'utf8',
-      flag: 'wx',
-      mode: 0o600,
+function normalizeExpectedUserId(value: string | null | undefined): string | null {
+  if (value === undefined || value === null) return null;
+  const trimmed = value.trim().toLowerCase();
+  if (!EXPECTED_UUID_PATTERN.test(trimmed)) {
+    throw new CliError('Expected user ID must be a canonical UUID.', {
+      code: 'AUTH_EXPECTATION_INVALID',
+      exitCode: 2,
     });
-    renameSync(tempPath, sessionFilePath);
-    chmodSync(sessionFilePath, 0o600);
-  } catch (error) {
-    rmSync(tempPath, { force: true });
-    throw error;
   }
+  return trimmed;
 }
 
 function getMemoizedRecord(runtime: RuntimeIdentity): CachedSupabaseSessionRecord | null {
@@ -367,20 +90,6 @@ function memoizeRecord(runtime: RuntimeIdentity, record: CachedSupabaseSessionRe
 
 function dropMemoizedRecord(runtime: RuntimeIdentity): void {
   SESSION_MEMORY_CACHE.delete(runtime.memoKey);
-}
-
-function sameSessionRecord(
-  current: CachedSupabaseSessionRecord,
-  expected: CachedSupabaseSessionRecord,
-): boolean {
-  return (
-    current.supabase_url === expected.supabase_url &&
-    current.publishable_key_fingerprint === expected.publishable_key_fingerprint &&
-    current.auth_binding_fingerprint === expected.auth_binding_fingerprint &&
-    current.access_token === expected.access_token &&
-    current.refresh_token === expected.refresh_token &&
-    current.updated_at_utc === expected.updated_at_utc
-  );
 }
 
 // Called while holding the existing session/state locks. Re-read before each write so an
@@ -743,6 +452,10 @@ export type OAuthLoginReceipt = {
   expiresAt: number;
   grantedScopes: string[];
   sessionCache: 'private-file';
+  identity?: {
+    userId: string;
+    emailRedacted: string;
+  };
 };
 
 export type OAuthLogoutReceipt = {
@@ -817,6 +530,10 @@ export async function loginWithSupabaseOAuth(options: {
   requestTimeoutMs?: number;
   loginTimeoutMs?: number;
   now?: Date;
+  expectEmail?: string | null;
+  expectUserId?: string | null;
+  promptLogin?: boolean;
+  onAuthorizationUrl?: (authorizationUrl: string) => void;
   createPkceValuesImpl?: () => OAuthPkceValues;
   receiveCallbackImpl?: typeof receiveOAuthLoopbackCallback;
   openBrowserImpl?: (authorizationUrl: string) => Promise<void>;
@@ -843,6 +560,9 @@ export async function loginWithSupabaseOAuth(options: {
     });
   }
 
+  const expectedEmail = normalizeExpectedEmail(options.expectEmail);
+  const expectedUserId = normalizeExpectedUserId(options.expectUserId);
+  const promptLogin = Boolean(options.promptLogin || expectedEmail || expectedUserId);
   const requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_TIMEOUT_MS;
   const loginTimeoutMs = options.loginTimeoutMs ?? 180_000;
   const now = options.now ?? new Date();
@@ -852,6 +572,11 @@ export async function loginWithSupabaseOAuth(options: {
   const openBrowserImpl =
     options.openBrowserImpl ??
     ((authorizationUrl) => openSystemBrowser(authorizationUrl, browserOptions));
+  const onAuthorizationUrl =
+    options.onAuthorizationUrl ??
+    ((authorizationUrl: string) => {
+      process.stderr.write(`Open this URL to authorize TianGong LCA CLI:\n${authorizationUrl}\n`);
+    });
   const exchangeCodeImpl = options.exchangeCodeImpl ?? exchangeOAuthAuthorizationCode;
   const fetchUserInfoImpl = options.fetchUserInfoImpl ?? fetchOAuthUserInfo;
 
@@ -867,12 +592,17 @@ export async function loginWithSupabaseOAuth(options: {
           redirectUri: options.runtime.oauthRedirectUri as string,
           codeChallenge: pkce.codeChallenge,
           state: pkce.state,
+          promptLogin,
+          loginHint: expectedEmail,
         });
         const authorizationCode = await receiveCallbackImpl({
           redirectUri: options.runtime.oauthRedirectUri as string,
           expectedState: pkce.state,
           timeoutMs: loginTimeoutMs,
-          onListening: () => openBrowserImpl(authorizationUrl),
+          onListening: async () => {
+            onAuthorizationUrl(authorizationUrl);
+            await openBrowserImpl(authorizationUrl);
+          },
         });
         const tokens = await exchangeCodeImpl({
           projectBaseUrl: runtimeIdentity.projectBaseUrl,
@@ -889,6 +619,24 @@ export async function loginWithSupabaseOAuth(options: {
           fetchImpl: options.fetchImpl,
           timeoutMs: requestTimeoutMs,
         });
+        const emailMatches =
+          !expectedEmail || userInfo.email.trim().toLowerCase() === expectedEmail.toLowerCase();
+        const userIdMatches = !expectedUserId || userInfo.userId.toLowerCase() === expectedUserId;
+        if (!emailMatches || !userIdMatches) {
+          throw new CliError(
+            'Authenticated OAuth account did not match the expected account. Local session was not modified.',
+            {
+              code: 'AUTH_ACCOUNT_MISMATCH',
+              exitCode: 1,
+              details: {
+                ...(expectedEmail ? { expectedEmailRedacted: redactEmail(expectedEmail) } : {}),
+                ...(expectedUserId ? { expectedUserId } : {}),
+                actualEmailRedacted: redactEmail(userInfo.email),
+                actualUserId: userInfo.userId,
+              },
+            },
+          );
+        }
         const grantedScopes = tokens.scope.length > 0 ? tokens.scope : [...DEFAULT_OAUTH_SCOPES];
         const record = buildCachedSessionRecord({
           runtime: runtimeIdentity,
@@ -911,6 +659,10 @@ export async function loginWithSupabaseOAuth(options: {
           expiresAt: record.expires_at as number,
           grantedScopes: record.granted_scopes,
           sessionCache: 'private-file',
+          identity: {
+            userId: userInfo.userId,
+            emailRedacted: redactEmail(userInfo.email),
+          },
         };
       },
     ),

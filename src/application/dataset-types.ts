@@ -113,6 +113,7 @@ export type DatasetAction =
   | 'statistics'
   | 'results'
   | 'get-result'
+  | 'admit'
   | 'upload-attachments';
 export type CanonicalDatasetAction = Exclude<DatasetAction, 'aggregate'>;
 export type DatasetOperation = (
@@ -121,7 +122,7 @@ export type DatasetOperation = (
       action: 'graph' | 'build-resulting-process' | 'result-group' | 'prepare' | 'calculate';
     }
   | { type: 'source'; action: 'upload-attachments' }
-  | { type: 'process'; action: 'statistics' | 'results' | 'get-result' }
+  | { type: 'process'; action: 'statistics' | 'results' | 'get-result' | 'admit' }
 ) & { request: JsonObject; inputPath: string };
 
 export type DatasetPorts = {
@@ -180,7 +181,7 @@ export function actionsFor(type: DatasetType): DatasetAction[] {
       'prepare',
       'calculate',
     );
-  if (type === 'process') actions.push('statistics', 'results', 'get-result');
+  if (type === 'process') actions.push('admit', 'statistics', 'results', 'get-result');
   if (type === 'source') actions.push('upload-attachments');
   return actions;
 }

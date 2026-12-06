@@ -5,6 +5,11 @@ import { normalizeRootArguments } from './commands/root-arguments.js';
 import { runDatasetCommand, runDatasetHelp } from './commands/dataset.js';
 import { createDatasetPorts } from './adapters/dataset.js';
 import { datasetTypes } from './application/dataset-types.js';
+import {
+  createBatchApplyRunner,
+  runDatasetBatchApplyCommand,
+} from './commands/dataset-batch-apply.js';
+import { createDatasetBatchApplyPorts, loadBatchManifest } from './adapters/dataset-batch-apply.js';
 import { runReviewCommand } from './commands/review.js';
 import { reviewReader } from './adapters/review-read.js';
 import { reviewWriter } from './adapters/review-write.js';
@@ -33,16 +38,93 @@ import { executeAdminCommand } from './commands/admin.js';
 import { executePackageTool } from './commands/package-tools.js';
 import { executeClassificationMaintenance } from './commands/classification-maintenance.js';
 import { executeMaintenanceCommand } from './commands/maintenance.js';
+import {
+  isRetiredDatasetAction,
+  isRetiredRootCommand,
+  suggestionNextActions,
+} from './commands/command-suggestions.js';
 export type { CliDeps, CliResult } from './cli-deps.js';
-function unknownCommand(command: string, subcommand?: string): CliResult {
-  const selected = subcommand ? `${command} ${subcommand}` : command;
-  return cliFailure(
-    new CliError(`Unknown command '${selected}'. Inspect tiangong-lca --help --json.`, {
-      code: 'UNKNOWN_COMMAND',
-      exitCode: 2,
-    }),
-  );
+
+const ROOT_COMMANDS = [
+  'setup',
+  'calculation',
+  'report',
+  'doctor',
+  'auth',
+  'dataset',
+  'review',
+  'study',
+  'release',
+  'runtime',
+  'pcr',
+  'validation',
+  'admin',
+] as const;
+
+const CORE_HELP_COMMANDS = new Set([
+  'setup',
+  'calculation',
+  'report',
+  'doctor',
+  'auth',
+  'dataset',
+  'review',
+]);
+
+const DATASET_SUBCOMMANDS = [
+  ...datasetTypes,
+  'classification',
+  'maintenance',
+  'import-lca',
+  'batch-apply',
+] as const;
+
+function hasJsonFlagBeforeSeparator(argv: string[]): boolean {
+  const separator = argv.indexOf('--');
+  const slice = separator === -1 ? argv : argv.slice(0, separator);
+  return slice.includes('--json');
 }
+
+function unknownCommand(
+  command: string,
+  subcommand: string | undefined,
+  emitJsonStdout: boolean,
+): CliResult {
+  const selected = subcommand ? `${command} ${subcommand}` : command;
+  const error = new CliError(`Unknown command '${selected}'. Inspect tiangong-lca --help --json.`, {
+    code: 'UNKNOWN_COMMAND',
+    exitCode: 2,
+  });
+  if (
+    isRetiredRootCommand(command) ||
+    (command === 'dataset' && subcommand !== undefined && isRetiredDatasetAction(subcommand))
+  ) {
+    return cliFailure(error);
+  }
+  const suggestions =
+    command === 'dataset' && subcommand !== undefined
+      ? suggestionNextActions(
+          subcommand,
+          DATASET_SUBCOMMANDS,
+          (candidate) =>
+            `tiangong-lca dataset ${candidate} --help${['maintenance', 'import-lca'].includes(candidate) ? '' : ' --json'}`,
+        )
+      : suggestionNextActions(
+          command,
+          ROOT_COMMANDS,
+          (candidate) =>
+            `tiangong-lca ${candidate} --help${CORE_HELP_COMMANDS.has(candidate) ? ' --json' : ''}`,
+        );
+  const nextActions = [
+    ...suggestions,
+    {
+      description: 'Inspect available commands.',
+      command: 'tiangong-lca --help --json',
+    },
+  ];
+  return cliFailure(error, { emitJsonStdout, nextActions });
+}
+
 export async function executeCli(argv: string[], input: CliDeps): Promise<CliResult> {
   const deps = composeCliDeps(input);
   argv = normalizeRootArguments(argv);
@@ -64,9 +146,22 @@ export async function executeCli(argv: string[], input: CliDeps): Promise<CliRes
   return executeCore(argv, deps);
 }
 async function executeCore(argv: string[], deps: ResolvedCliDeps): Promise<CliResult> {
+  const emitJsonStdout = hasJsonFlagBeforeSeparator(argv);
   try {
     if (argv[0] === 'dataset' && (!argv[1] || argv[1].startsWith('-')))
       return runDatasetHelp(argv.slice(1));
+    if (argv[0] === 'dataset' && argv[1] === 'batch-apply')
+      return await runDatasetBatchApplyCommand(
+        argv.slice(2),
+        createBatchApplyRunner(loadBatchManifest, (manifestDir, checkpointPath) =>
+          createDatasetBatchApplyPorts({
+            manifestDir,
+            checkpointPath,
+            env: deps.env,
+            fetchImpl: deps.fetchImpl,
+          }),
+        ),
+      );
     if (argv[0] === 'report') return runReportCommand(argv.slice(1), deps.writeResearchReportImpl);
     if (argv[0] === 'setup')
       return runSetupCommand(argv.slice(1), (request) => setupLocalModel(request, deps.env));
@@ -107,15 +202,15 @@ async function executeCore(argv: string[], deps: ResolvedCliDeps): Promise<CliRe
           return executeClassificationMaintenance(commandArgs, deps);
         if (subcommand === 'import-lca')
           return executePackageTool(command, subcommand, commandArgs, deps);
-        return unknownCommand(command, subcommand!);
+        return unknownCommand(command, subcommand!, emitJsonStdout);
       },
       validation: () => executePackageTool(command, subcommand, commandArgs, deps),
       release: () => executeReleaseCommand(subcommand, commandArgs, deps),
       admin: () => executeAdminCommand(subcommand, commandArgs, deps),
     };
     if (Object.hasOwn(handlers, command)) return await handlers[command]();
-    return unknownCommand(command, subcommand ?? undefined);
+    return unknownCommand(command, subcommand ?? undefined, emitJsonStdout);
   } catch (error) {
-    return cliFailure(error);
+    return cliFailure(error, { emitJsonStdout });
   }
 }

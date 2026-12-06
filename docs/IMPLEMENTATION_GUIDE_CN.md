@@ -21,9 +21,9 @@ checkPaths:
   - .oxlintrc.json
   - src/**
   - test/**
-lastReviewedAt: 2026-12-04
-lastReviewedCommit: 7a9adbd97539deaf871bbdc882420f93a12ac079
-lastReviewedNote: 'CLI #585：复核 0.4.6 仅版本号发布；实现结构与运行契约保持不变。'
+lastReviewedAt: 2026-12-06
+lastReviewedCommit: 63b86c90ccc508f083a32b7d605ea0f9f6816be8
+lastReviewedNote: 'CLI #588：补充 auth login 身份防护、--help --json 与 --json stdout 错误一致性、离线 process admit、单进程 batch-apply 以及维护只读刷新与自适应分页实现说明。'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml
@@ -66,7 +66,7 @@ Model `build-resulting-process` 与正式别名 `aggregate` 使用同一规范�
 
 create 不覆盖已有版本，save 不创建缺失对象。普通草稿保存复用服务端内容 CAS；Model 使用已有事务接口，Model 保存与删除的内容比较仅发生在 CLI 前检，结果必须披露。账号、目标环境和请求身份固定到原意图；派发后未知结果只能恢复或读回，不能重放。
 
-Process 年度展示兼容通过共享纯校验器核对数值、精确参考单位链和稳定方法学推导；本地参考文档与候选正文分离，远端校验和保存前检读取当前账号可见的精确版本。支持范围与命令见 [Process 年度量](interfaces/datasets/processes.md#年度量与-platform-展示兼容)。
+Process 年度展示兼容通过共享纯校验器核对数值、精确参考单位链和稳定方法学推导；本地参考文档与候选正文分离，远端校验和保存前检读取当前账号可见的精确版本。离线 `dataset process admit`（`src/lib/validation/process-admit.ts`）零网络汇总校验 schema、内容卫生、Flow 名称准入、批内重复 `(id, version)` 冲突及年度量，并支持显式 `--allow-unknown-annual` 启用 `process-metadata-unknown-annual.v1`（仅对显式 `[]` 输出诚实 `ruleVerification: false`，默认严格校验不变）。单进程 `dataset batch-apply`（`src/commands/dataset-batch-apply.ts`、`src/application/dataset-batch-apply.ts`、`src/adapters/dataset-batch-apply.ts`）以按目标串行化的有界并发池（`1..8`）、可恢复 `0600` checkpoint、`save` 强制 CAS 与可选读回复用现有写入服务，且不导入 `src/batch.ts`。支持范围与命令见 [Process 年度量](interfaces/datasets/processes.md#年度量与-platform-展示兼容)。
 
 ## 审核
 
@@ -99,7 +99,7 @@ Review 适配已有业务语义：一个起始对象、服务端默认关联、�
 
 单元、协议模拟、真实本地服务与四平台 CI 分别提供各自证据。模拟成功不证明部署权限；本机通过不证明四平台执行。具体源码、运行结果和未执行事项保存在交付记录，不写入接口规范。
 
-核心帮助分别提供可读文本和 `--help --json` 机器契约，动作参数、默认值与限制按实际解析能力声明。写入错误只在已有服务契约证明未生效时记为明确拒绝；其余不确定结果继续禁止重放。Review 拒绝保留已观察的 HTTP 状态、安全错误码和已知的固定服务端原因。官方 OAuth 路由拒绝归为授权问题，凭据无效或过期归为认证问题。原始响应详情、提示和任意服务端文本不进入错误输出或操作日志。
+核心帮助分别提供可读文本和 `--help --json` 机器契约（根帮助包含完整 `commandMetadata` 与可复制示例），动作参数、默认值与限制按实际解析能力声明；`src/commands/command-suggestions.ts` 为未知非退役命令提供确定性 `nextActions` 建议，活跃命令使用 `--json` 出错时在 `stdout` 输出结构化 JSON 错误（已退役入口继续保持空 `stdout` 与 `UNKNOWN_COMMAND`）。维护远端模块 `src/lib/maintenance/remote.ts` 与 `src/lib/maintenance/pagination.ts` 仅在只读 `GET`/`HEAD` 请求上执行临期/`401` OAuth 令牌刷新及 `521`/`502`/`503`/`504`/超时分页自适应减半（下限 `50`、有界重试），任何变更请求均不自动重试。写入错误只在已有服务契约证明未生效时记为明确拒绝；其余不确定结果继续禁止重放。Review 拒绝保留已观察的 HTTP 状态、安全错误码和已知的固定服务端原因。官方 OAuth 路由拒绝归为授权问题，凭据无效或过期归为认证问题。原始响应详情、提示和任意服务端文本不进入错误输出或操作日志。
 
 本地报告通过 `report render` 读取轻量报告 JSON；application 校验展示结构，lib/report 使用内置品牌资产、显式交换项连线和可选分析字段生成转义 HTML/SVG，adapter 独立写文件。Skill 提供正文、双语、实际模型投影和结果，渲染器不读取线上数据、不计算、不维护研究状态。浏览器交互和打印验证见[验证指南](agents/repo-validation.md)。
 
