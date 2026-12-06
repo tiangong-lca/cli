@@ -1,7 +1,7 @@
 version: 1
 layout: repo
 lastReviewedAt: "2026-12-06"
-lastReviewedCommit: "5191e53fc7af323471c287334886e3498ca11047"
+lastReviewedCommit: "5859ea0a69da4623d8d9e4bc3666b7b8b41ff9de"
 lastReviewedNote: 'CLI #588: added src/lib/auth/session-store.ts ownership/routing/rule coverage and reviewed auth login hardening, help/error parity, offline process admit, batch-apply, mid-run token refresh, and adaptive pagination.'
 
 catalog:

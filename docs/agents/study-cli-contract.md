@@ -20,8 +20,8 @@ checkPaths:
   - assets/study-renderer/**
   - test/study-*.test.ts
   - docs/agents/study-cli-contract.md
-lastReviewedAt: 2026-11-11
-lastReviewedCommit: 9717d8e45665f6a1b43fe8e17e2d8953b63ad56c
+lastReviewedAt: 2026-12-06
+lastReviewedCommit: 316cc2fd9128cd6386745049007bbe9751acb5b1
 lastReviewedNote: 'Reviewed calculation help and human output in the typed CLI command layout.'
 related:
   - ../../AGENTS.md
