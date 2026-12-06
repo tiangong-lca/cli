@@ -203,7 +203,7 @@ function writeJsonCheckpointAtomic(
       mode: 0o600,
     });
     renameSync(tempPath, checkpointPath);
-    if (process.platform !== 'win32') chmodSync(checkpointPath, 0o600);
+    chmodSync(checkpointPath, 0o600);
   } catch (error) {
     rmSync(tempPath, { force: true });
     throw error;
@@ -264,7 +264,7 @@ export function createDatasetBatchApplyPorts(options: {
           encoding: 'utf8',
           mode: 0o600,
         });
-        if (process.platform !== 'win32') chmodSync(resolvedCheckpoint, 0o600);
+        chmodSync(resolvedCheckpoint, 0o600);
       } else {
         writeJsonCheckpointAtomic(resolvedCheckpoint, checkpointState);
       }
