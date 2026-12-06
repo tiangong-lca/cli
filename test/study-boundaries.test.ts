@@ -182,18 +182,20 @@ test('Bounded file reads reject directories, oversize, malformed UTF8 and growth
   const fs = createRequire(import.meta.url)('node:fs') as typeof import('node:fs');
   const stat = fs.fstatSync;
   try {
-    fs.fstatSync = ((fd: number) => ({
-      mode: stat(fd).mode,
-      size: 0,
-      isFile: () => true,
-    })) as typeof fs.fstatSync;
+    fs.fstatSync = ((fd: number) =>
+      Object.assign(Object.create(fs.Stats.prototype) as import('node:fs').Stats, {
+        mode: stat(fd).mode,
+        size: 0,
+        isFile: () => true,
+      })) as typeof fs.fstatSync;
     syncBuiltinESMExports();
     rejects(() => readStudyJson(file, 2), 'PAYLOAD_TOO_LARGE');
-    fs.fstatSync = ((fd: number) => ({
-      mode: stat(fd).mode,
-      size: 0,
-      isFile: () => false,
-    })) as typeof fs.fstatSync;
+    fs.fstatSync = ((fd: number) =>
+      Object.assign(Object.create(fs.Stats.prototype) as import('node:fs').Stats, {
+        mode: stat(fd).mode,
+        size: 0,
+        isFile: () => false,
+      })) as typeof fs.fstatSync;
     syncBuiltinESMExports();
     rejects(() => readStudyJson(file), 'STUDY_INPUT_INVALID');
   } finally {

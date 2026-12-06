@@ -209,7 +209,12 @@ test('Runtime renderer inventory rejects unexpected files and nonregular package
     fs.lstatSync = ((filename: string, options: unknown) => {
       if (filename === entry) {
         entryInjections++;
-        return { isFile: () => false };
+        return Object.assign(
+          Object.create(
+            (fs as typeof import('node:fs')).Stats.prototype,
+          ) as import('node:fs').Stats,
+          { isFile: () => false },
+        );
       }
       return stat(filename, options as never);
     }) as typeof fs.lstatSync;
