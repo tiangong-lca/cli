@@ -716,7 +716,7 @@ test('batch-apply rejects invalid flags, manifests, inputs, CAS omissions, and m
     ['bad-entry.json', '{"entries":{"a":{"operationId":"a"}}}'],
   ]) {
     const ckpt = path.join(dir, name);
-    writeFileSync(ckpt, body);
+    writeFileSync(ckpt, body, { mode: 0o600 });
     const res = await executeCli(
       [
         'dataset',
@@ -738,7 +738,7 @@ test('batch-apply rejects invalid flags, manifests, inputs, CAS omissions, and m
 
   // Empty checkpoint file is allowed and treated as fresh.
   const emptyCkpt = path.join(dir, 'empty.json');
-  writeFileSync(emptyCkpt, '');
+  writeFileSync(emptyCkpt, '', { mode: 0o600 });
   const emptyRes = await executeCli(
     [
       'dataset',

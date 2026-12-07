@@ -3,6 +3,7 @@ import {
   appendFileSync,
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   readFileSync,
   renameSync,
@@ -26,11 +27,13 @@ import {
   type DatasetCommandTransport,
 } from '../lib/dataset/command.js';
 import { datasetIdentity } from '../lib/dataset/local.js';
+import { StateLockTimeoutError, withStateFileLock } from '../lib/locks/state-lock.js';
 import { HttpResponseError, type FetchLike } from '../lib/transport/http.js';
 import { CommandInputError } from '../shared/command-result.js';
 import { CliError } from '../shared/errors.js';
 import { datasetReader } from './dataset-read.js';
 import { writeModelDraft } from './model-write.js';
+import { isPrivateJournalFile } from './private-mutation-journal.js';
 
 export type LoadedBatchManifest = {
   manifestPath: string;
@@ -134,54 +137,102 @@ function isCheckpointEntry(value: unknown): value is BatchCheckpointEntry {
   );
 }
 
+function assertPrivateCheckpointFile(filePath: string): boolean {
+  let stat: ReturnType<typeof lstatSync> | null;
+  try {
+    stat = lstatSync(filePath);
+  } catch {
+    stat = null;
+  }
+  if (!stat) return false;
+  if (!isPrivateJournalFile(stat, process.platform)) {
+    throw new CommandInputError(
+      'BATCH_CHECKPOINT_UNSAFE',
+      'Checkpoint file must be a private regular file.',
+    );
+  }
+  return true;
+}
+
+function walPathForJsonCheckpoint(checkpointPath: string): string {
+  return `${checkpointPath}.wal.jsonl`;
+}
+
+function parseJsonlCheckpointText(raw: string, entries: Map<string, BatchCheckpointEntry>): void {
+  for (const [index, line] of raw.split(/\r?\n/u).entries()) {
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(line);
+    } catch {
+      throw new CommandInputError(
+        'BATCH_CHECKPOINT_INVALID',
+        `Invalid JSONL checkpoint at line ${index + 1}.`,
+      );
+    }
+    if (!isCheckpointEntry(parsed)) {
+      throw new CommandInputError(
+        'BATCH_CHECKPOINT_INVALID',
+        `Malformed checkpoint entry at line ${index + 1}.`,
+      );
+    }
+    entries.set(parsed.operationId, parsed);
+  }
+}
+
+function appendJsonlCheckpointEntry(filePath: string, entry: BatchCheckpointEntry): void {
+  assertPrivateCheckpointFile(filePath);
+  mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
+  appendFileSync(filePath, `${JSON.stringify(entry)}\n`, {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
+  chmodSync(filePath, 0o600);
+}
+
 function readCheckpointFile(checkpointPath: string): Map<string, BatchCheckpointEntry> {
   const entries = new Map<string, BatchCheckpointEntry>();
-  if (!existsSync(checkpointPath)) return entries;
-  const raw = readFileSync(checkpointPath, 'utf8').trim();
-  if (!raw) return entries;
-
   if (checkpointPath.toLowerCase().endsWith('.jsonl')) {
-    for (const [index, line] of raw.split(/\r?\n/u).entries()) {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line);
-      } catch {
-        throw new CommandInputError(
-          'BATCH_CHECKPOINT_INVALID',
-          `Invalid JSONL checkpoint at line ${index + 1}.`,
-        );
-      }
-      if (!isCheckpointEntry(parsed)) {
-        throw new CommandInputError(
-          'BATCH_CHECKPOINT_INVALID',
-          `Malformed checkpoint entry at line ${index + 1}.`,
-        );
-      }
-      entries.set(parsed.operationId, parsed);
-    }
+    if (!assertPrivateCheckpointFile(checkpointPath)) return entries;
+    const raw = readFileSync(checkpointPath, 'utf8').trim();
+    if (!raw) return entries;
+    parseJsonlCheckpointText(raw, entries);
     return entries;
   }
 
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(raw);
-  } catch {
-    throw new CommandInputError('BATCH_CHECKPOINT_INVALID', 'Checkpoint file is not valid JSON.');
-  }
-  if (!isObject(parsed) || !isObject(parsed.entries)) {
-    throw new CommandInputError(
-      'BATCH_CHECKPOINT_INVALID',
-      'JSON checkpoint file must contain an entries object.',
-    );
-  }
-  for (const entry of Object.values(parsed.entries)) {
-    if (!isCheckpointEntry(entry)) {
-      throw new CommandInputError(
-        'BATCH_CHECKPOINT_INVALID',
-        'JSON checkpoint file contains a malformed entry.',
-      );
+  if (assertPrivateCheckpointFile(checkpointPath)) {
+    const raw = readFileSync(checkpointPath, 'utf8').trim();
+    if (raw) {
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        throw new CommandInputError(
+          'BATCH_CHECKPOINT_INVALID',
+          'Checkpoint file is not valid JSON.',
+        );
+      }
+      if (!isObject(parsed) || !isObject(parsed.entries)) {
+        throw new CommandInputError(
+          'BATCH_CHECKPOINT_INVALID',
+          'JSON checkpoint file must contain an entries object.',
+        );
+      }
+      for (const entry of Object.values(parsed.entries)) {
+        if (!isCheckpointEntry(entry)) {
+          throw new CommandInputError(
+            'BATCH_CHECKPOINT_INVALID',
+            'JSON checkpoint file contains a malformed entry.',
+          );
+        }
+        entries.set(entry.operationId, entry);
+      }
     }
-    entries.set(entry.operationId, entry);
+  }
+
+  const walPath = walPathForJsonCheckpoint(checkpointPath);
+  if (assertPrivateCheckpointFile(walPath)) {
+    const walRaw = readFileSync(walPath, 'utf8').trim();
+    if (walRaw) parseJsonlCheckpointText(walRaw, entries);
   }
   return entries;
 }
@@ -215,12 +266,14 @@ export function createDatasetBatchApplyPorts(options: {
   checkpointPath: string | null;
   env: NodeJS.ProcessEnv;
   fetchImpl: FetchLike;
+  checkpointLockTimeoutMs?: number;
 }): DatasetBatchApplyPorts {
   const resolvedCheckpoint = options.checkpointPath ? path.resolve(options.checkpointPath) : null;
   const isJsonlCheckpoint = resolvedCheckpoint?.toLowerCase().endsWith('.jsonl') ?? false;
   const read = datasetReader(options.env, options.fetchImpl);
   let transport: DatasetCommandTransport | null = null;
   const checkpointState = new Map<string, BatchCheckpointEntry>();
+  let checkpointDirty = false;
 
   return {
     loadContentFile: (filePath) => {
@@ -248,8 +301,33 @@ export function createDatasetBatchApplyPorts(options: {
       return parsed;
     },
     contentIdentity: (content, type) => datasetIdentity({}, content, datasetKinds[type]),
+    withCheckpointLock: async <T>(task: () => Promise<T>): Promise<T> => {
+      if (!resolvedCheckpoint) return task();
+      try {
+        return await withStateFileLock(
+          resolvedCheckpoint,
+          {
+            reason: 'dataset-batch-apply-checkpoint',
+            stalePolicy: 'same-host-pid',
+            ...(options.checkpointLockTimeoutMs === undefined
+              ? {}
+              : { timeoutMs: options.checkpointLockTimeoutMs }),
+          },
+          task,
+        );
+      } catch (error) {
+        if (error instanceof StateLockTimeoutError) {
+          throw new CliError(
+            'The batch-apply checkpoint lock could not be acquired within the timeout.',
+            { code: 'STATE_LOCK_TIMEOUT', exitCode: 1 },
+          );
+        }
+        throw error;
+      }
+    },
     loadCheckpoint: () => {
       checkpointState.clear();
+      checkpointDirty = false;
       if (!resolvedCheckpoint) return new Map();
       const loaded = readCheckpointFile(resolvedCheckpoint);
       for (const [key, value] of loaded.entries()) checkpointState.set(key, value);
@@ -258,16 +336,17 @@ export function createDatasetBatchApplyPorts(options: {
     recordCheckpoint: (entry) => {
       if (!resolvedCheckpoint) return;
       checkpointState.set(entry.operationId, entry);
-      if (isJsonlCheckpoint) {
-        mkdirSync(path.dirname(resolvedCheckpoint), { recursive: true, mode: 0o700 });
-        appendFileSync(resolvedCheckpoint, `${JSON.stringify(entry)}\n`, {
-          encoding: 'utf8',
-          mode: 0o600,
-        });
-        chmodSync(resolvedCheckpoint, 0o600);
-      } else {
-        writeJsonCheckpointAtomic(resolvedCheckpoint, checkpointState);
-      }
+      checkpointDirty = true;
+      appendJsonlCheckpointEntry(
+        isJsonlCheckpoint ? resolvedCheckpoint : walPathForJsonCheckpoint(resolvedCheckpoint),
+        entry,
+      );
+    },
+    flushCheckpoint: () => {
+      if (!resolvedCheckpoint || isJsonlCheckpoint || !checkpointDirty) return;
+      writeJsonCheckpointAtomic(resolvedCheckpoint, checkpointState);
+      rmSync(walPathForJsonCheckpoint(resolvedCheckpoint), { force: true });
+      checkpointDirty = false;
     },
     prepareTransport: async () => {
       transport = await resolveDatasetCommandTransport({
@@ -276,7 +355,7 @@ export function createDatasetBatchApplyPorts(options: {
         timeoutMs: 10_000,
       });
     },
-    dispatch: async (op, beforeDispatch) => {
+    dispatch: async (op, beforeDispatch, previousGraph) => {
       const activeTransport = transport!;
       try {
         if (op.operation === 'delete') {
@@ -297,6 +376,7 @@ export function createDatasetBatchApplyPorts(options: {
             op.content!,
             beforeDispatch,
             op.operation,
+            previousGraph,
           );
           return;
         }
@@ -324,7 +404,10 @@ export function createDatasetBatchApplyPorts(options: {
       } catch (error) {
         const receipt =
           error instanceof HttpResponseError
-            ? serviceRejection(error.payload, error.status)
+            ? (serviceRejection(error.payload, error.status) ??
+              (error.status === 401
+                ? { code: 'AUTH_REQUIRED', category: 'authentication' as const }
+                : null))
             : error instanceof CliError
               ? serviceRejection(error.details)
               : null;

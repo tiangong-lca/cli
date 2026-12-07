@@ -28,7 +28,7 @@ export type SupabaseDataRuntime = {
   apiBaseUrl: string;
   publishableKey: string;
   getAccessToken: () => Promise<string>;
-  refreshAccessToken?: () => Promise<string>;
+  refreshAccessToken?: (failedAccessToken?: string) => Promise<string>;
 };
 
 function trimToken(value: unknown): string {
@@ -322,7 +322,8 @@ export function createSupabaseFetch(
       [401, 403].includes(responseLike.status) &&
       typeof runtime.refreshAccessToken === 'function'
     ) {
-      const refreshedAccessToken = await runtime.refreshAccessToken();
+      await responseLike.body?.cancel();
+      const refreshedAccessToken = await runtime.refreshAccessToken(accessToken);
       responseLike = await performFetch(
         input,
         {

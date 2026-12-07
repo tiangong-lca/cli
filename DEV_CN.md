@@ -23,8 +23,8 @@ checkPaths:
   - scripts/**
   - .github/workflows/**
 lastReviewedAt: 2026-12-07
-lastReviewedCommit: 9390164af0daae8fce2d1e22bdd76f90d360e29b
-lastReviewedNote: 'CLI #588：更新 auth login 身份防护、session-store 拆分、离线 process admit、单进程 batch-apply、--json stdout 错误一致性及维护只读刷新/自适应分页说明。'
+lastReviewedCommit: 025f143f0eaa8609e0e594896b0f0e1a1d917004
+lastReviewedNote: 'CLI #606：复核 batch-apply、状态文件锁、并发 401 令牌刷新合并、release 下载脱敏限流及 process admit 失败输出修复；开发入口与安全边界保持不变。'
 related:
   - AGENTS.md
   - .docpact/config.yaml

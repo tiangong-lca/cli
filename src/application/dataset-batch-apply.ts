@@ -114,10 +114,16 @@ export type DatasetBatchApplyPorts = {
     content: JsonObject,
     type: WritableDatasetType,
   ): { id: string | null; version: string | null };
+  withCheckpointLock?<T>(task: () => Promise<T>): Promise<T>;
   loadCheckpoint(): Map<string, BatchCheckpointEntry>;
   recordCheckpoint(entry: BatchCheckpointEntry): void;
+  flushCheckpoint?(): void;
   prepareTransport(): Promise<void>;
-  dispatch(op: NormalizedBatchOperation, beforeDispatch: () => void): Promise<void>;
+  dispatch(
+    op: NormalizedBatchOperation,
+    beforeDispatch: () => void,
+    previousGraph?: JsonObject,
+  ): Promise<void>;
   readExact(type: WritableDatasetType, id: string, version: string): Promise<DatasetRecord | null>;
   now(): string;
 };
@@ -307,6 +313,10 @@ function normalizeOperations(
   });
 }
 
+function isServerCasEnforced(op: Pick<NormalizedBatchOperation, 'type' | 'operation'>): boolean {
+  return op.operation === 'save' && op.type !== 'model';
+}
+
 async function runSerializedPool(
   items: NormalizedBatchOperation[],
   concurrency: number,
@@ -315,12 +325,14 @@ async function runSerializedPool(
   const remaining = [...items];
   const inFlightKeys = new Set<string>();
   const waiters: Array<() => void> = [];
+  let hasFatalError = false;
+  let fatalError: unknown;
   const wakeAll = () => {
     while (waiters.length > 0) waiters.shift()!();
   };
 
   const worker = async (): Promise<void> => {
-    while (remaining.length > 0) {
+    while (remaining.length > 0 && !hasFatalError) {
       const nextIndex = remaining.findIndex((item) => !inFlightKeys.has(item.resourceKey));
       if (nextIndex === -1) {
         await new Promise<void>((resolve) => {
@@ -332,6 +344,13 @@ async function runSerializedPool(
       inFlightKeys.add(item.resourceKey);
       try {
         await execute(item);
+      } catch (error) {
+        if (!hasFatalError) {
+          hasFatalError = true;
+          fatalError = error;
+        }
+        remaining.length = 0;
+        wakeAll();
       } finally {
         inFlightKeys.delete(item.resourceKey);
         wakeAll();
@@ -340,7 +359,10 @@ async function runSerializedPool(
   };
 
   const workerCount = Math.min(concurrency, remaining.length);
-  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  await Promise.allSettled(Array.from({ length: workerCount }, () => worker()));
+  if (hasFatalError) {
+    throw fatalError;
+  }
 }
 
 function resolveErrorMeta(error: unknown): { code: string; category: string } {
@@ -372,40 +394,77 @@ export async function executeDatasetBatchApply(
   }
   const operations = normalizeOperations(options.rawOperations, options.readback, ports);
   const manifestSha256 = contentDigest(operations.map((op) => op.operationSha256));
-  const checkpoint = ports.loadCheckpoint();
 
-  const results: Array<BatchItemResult | null> = Array.from(
-    { length: operations.length },
-    () => null,
-  );
-  const runnable: NormalizedBatchOperation[] = [];
+  const executeLocked = async (): Promise<BatchApplyReport> => {
+    const checkpoint = ports.loadCheckpoint();
 
-  for (const op of operations) {
-    const prior = checkpoint.get(op.operationId);
-    if (prior) {
-      if (prior.operationSha256 !== op.operationSha256) {
-        throw new CommandInputError(
-          'BATCH_CHECKPOINT_CONFLICT',
-          `Checkpoint entry for '${op.operationId}' does not match the manifest operation.`,
-          'conflict',
+    const results: Array<BatchItemResult | null> = Array.from(
+      { length: operations.length },
+      () => null,
+    );
+    const runnable: NormalizedBatchOperation[] = [];
+    const blockedResources = new Map<string, string>();
+    const manifestOpIds = new Set(operations.map((op) => op.operationId));
+    for (const entry of checkpoint.values()) {
+      if (
+        !manifestOpIds.has(entry.operationId) &&
+        (entry.status === 'dispatched' || entry.status === 'unknown')
+      ) {
+        blockedResources.set(
+          `${entry.type}:${entry.id}@${entry.version}`,
+          entry.errorCode ?? 'WRITE_OUTCOME_UNKNOWN',
         );
       }
-      if (prior.status === 'succeeded') {
-        results[op.index] = {
-          index: op.index,
-          operationId: op.operationId,
-          type: op.type,
-          operation: op.operation,
-          id: op.id,
-          version: op.version,
-          status: 'skipped_from_checkpoint',
-          casEnforced: op.operation === 'save',
-          readbackRequested: op.verifyReadback,
-          readbackVerified: prior.readbackVerified ?? null,
-        };
-        continue;
+    }
+
+    for (const op of operations) {
+      const prior = checkpoint.get(op.operationId);
+      if (prior) {
+        if (prior.operationSha256 !== op.operationSha256) {
+          throw new CommandInputError(
+            'BATCH_CHECKPOINT_CONFLICT',
+            `Checkpoint entry for '${op.operationId}' does not match the manifest operation.`,
+            'conflict',
+          );
+        }
+        if (prior.status === 'succeeded') {
+          results[op.index] = {
+            index: op.index,
+            operationId: op.operationId,
+            type: op.type,
+            operation: op.operation,
+            id: op.id,
+            version: op.version,
+            status: 'skipped_from_checkpoint',
+            casEnforced: isServerCasEnforced(op),
+            readbackRequested: op.verifyReadback,
+            readbackVerified: prior.readbackVerified ?? null,
+          };
+          continue;
+        }
+        if (prior.status === 'dispatched' || prior.status === 'unknown') {
+          const errorCode = prior.errorCode ?? 'WRITE_OUTCOME_UNKNOWN';
+          blockedResources.set(op.resourceKey, errorCode);
+          results[op.index] = {
+            index: op.index,
+            operationId: op.operationId,
+            type: op.type,
+            operation: op.operation,
+            id: op.id,
+            version: op.version,
+            status: 'blocked_checkpoint_unknown',
+            casEnforced: isServerCasEnforced(op),
+            readbackRequested: op.verifyReadback,
+            readbackVerified: null,
+            errorCode,
+            errorCategory: 'conflict',
+          };
+          continue;
+        }
       }
-      if (prior.status === 'dispatched' || prior.status === 'unknown') {
+
+      const blockedCode = blockedResources.get(op.resourceKey);
+      if (blockedCode !== undefined) {
         results[op.index] = {
           index: op.index,
           operationId: op.operationId,
@@ -414,63 +473,124 @@ export async function executeDatasetBatchApply(
           id: op.id,
           version: op.version,
           status: 'blocked_checkpoint_unknown',
-          casEnforced: op.operation === 'save',
+          casEnforced: isServerCasEnforced(op),
           readbackRequested: op.verifyReadback,
           readbackVerified: null,
-          errorCode: prior.errorCode ?? 'WRITE_OUTCOME_UNKNOWN',
+          errorCode: blockedCode,
           errorCategory: 'conflict',
         };
         continue;
       }
+
+      if (options.dryRun) {
+        results[op.index] = {
+          index: op.index,
+          operationId: op.operationId,
+          type: op.type,
+          operation: op.operation,
+          id: op.id,
+          version: op.version,
+          status: 'would_execute',
+          casEnforced: isServerCasEnforced(op),
+          readbackRequested: op.verifyReadback,
+          readbackVerified: null,
+        };
+      } else {
+        runnable.push(op);
+      }
     }
 
-    if (options.dryRun) {
-      results[op.index] = {
-        index: op.index,
-        operationId: op.operationId,
-        type: op.type,
-        operation: op.operation,
-        id: op.id,
-        version: op.version,
-        status: 'would_execute',
-        casEnforced: op.operation === 'save',
-        readbackRequested: op.verifyReadback,
-        readbackVerified: null,
-      };
-    } else {
-      runnable.push(op);
-    }
-  }
-
-  if (!options.dryRun && runnable.length > 0) {
-    await ports.prepareTransport();
-    await runSerializedPool(runnable, options.concurrency, async (op) => {
-      let dispatched = false;
-      const baseEntry = {
-        operationId: op.operationId,
-        operationSha256: op.operationSha256,
-        type: op.type,
-        operation: op.operation,
-        id: op.id,
-        version: op.version,
-      };
-      const beforeDispatch = () => {
-        dispatched = true;
-        ports.recordCheckpoint({
-          ...baseEntry,
-          status: 'dispatched',
-          updatedAt: ports.now(),
-        });
-      };
-
-      try {
-        await ports.dispatch(op, beforeDispatch);
-      } catch (error) {
-        const meta = resolveErrorMeta(error);
-        if (!dispatched) {
+    if (!options.dryRun && runnable.length > 0) {
+      await ports.prepareTransport();
+      await runSerializedPool(runnable, options.concurrency, async (op) => {
+        let dispatched = false;
+        const casEnforced = isServerCasEnforced(op);
+        const baseEntry = {
+          operationId: op.operationId,
+          operationSha256: op.operationSha256,
+          type: op.type,
+          operation: op.operation,
+          id: op.id,
+          version: op.version,
+        };
+        const beforeDispatch = () => {
+          dispatched = true;
           ports.recordCheckpoint({
             ...baseEntry,
-            status: 'failed',
+            status: 'dispatched',
+            updatedAt: ports.now(),
+          });
+        };
+
+        try {
+          let previousGraph: JsonObject | undefined;
+          if (op.type === 'model' && op.operation === 'save') {
+            const current = await ports.readExact('model', op.id, op.version);
+            if (
+              !current ||
+              current.stateCode !== 0 ||
+              !isDeepStrictEqual(current.content, op.expectedJsonOrdered)
+            ) {
+              throw new CommandInputError(
+                'SAVE_CONFLICT',
+                'Existing draft model and expectedJsonOrdered must match current remote content before saving.',
+                'conflict',
+              );
+            }
+            previousGraph = current.modelGraph;
+          }
+          await ports.dispatch(op, beforeDispatch, previousGraph);
+        } catch (error) {
+          const meta = resolveErrorMeta(error);
+          if (!dispatched) {
+            ports.recordCheckpoint({
+              ...baseEntry,
+              status: 'failed',
+              errorCode: meta.code,
+              updatedAt: ports.now(),
+            });
+            results[op.index] = {
+              index: op.index,
+              operationId: op.operationId,
+              type: op.type,
+              operation: op.operation,
+              id: op.id,
+              version: op.version,
+              status: 'failed',
+              casEnforced,
+              readbackRequested: op.verifyReadback,
+              readbackVerified: null,
+              errorCode: meta.code,
+              errorCategory: meta.category,
+            };
+            return;
+          }
+          if (error instanceof ServiceRejectedError) {
+            ports.recordCheckpoint({
+              ...baseEntry,
+              status: 'rejected',
+              errorCode: meta.code,
+              updatedAt: ports.now(),
+            });
+            results[op.index] = {
+              index: op.index,
+              operationId: op.operationId,
+              type: op.type,
+              operation: op.operation,
+              id: op.id,
+              version: op.version,
+              status: 'rejected',
+              casEnforced,
+              readbackRequested: op.verifyReadback,
+              readbackVerified: null,
+              errorCode: meta.code,
+              errorCategory: meta.category,
+            };
+            return;
+          }
+          ports.recordCheckpoint({
+            ...baseEntry,
+            status: 'unknown',
             errorCode: meta.code,
             updatedAt: ports.now(),
           });
@@ -481,8 +601,8 @@ export async function executeDatasetBatchApply(
             operation: op.operation,
             id: op.id,
             version: op.version,
-            status: 'failed',
-            casEnforced: op.operation === 'save',
+            status: 'unknown',
+            casEnforced,
             readbackRequested: op.verifyReadback,
             readbackVerified: null,
             errorCode: meta.code,
@@ -490,33 +610,50 @@ export async function executeDatasetBatchApply(
           };
           return;
         }
-        if (error instanceof ServiceRejectedError) {
-          ports.recordCheckpoint({
-            ...baseEntry,
-            status: 'rejected',
-            errorCode: meta.code,
-            updatedAt: ports.now(),
-          });
-          results[op.index] = {
-            index: op.index,
-            operationId: op.operationId,
-            type: op.type,
-            operation: op.operation,
-            id: op.id,
-            version: op.version,
-            status: 'rejected',
-            casEnforced: op.operation === 'save',
-            readbackRequested: op.verifyReadback,
-            readbackVerified: null,
-            errorCode: meta.code,
-            errorCategory: meta.category,
-          };
-          return;
+
+        let readbackVerified: boolean | null = null;
+        if (op.verifyReadback) {
+          let matched = false;
+          try {
+            const current = await ports.readExact(op.type, op.id, op.version);
+            matched =
+              op.operation === 'delete'
+                ? current === null
+                : current !== null && isDeepStrictEqual(current.content, op.content);
+          } catch {
+            matched = false;
+          }
+          if (!matched) {
+            ports.recordCheckpoint({
+              ...baseEntry,
+              status: 'unknown',
+              readbackVerified: false,
+              errorCode: 'WRITE_READBACK_MISMATCH',
+              updatedAt: ports.now(),
+            });
+            results[op.index] = {
+              index: op.index,
+              operationId: op.operationId,
+              type: op.type,
+              operation: op.operation,
+              id: op.id,
+              version: op.version,
+              status: 'unknown',
+              casEnforced,
+              readbackRequested: true,
+              readbackVerified: false,
+              errorCode: 'WRITE_READBACK_MISMATCH',
+              errorCategory: 'conflict',
+            };
+            return;
+          }
+          readbackVerified = true;
         }
+
         ports.recordCheckpoint({
           ...baseEntry,
-          status: 'unknown',
-          errorCode: meta.code,
+          status: 'succeeded',
+          ...(readbackVerified !== null ? { readbackVerified } : {}),
           updatedAt: ports.now(),
         });
         results[op.index] = {
@@ -526,111 +663,53 @@ export async function executeDatasetBatchApply(
           operation: op.operation,
           id: op.id,
           version: op.version,
-          status: 'unknown',
-          casEnforced: op.operation === 'save',
+          status: 'succeeded',
+          casEnforced,
           readbackRequested: op.verifyReadback,
-          readbackVerified: null,
-          errorCode: meta.code,
-          errorCategory: meta.category,
+          readbackVerified,
         };
-        return;
-      }
-
-      let readbackVerified: boolean | null = null;
-      if (op.verifyReadback) {
-        let matched = false;
-        try {
-          const current = await ports.readExact(op.type, op.id, op.version);
-          matched =
-            op.operation === 'delete'
-              ? current === null
-              : current !== null && isDeepStrictEqual(current.content, op.content);
-        } catch {
-          matched = false;
-        }
-        if (!matched) {
-          ports.recordCheckpoint({
-            ...baseEntry,
-            status: 'unknown',
-            readbackVerified: false,
-            errorCode: 'WRITE_READBACK_MISMATCH',
-            updatedAt: ports.now(),
-          });
-          results[op.index] = {
-            index: op.index,
-            operationId: op.operationId,
-            type: op.type,
-            operation: op.operation,
-            id: op.id,
-            version: op.version,
-            status: 'unknown',
-            casEnforced: op.operation === 'save',
-            readbackRequested: true,
-            readbackVerified: false,
-            errorCode: 'WRITE_READBACK_MISMATCH',
-            errorCategory: 'conflict',
-          };
-          return;
-        }
-        readbackVerified = true;
-      }
-
-      ports.recordCheckpoint({
-        ...baseEntry,
-        status: 'succeeded',
-        ...(readbackVerified !== null ? { readbackVerified } : {}),
-        updatedAt: ports.now(),
       });
-      results[op.index] = {
-        index: op.index,
-        operationId: op.operationId,
-        type: op.type,
-        operation: op.operation,
-        id: op.id,
-        version: op.version,
-        status: 'succeeded',
-        casEnforced: op.operation === 'save',
-        readbackRequested: op.verifyReadback,
-        readbackVerified,
-      };
-    });
-  }
+      ports.flushCheckpoint?.();
+    }
 
-  const ordered = results as BatchItemResult[];
-  const counts = {
-    total: ordered.length,
-    succeeded: ordered.filter((item) => item.status === 'succeeded').length,
-    skippedFromCheckpoint: ordered.filter((item) => item.status === 'skipped_from_checkpoint')
-      .length,
-    rejected: ordered.filter((item) => item.status === 'rejected').length,
-    failed: ordered.filter((item) => item.status === 'failed').length,
-    unknown: ordered.filter(
-      (item) => item.status === 'unknown' || item.status === 'blocked_checkpoint_unknown',
-    ).length,
-    wouldExecute: ordered.filter((item) => item.status === 'would_execute').length,
-    readbackVerified: ordered.filter((item) => item.readbackVerified === true).length,
+    const ordered = results as BatchItemResult[];
+    const counts = {
+      total: ordered.length,
+      succeeded: ordered.filter((item) => item.status === 'succeeded').length,
+      skippedFromCheckpoint: ordered.filter((item) => item.status === 'skipped_from_checkpoint')
+        .length,
+      rejected: ordered.filter((item) => item.status === 'rejected').length,
+      failed: ordered.filter((item) => item.status === 'failed').length,
+      unknown: ordered.filter(
+        (item) => item.status === 'unknown' || item.status === 'blocked_checkpoint_unknown',
+      ).length,
+      wouldExecute: ordered.filter((item) => item.status === 'would_execute').length,
+      readbackVerified: ordered.filter((item) => item.readbackVerified === true).length,
+    };
+
+    const errors = counts.rejected + counts.failed + counts.unknown;
+    const successes = counts.succeeded + counts.skippedFromCheckpoint + counts.wouldExecute;
+    const status: BatchApplyReport['status'] =
+      errors === 0
+        ? 'completed'
+        : successes > 0
+          ? 'partial'
+          : counts.unknown > 0 && counts.rejected === 0 && counts.failed === 0
+            ? 'unknown'
+            : 'failed';
+
+    return {
+      schemaVersion: DATASET_BATCH_APPLY_SCHEMA,
+      transportMode: 'single-process-keep-alive',
+      dryRun: options.dryRun,
+      concurrency: options.concurrency,
+      manifestSha256,
+      checkpointPath: options.checkpointPath,
+      status,
+      counts,
+      results: ordered,
+    };
   };
 
-  const errors = counts.rejected + counts.failed + counts.unknown;
-  const successes = counts.succeeded + counts.skippedFromCheckpoint + counts.wouldExecute;
-  const status: BatchApplyReport['status'] =
-    errors === 0
-      ? 'completed'
-      : successes > 0
-        ? 'partial'
-        : counts.unknown > 0 && counts.rejected === 0 && counts.failed === 0
-          ? 'unknown'
-          : 'failed';
-
-  return {
-    schemaVersion: DATASET_BATCH_APPLY_SCHEMA,
-    transportMode: 'single-process-keep-alive',
-    dryRun: options.dryRun,
-    concurrency: options.concurrency,
-    manifestSha256,
-    checkpointPath: options.checkpointPath,
-    status,
-    counts,
-    results: ordered,
-  };
+  return ports.withCheckpointLock ? ports.withCheckpointLock(executeLocked) : executeLocked();
 }

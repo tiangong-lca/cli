@@ -25,8 +25,8 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-07
-lastReviewedCommit: 9390164af0daae8fce2d1e22bdd76f90d360e29b
-lastReviewedNote: 'CLI #588: reviewed release setup after CLI auth hardening, offline process admit, batch-apply, and maintenance transport changes; workflows and Trusted Publishing setup remain unchanged.'
+lastReviewedCommit: 025f143f0eaa8609e0e594896b0f0e1a1d917004
+lastReviewedNote: 'CLI #606: reviewed release setup after Tier-2 hardening across batch-apply, state-lock, OAuth refresh coalescing, release download redaction/bounds, and process admit --output; workflows and Trusted Publishing setup remain unchanged.'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml

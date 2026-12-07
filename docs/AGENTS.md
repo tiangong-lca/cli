@@ -15,8 +15,8 @@ checkPaths:
   - AGENTS.md
   - .docpact/config.yaml
 lastReviewedAt: 2026-12-07
-lastReviewedCommit: 9390164af0daae8fce2d1e22bdd76f90d360e29b
-lastReviewedNote: 'CLI #588: reviewed CLI documentation after auth login hardening, help/error parity, offline process admit, batch-apply, and maintenance transport updates; documentation rules remain unchanged.'
+lastReviewedCommit: 025f143f0eaa8609e0e594896b0f0e1a1d917004
+lastReviewedNote: 'CLI #606: reviewed documentation governance after Tier-2 reliability and security hardening; documentation rules remain unchanged.'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml

@@ -31,9 +31,20 @@ export type DatasetCommandTransport = {
   functionsBaseUrl: string;
   publishableKey: string;
   accessToken: string;
+  getAccessToken?: () => Promise<string>;
   fetchImpl: FetchLike;
   timeoutMs: number;
 };
+
+export async function resolveTransportAccessToken(
+  transport: DatasetCommandTransport,
+): Promise<string> {
+  const accessToken = transport.getAccessToken
+    ? await transport.getAccessToken()
+    : transport.accessToken;
+  transport.accessToken = accessToken;
+  return accessToken;
+}
 
 function isRecord(value: unknown): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -126,6 +137,7 @@ async function invokeDatasetCommand(options: {
   beforeDispatch?: () => void | Promise<void>;
 }): Promise<JsonObject> {
   const url = `${options.transport.functionsBaseUrl}/${options.commandName}`;
+  const accessToken = await resolveTransportAccessToken(options.transport);
   try {
     await options.beforeDispatch?.();
   } catch {
@@ -138,10 +150,7 @@ async function invokeDatasetCommand(options: {
     await postJson({
       url,
       headers: {
-        ...buildSupabaseAuthHeaders(
-          options.transport.publishableKey,
-          options.transport.accessToken,
-        ),
+        ...buildSupabaseAuthHeaders(options.transport.publishableKey, accessToken),
         'Content-Type': 'application/json',
       },
       body: options.body,
@@ -161,10 +170,12 @@ export async function buildDatasetCommandTransport(options: {
   fetchImpl: FetchLike;
   timeoutMs: number;
 }): Promise<DatasetCommandTransport> {
+  const accessToken = await options.runtime.getAccessToken();
   return {
     functionsBaseUrl: deriveSupabaseFunctionsBaseUrl(options.runtime.apiBaseUrl),
     publishableKey: options.runtime.publishableKey,
-    accessToken: await options.runtime.getAccessToken(),
+    accessToken,
+    getAccessToken: options.runtime.getAccessToken,
     fetchImpl: options.fetchImpl,
     timeoutMs: options.timeoutMs,
   };
@@ -192,13 +203,8 @@ async function assertProcessWriteAdmission(options: {
   extraData?: JsonObject;
 }) {
   const context = semanticContextFromInput(options.extraData);
-  const {
-    functionsBaseUrl: apiBaseUrl,
-    publishableKey,
-    accessToken,
-    fetchImpl,
-    timeoutMs,
-  } = options.transport;
+  const accessToken = await resolveTransportAccessToken(options.transport);
+  const { functionsBaseUrl: apiBaseUrl, publishableKey, fetchImpl, timeoutMs } = options.transport;
   const currentFlowEvidence = await assertProcessFlowNameWriteAdmission(
     [options.payload],
     {

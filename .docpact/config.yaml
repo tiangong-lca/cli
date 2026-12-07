@@ -1,8 +1,8 @@
 version: 1
 layout: repo
 lastReviewedAt: "2026-12-07"
-lastReviewedCommit: "9390164af0daae8fce2d1e22bdd76f90d360e29b"
-lastReviewedNote: 'CLI #588: added src/lib/auth/session-store.ts ownership/routing/rule coverage and reviewed auth login hardening, help/error parity, offline process admit, batch-apply, mid-run token refresh, and adaptive pagination.'
+lastReviewedCommit: "025f143f0eaa8609e0e594896b0f0e1a1d917004"
+lastReviewedNote: 'CLI #606: reviewed Tier-2 hardening across batch-apply Model save preflight/json_tg/WAL/checkpoint locking/dynamic auth, state-lock io/scope split and reclaim safety, singleflight 401 refresh coalescing, release download redaction/bounds, and admit --output on failure.'
 
 catalog:
   repos:

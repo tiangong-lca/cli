@@ -1,19 +1,34 @@
-import { closeSync, mkdirSync, openSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, fstatSync, mkdirSync, openSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { CliError } from '../../shared/errors.js';
+import {
+  isErrnoException,
+  isProcessAlive,
+  isStaleLockOwner,
+  readStateLockMetadata,
+  removeOwnedLockFile,
+  tryRemoveStaleLock,
+  writeLockMetadata,
+  type StaleLockPolicy,
+  type StateLockFileMetadata,
+} from './state-lock-io.js';
+import {
+  createActiveStateLock,
+  deleteActiveStateLock,
+  getActiveStateLock,
+  isReentrantStateLockOwner,
+  runStateLockScope,
+  setActiveStateLock,
+  waitForActiveStateLock,
+} from './state-lock-scope.js';
 
-export type StateLockMetadata = {
-  ownerPid: number;
-  ownerHost: string;
-  reason: string;
-  updatedAt: string;
-};
+export type StateLockMetadata = StateLockFileMetadata;
 
 export type StateLockOptions = {
   reason: string;
   metadata?: Record<string, string | number | boolean | null>;
-  stalePolicy?: 'local-pid' | 'same-host-pid' | 'never';
+  stalePolicy?: StaleLockPolicy;
   timeoutMs?: number;
   pollMs?: number;
   sleep?: (ms: number) => Promise<void>;
@@ -22,12 +37,8 @@ export type StateLockOptions = {
   now?: Date;
 };
 
-type LocalLockOwner = {
-  depth: number;
-  fd: number;
-};
+export { isProcessAlive, readStateLockMetadata };
 
-const LOCAL_LOCK_OWNERS = new Map<string, LocalLockOwner>();
 const DEFAULT_TIMEOUT_MS = 300_000;
 const DEFAULT_POLL_MS = 200;
 const MAX_NODE_TIMER_DELAY_MS = 2_147_483_647;
@@ -36,15 +47,6 @@ function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => {
     setTimeout(resolve, ms);
   });
-}
-
-function isErrnoException(error: unknown, code: string): boolean {
-  return Boolean(
-    error &&
-    typeof error === 'object' &&
-    'code' in error &&
-    (error as NodeJS.ErrnoException).code === code,
-  );
 }
 
 function normalizeLockTimings(options: StateLockOptions): { timeoutMs: number; pollMs: number } {
@@ -66,20 +68,6 @@ function normalizeLockTimings(options: StateLockOptions): { timeoutMs: number; p
     timeoutMs: Math.max(options.timeoutMs ?? DEFAULT_TIMEOUT_MS, 0),
     pollMs: Math.max(options.pollMs ?? DEFAULT_POLL_MS, 10),
   };
-}
-
-function writeLockMetadata(fileDescriptor: number, metadata: StateLockMetadata): void {
-  writeFileSync(fileDescriptor, `${JSON.stringify(metadata, null, 2)}\n`, 'utf8');
-}
-
-function releaseLocalLockOwner(lockKey: string): void {
-  const owner = LOCAL_LOCK_OWNERS.get(lockKey);
-  if (owner && owner.depth > 1) {
-    owner.depth -= 1;
-    return;
-  }
-
-  LOCAL_LOCK_OWNERS.delete(lockKey);
 }
 
 export class StateLockTimeoutError extends CliError {
@@ -106,37 +94,6 @@ export function lockPathForState(statePath: string): string {
   return `${statePath}.lock`;
 }
 
-export function readStateLockMetadata(lockPath: string): Record<string, unknown> | null {
-  let text: string;
-  try {
-    text = readFileSync(lockPath, 'utf8').trim();
-  } catch (error) {
-    if (isErrnoException(error, 'ENOENT')) {
-      return null;
-    }
-    throw error;
-  }
-  if (!text) {
-    return null;
-  }
-
-  try {
-    const parsed = JSON.parse(text);
-    return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
-  } catch {
-    return { raw: text };
-  }
-}
-
-export function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return !isErrnoException(error, 'ESRCH');
-  }
-}
-
 export async function withStateFileLock<T>(
   statePath: string,
   options: StateLockOptions,
@@ -145,49 +102,64 @@ export async function withStateFileLock<T>(
   const { timeoutMs, pollMs } = normalizeLockTimings(options);
   const lockPath = lockPathForState(statePath);
   const lockKey = path.resolve(lockPath);
-  const localOwner = LOCAL_LOCK_OWNERS.get(lockKey);
-
-  if (localOwner) {
-    localOwner.depth += 1;
-    try {
-      return await task();
-    } finally {
-      releaseLocalLockOwner(lockKey);
-    }
-  }
-
-  mkdirSync(path.dirname(lockPath), { recursive: true });
   const startedAt = Date.now();
   const sleep = options.sleep ?? sleepMs;
+  const currentPid = options.pid ?? process.pid;
+  const currentHost = options.host ?? os.hostname();
+  const stalePolicy = options.stalePolicy ?? 'local-pid';
 
   while (true) {
+    const active = getActiveStateLock(lockKey);
+    if (active) {
+      if (isReentrantStateLockOwner(lockKey, active)) {
+        return runStateLockScope(lockKey, active, task);
+      }
+      await waitForActiveStateLock(
+        active,
+        timeoutMs,
+        startedAt,
+        (waitedMs) =>
+          new StateLockTimeoutError(
+            lockPath,
+            options.reason,
+            waitedMs,
+            readStateLockMetadata(lockPath),
+          ),
+      );
+      continue;
+    }
+
+    mkdirSync(path.dirname(lockPath), { recursive: true });
     try {
       const fileDescriptor = openSync(lockPath, 'wx');
+      const ownStat = fstatSync(fileDescriptor, { bigint: true });
+      const updatedAt = (options.now ?? new Date()).toISOString();
       const metadata: StateLockMetadata = {
         ...options.metadata,
-        ownerPid: options.pid ?? process.pid,
-        ownerHost: options.host ?? os.hostname(),
+        ownerPid: currentPid,
+        ownerHost: currentHost,
         reason: options.reason,
-        updatedAt: (options.now ?? new Date()).toISOString(),
+        updatedAt,
       };
-      writeLockMetadata(fileDescriptor, metadata);
-      LOCAL_LOCK_OWNERS.set(lockKey, {
-        depth: 1,
-        fd: fileDescriptor,
-      });
+      try {
+        writeLockMetadata(fileDescriptor, metadata);
+      } catch (writeError) {
+        closeSync(fileDescriptor);
+        removeOwnedLockFile(lockPath, ownStat);
+        throw writeError;
+      }
+
+      const owner = createActiveStateLock();
+      setActiveStateLock(lockKey, owner);
 
       try {
-        return await task();
+        return await runStateLockScope(lockKey, owner, task);
       } finally {
-        releaseLocalLockOwner(lockKey);
+        await owner.drained;
         closeSync(fileDescriptor);
-        try {
-          unlinkSync(lockPath);
-        } catch (error) {
-          if (!isErrnoException(error, 'ENOENT')) {
-            process.stderr.write(`Failed to remove state lock file: ${lockPath}\n`);
-          }
-        }
+        removeOwnedLockFile(lockPath, ownStat);
+        deleteActiveStateLock(lockKey);
+        owner.release();
       }
     } catch (error) {
       if (!isErrnoException(error, 'EEXIST')) {
@@ -195,24 +167,17 @@ export async function withStateFileLock<T>(
       }
 
       const metadata = readStateLockMetadata(lockPath);
-      const ownerPid = metadata?.ownerPid;
-      const stalePolicy = options.stalePolicy ?? 'local-pid';
-      const ownerHost = metadata?.ownerHost;
-      const currentHost = options.host ?? os.hostname();
-      const staleOwner =
-        stalePolicy !== 'never' &&
-        typeof ownerPid === 'number' &&
-        !isProcessAlive(ownerPid) &&
-        (stalePolicy === 'local-pid' || ownerHost === currentHost);
-      if (staleOwner) {
-        try {
-          unlinkSync(lockPath);
-          continue;
-        } catch (unlinkError) {
-          if (!isErrnoException(unlinkError, 'ENOENT')) {
-            throw unlinkError;
-          }
-        }
+      if (
+        isStaleLockOwner(metadata, stalePolicy, currentHost) &&
+        tryRemoveStaleLock({
+          lockPath,
+          stalePolicy,
+          currentPid,
+          currentHost,
+          updatedAt: (options.now ?? new Date()).toISOString(),
+        })
+      ) {
+        continue;
       }
 
       const waitedMs = Date.now() - startedAt;

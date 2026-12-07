@@ -676,7 +676,10 @@ export async function runDatasetCommand(
         value.summary = `${type} ${action} completed; remote dataset content was not saved.`;
       if (value.outcome === 'completed') value.outcome = 'content_processed';
     }
-    if (values.output && ['completed', 'unknown', 'accepted', 'partial'].includes(value.status)) {
+    if (
+      values.output &&
+      (['completed', 'unknown', 'accepted', 'partial'].includes(value.status) || action === 'admit')
+    ) {
       try {
         value.artifacts.push(
           writeCommandOutput(

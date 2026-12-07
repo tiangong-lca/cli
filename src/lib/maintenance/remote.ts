@@ -48,7 +48,7 @@ export type DatasetMaintenanceRemoteContext = {
   };
   fetch_impl: FetchLike;
   timeout_ms: number;
-  refresh_access_token?: () => Promise<string>;
+  refresh_access_token?: (failedAccessToken?: string) => Promise<string>;
   token_expires_at?: number | null;
   now?: () => Date;
 };
@@ -144,9 +144,11 @@ async function fetchJsonResponse(options: {
     });
   };
 
-  let response = await send(options.context.access_token);
+  const usedAccessToken = options.context.access_token;
+  let response = await send(usedAccessToken);
   if (isReadOnly && response.status === 401 && options.context.refresh_access_token) {
-    options.context.access_token = await options.context.refresh_access_token();
+    await response.body?.cancel();
+    options.context.access_token = await options.context.refresh_access_token(usedAccessToken);
     response = await send(options.context.access_token);
   }
   const text = await response.text();
@@ -286,13 +288,14 @@ export async function resolveMaintenanceRemoteContext(options: {
   };
   const refreshAccessToken =
     runtime.authMode === 'oauth'
-      ? async () => {
+      ? async (failedAccessToken?: string) => {
           const refreshed = await resolveSupabaseUserSession({
             runtime,
             fetchImpl: options.fetchImpl,
             timeoutMs,
             now: options.now,
             forceRefresh: true,
+            ...(failedAccessToken ? { failedAccessToken } : {}),
           });
           partialContext.access_token = refreshed.accessToken;
           partialContext.token_expires_at = refreshed.expiresAt;
@@ -333,8 +336,8 @@ export async function resolveMaintenanceRemoteContext(options: {
     ...(options.now ? { now: () => options.now! } : {}),
     ...(refreshAccessToken
       ? {
-          refresh_access_token: async () => {
-            const nextToken = await refreshAccessToken();
+          refresh_access_token: async (failedAccessToken?: string) => {
+            const nextToken = await refreshAccessToken(failedAccessToken);
             context.access_token = nextToken;
             context.token_expires_at = partialContext.token_expires_at;
             return nextToken;

@@ -94,9 +94,22 @@
       "allowed_internal_imports": []
     },
     {
-      "path": "src/lib/locks/state-lock.ts",
-      "max_lines": 226,
+      "path": "src/lib/locks/state-lock-io.ts",
+      "max_lines": 166,
       "allowed_internal_imports": []
+    },
+    {
+      "path": "src/lib/locks/state-lock-scope.ts",
+      "max_lines": 94,
+      "allowed_internal_imports": []
+    },
+    {
+      "path": "src/lib/locks/state-lock.ts",
+      "max_lines": 191,
+      "allowed_internal_imports": [
+        "src/lib/locks/state-lock-io.ts",
+        "src/lib/locks/state-lock-scope.ts"
+      ]
     },
     {
       "path": "src/lib/locks/command-error.ts",

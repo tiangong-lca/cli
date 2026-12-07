@@ -14,8 +14,8 @@ checkPaths:
   - README.md
   - src/commands/**
 lastReviewedAt: 2026-12-07
-lastReviewedCommit: 9390164af0daae8fce2d1e22bdd76f90d360e29b
-lastReviewedNote: 'CLI #588：更新 auth login 身份校验与 URL 输出、--help --json 完整元数据、未知命令建议与 --json stdout 错误一致性、离线 dataset process admit 与单进程 dataset batch-apply 说明。'
+lastReviewedCommit: 025f143f0eaa8609e0e594896b0f0e1a1d917004
+lastReviewedNote: 'CLI #606：更新 dataset batch-apply（Model 保存前检与画布元数据保留、加锁私有 checkpoint 与 WAL、动态 OAuth 刷新）与 dataset process admit --output 失败写盘说明。'
 ---
 
 # TianGong LCA CLI
@@ -81,7 +81,7 @@ tiangong-lca dataset batch-apply --manifest ./ops.jsonl --concurrency 4 --checkp
 
 `get` 必须显式选择精确版本或 `latest`，精确版本不存在时不回退。`--output` 保存完整内容，默认拒绝覆盖已有文件。未指定输出文件时 JSON 包含完整内容；人类输出只呈现摘要。
 
-`validate` 接收单个规范对象内容，复用现有结构、业务、多语言和适用分配检查；显式 `--checks references` 执行现有远程精确引用准入校验。离线 `dataset process admit` 零网络评估单个文件或目录的 schema、内容卫生、对照 `--reference-documents` 的 Flow 名称准入、批内重复 `(id, version)` 冲突及年度量，并在一份汇总报告中列出全部发现；显式传入 `--allow-unknown-annual` 时对 `annualSupplyOrProductionVolume: []` 启用 `process-metadata-unknown-annual.v1`（输出诚实的 `ruleVerification: false` 且不虚构数值），未传入时保持默认严格校验不变。单进程 `dataset batch-apply --manifest` 在保持连接复用的单一 Node 进程内按清单执行 `create`/`save`/`delete`，提供可恢复私有 checkpoint（跳过已完成项并阻断未知派发项）、`save` 强制服务端 CAS（`expectedJsonOrdered`）及可选 `--readback` 写后核验。报告区分实际检查与未覆盖的科学适用性和跨对象定量一致性。LCIA Method 仅支持契约和 schema 校验。
+`validate` 接收单个规范对象内容，复用现有结构、业务、多语言和适用分配检查；显式 `--checks references` 执行现有远程精确引用准入校验。离线 `dataset process admit` 零网络评估单个文件或目录的 schema、内容卫生、对照 `--reference-documents` 的 Flow 名称准入、批内重复 `(id, version)` 冲突及年度量，并在一份汇总报告中列出全部发现（准入失败时仍会写出 `--output` 报告并返回退出码 1）；显式传入 `--allow-unknown-annual` 时对 `annualSupplyOrProductionVolume: []` 启用 `process-metadata-unknown-annual.v1`（输出诚实的 `ruleVerification: false` 且不虚构数值），未传入时保持默认严格校验不变。单进程 `dataset batch-apply --manifest` 在保持连接复用的单一 Node 进程内按清单执行 `create`/`save`/`delete`，提供加锁的可恢复私有 checkpoint（跳过已完成项、阻断未知派发项及同目标后续操作，并按需刷新 OAuth 令牌）、普通对象 `save` 服务端 CAS 与 Model `save` 写前内容比对及原有 `json_tg` 元数据保留，以及可选 `--readback` 写后核验。报告区分实际检查与未覆盖的科学适用性和跨对象定量一致性。LCIA Method 仅支持契约和 schema 校验。
 
 Flow 业务校验按声明的内部 ID 唯一定位参考属性，要求所有属性因子为有限正数、参考因子精确等于十进制 1。`create/save` 在派发前执行相同检查；校验只报告具体字段问题，不自动归一化或修改数据。详见 [Flow 约束](docs/interfaces/datasets/flows.md#业务约束)。
 
