@@ -22,7 +22,7 @@ checkPaths:
   - src/**
   - test/**
 lastReviewedAt: 2026-12-07
-lastReviewedCommit: 62056bd789e65ad6de6c71460ab101e0959862a4
+lastReviewedCommit: a4f8a6de49bbd8acc7e1c7d7ac962b473f5b004f
 lastReviewedNote: 'CLI #588：补充 auth login 身份防护、--help --json 与 --json stdout 错误一致性、离线 process admit、单进程 batch-apply 以及维护只读刷新与自适应分页实现说明。'
 related:
   - ../AGENTS.md

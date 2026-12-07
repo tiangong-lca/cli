@@ -40,7 +40,7 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-07
-lastReviewedCommit: 62056bd789e65ad6de6c71460ab101e0959862a4
+lastReviewedCommit: a4f8a6de49bbd8acc7e1c7d7ac962b473f5b004f
 lastReviewedNote: 'CLI #588: reviewed auth login identity guards, help/error parity, offline process admit, single-process batch-apply, maintenance read-only refresh, and adaptive pagination; layer, security, export, and 100% coverage invariants remain unchanged.'
 related:
   - .docpact/config.yaml
