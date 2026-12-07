@@ -32,7 +32,7 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-07
-lastReviewedCommit: a4f8a6de49bbd8acc7e1c7d7ac962b473f5b004f
+lastReviewedCommit: 9390164af0daae8fce2d1e22bdd76f90d360e29b
 lastReviewedNote: 'CLI #588: added validation notes for auth login hardening, help/unknown-command/--json error parity, offline process admit, single-process batch-apply, maintenance read-only token refresh, and adaptive pagination; 100% coverage and four-platform gate remain unchanged.'
 related:
   - ../../AGENTS.md
@@ -112,6 +112,8 @@ The positive Dataset suite uses complete synthetic Flow/Process/Model/Source/Con
 Process allocation checks use actual pinned SDK documents and exact Flow evidence. Prove Input/Output Product/Waste eligibility, Elementary refusal, stale/forged/missing evidence denial before mutation, and exact UUID/version/body binding. Result generation validates emitted payloads unchanged, preserves source-instance/exchange provenance and weighted allocation conservation, and reports unavailable qualification explicitly. Three-decimal allocation uses deterministic largest remainder and reports its bounded rounding error.
 
 Create never becomes update, save never becomes insert, and missing exact reads never select latest implicitly. Ordinary save retains server content CAS. Model writes and deletes disclose preflight-only comparisons where the service offers no revision parameter. A dispatch with uncertain effect preserves its original request; neither command repetition, a new output path nor missing reply templates permit replay. Source uploads and Model generation never implicitly save content.
+
+Typed CLI input, identity, Flow lookup, and result-group regressions (`test/{bin,cli-command-files,cli-dataset-positive,model-result-group,process-flow-reference-names}.test.ts`) verify chunked split-multibyte `stdin` handling and `INPUT_READ_FAILED` vs `INPUT_INVALID_JSON`, pre-I/O create UUID rejection (`IDENTITY_INVALID`) while preserving historical exact reads, partial Flow lookup diagnostics without leaking raw upstream errors, Process `--fields model_id,model_version`, and strict Model result-group `model_version`, `referenceToResultingProcess`/`submodels`, and recovery member checks.
 
 Ordinary maintenance tests retain complete PostgREST exact-count traversal, read-only adaptive page-size halving on transient `521`/`502`/`503`/`504`/timeout responses down to floor `50` with bounded retries, read-only mid-run OAuth session refresh on expiring or HTTP `401` `GET`/`HEAD` requests (zero mutation retry), owner/state/target/plan closure, content drift checks, reference closure, durable progress and audited platform-command/RPC transport. Derivative rebuild admits only the reviewed exact Process scope and reports accepted/queued separately from verified completion. Retired repair entrypoints, flags, scopes and packaged modules must be absent or rejected before IO. Never substitute SQL, service-role, raw REST writes, queue calls or generic fallbacks.
 

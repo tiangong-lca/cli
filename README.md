@@ -14,7 +14,7 @@ checkPaths:
   - README.md
   - src/commands/**
 lastReviewedAt: 2026-12-07
-lastReviewedCommit: 7b3951a1656239683e45ec4d561294b6288f4bc9
+lastReviewedCommit: 9390164af0daae8fce2d1e22bdd76f90d360e29b
 lastReviewedNote: 'CLI #588：更新 auth login 身份校验与 URL 输出、--help --json 完整元数据、未知命令建议与 --json stdout 错误一致性、离线 dataset process admit 与单进程 dataset batch-apply 说明。'
 ---
 
