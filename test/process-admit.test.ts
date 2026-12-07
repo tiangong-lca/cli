@@ -277,7 +277,8 @@ test('dataset process admit CLI handles passed, incomplete, failed, help, output
     PROCESS_UNKNOWN_ANNUAL_POLICY,
   );
 
-  // Without --allow-unknown-annual -> rejected (exit 1).
+  // Without --allow-unknown-annual -> rejected (exit 1) and still writes --output report.
+  const failedOutFile = path.join(dir, 'failed-report.json');
   const unknownRejected = await executeCli(
     [
       'dataset',
@@ -287,12 +288,19 @@ test('dataset process admit CLI handles passed, incomplete, failed, help, output
       unknownProcFile,
       '--reference-documents',
       refsFile,
+      '--output',
+      failedOutFile,
       '--json',
     ],
     offlineDeps(),
   );
   assert.equal(unknownRejected.exitCode, 1);
-  assert.equal(JSON.parse(unknownRejected.stdout).status, 'failed');
+  const failedBody = JSON.parse(unknownRejected.stdout);
+  assert.equal(failedBody.status, 'failed');
+  assert.equal(failedBody.artifacts.length, 1);
+  const failedReport = JSON.parse(readFileSync(failedOutFile, 'utf8'));
+  assert.equal(failedReport.status, 'failed');
+  assert.equal(failedReport.counts.rejected, 1);
 
   // Empty directory, missing path, and invalid reference document formats fail with exit 2.
   const emptyDir = path.join(dir, 'empty');

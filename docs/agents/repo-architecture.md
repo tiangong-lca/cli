@@ -31,8 +31,8 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-07
-lastReviewedCommit: 9390164af0daae8fce2d1e22bdd76f90d360e29b
-lastReviewedNote: 'CLI #588: documented session-store extraction, auth login identity verification, complete --help --json metadata/unknown-command suggestions, --json stdout error parity, offline process admit, single-process batch-apply, and read-only maintenance token refresh and adaptive pagination.'
+lastReviewedCommit: 025f143f0eaa8609e0e594896b0f0e1a1d917004
+lastReviewedNote: 'CLI #606: documented state-lock io/scope decomposition, singleflight concurrent 401 refresh coalescing, release download URL redaction/size bounds, and hardened batch-apply Model save preflight/WAL checkpoint locking/dynamic auth.'
 related:
   - ../../AGENTS.md
   - ../../.docpact/config.yaml
@@ -174,7 +174,7 @@ The preferred interactive path is `auth login`: a registered public OAuth client
 - The normal OAuth session supplies the user access token; the explicit headless actor token uses the same request adapter. No legacy bootstrap, service-role credential, or release-specific API key is accepted, and release payloads contain no credential-derived fingerprint.
 - Edge/Database assert the live `data_product_manager` role for private and mutating actions. CLI-side checks are input and integrity checks, never an authorization substitute.
 - Upload requires exactly the Unit Process and standalone LifecycleModel+Result profiles in both TIDAS and ILCD. Local size, SHA-256, media type, and profile/format cardinality are validated before requesting signed upload URLs.
-- Calculation Bundle projections, chunks, and ZIPs are file-first. The CLI writes atomically with private permissions, refuses overwrite without `--force`, and exposes downloaded bytes only after exact size and SHA-256 verification.
+- Calculation Bundle projections, chunks, and ZIPs are file-first. The CLI validates `https:` (or loopback `http:`) download URLs without embedded credentials, strips query/hash secrets from download error messages, enforces `expectedByteSize` on `Content-Length` and streamed response chunks before writing atomically with private permissions, refuses overwrite without `--force`, and exposes downloaded bytes only after exact size and SHA-256 verification.
 - The result profile reuses existing TIDAS Process exchange and LCIA result structures. Schema identity/version policy and self-contained package closure are produced upstream by the release control plane and TIDAS tools, not reimplemented here.
 
 ### Validation, references and ordinary maintenance
@@ -195,7 +195,7 @@ Artifact materialization and local state handling cluster around:
 
 - `src/lib/platform/artifacts.ts`
 - `src/lib/platform/io.ts`
-- `src/lib/locks/state-lock.ts`
+- `src/lib/locks/state-lock.ts` (with `state-lock-io.ts` and `state-lock-scope.ts`)
 
 If a task changes output layout, locking, or local run roots, inspect these first.
 

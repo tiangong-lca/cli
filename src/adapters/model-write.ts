@@ -1,5 +1,8 @@
 import { buildLifecyclemodelBundlePlan } from '../lib/model/bundle-save.js';
-import type { DatasetCommandTransport } from '../lib/dataset/command.js';
+import {
+  resolveTransportAccessToken,
+  type DatasetCommandTransport,
+} from '../lib/dataset/command.js';
 import { buildSupabaseAuthHeaders } from '../lib/transport/supabase-client.js';
 import { ServiceRejectedError, serviceRejection } from '../application/service-rejection.js';
 import { postJson } from '../lib/transport/http.js';
@@ -38,11 +41,12 @@ export async function writeModelDraft(
         }
       : {}),
   });
+  const accessToken = await resolveTransportAccessToken(transport);
   beforeDispatch();
   const response = await postJson({
     url: `${transport.functionsBaseUrl}/save_lifecycle_model_bundle`,
     headers: {
-      ...buildSupabaseAuthHeaders(transport.publishableKey, transport.accessToken),
+      ...buildSupabaseAuthHeaders(transport.publishableKey, accessToken),
       'Content-Type': 'application/json',
     },
     body: plan,

@@ -564,21 +564,99 @@ async function runUpload(
   };
 }
 
+const DOWNLOAD_LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+function parseSignedDownloadUrl(signedUrl: string): { href: string; redacted: string } {
+  let parsed: URL;
+  try {
+    parsed = new URL(signedUrl);
+  } catch {
+    throw new CliError('Download metadata contains an invalid signedDownloadUrl.', {
+      code: 'LCA_RELEASE_DOWNLOAD_URL_INVALID',
+      exitCode: 1,
+    });
+  }
+  const protocolAllowed =
+    parsed.protocol === 'https:' ||
+    (parsed.protocol === 'http:' && DOWNLOAD_LOOPBACK_HOSTS.has(parsed.hostname));
+  if (!protocolAllowed || parsed.username || parsed.password) {
+    throw new CliError(
+      'Download URL must use https: (or loopback http:) without embedded credentials.',
+      {
+        code: 'LCA_RELEASE_DOWNLOAD_URL_INVALID',
+        exitCode: 1,
+      },
+    );
+  }
+  return {
+    href: parsed.href,
+    redacted: `${parsed.origin}${parsed.pathname}`,
+  };
+}
+
+async function readBoundedStream(
+  body: ReadableStream<Uint8Array>,
+  expectedByteSize?: number,
+): Promise<Uint8Array> {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  let totalBytes = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      totalBytes += value.byteLength;
+      if (expectedByteSize !== undefined && totalBytes > expectedByteSize) {
+        await reader.cancel();
+        throw new CliError('Downloaded artifact byte size differs from the durable reference.', {
+          code: 'LCA_RELEASE_DOWNLOAD_SIZE_MISMATCH',
+          exitCode: 1,
+          details: { expected: expectedByteSize, actual: totalBytes },
+        });
+      }
+      chunks.push(value);
+    }
+    return new Uint8Array(Buffer.concat(chunks, totalBytes));
+  } finally {
+    reader.releaseLock();
+  }
+}
+
 async function downloadBytes(
   signedUrl: string,
   timeoutMs: number,
   fetchImpl: FetchLike,
+  expectedByteSize?: number,
 ): Promise<Uint8Array> {
-  const response = await fetchImpl(signedUrl, {
+  const { href, redacted } = parseSignedDownloadUrl(signedUrl);
+  const response = await fetchImpl(href, {
     method: 'GET',
     headers: { Accept: 'application/octet-stream' },
     signal: AbortSignal.timeout(timeoutMs),
   });
   if (!response.ok) {
-    throw new CliError(`HTTP ${response.status} returned while downloading ${signedUrl}`, {
+    await response.body?.cancel();
+    throw new CliError(`HTTP ${response.status} returned while downloading ${redacted}`, {
       code: 'LCA_RELEASE_DOWNLOAD_FAILED',
       exitCode: 1,
     });
+  }
+  const contentLength = response.headers.get('content-length');
+  if (
+    expectedByteSize !== undefined &&
+    contentLength !== null &&
+    /^[0-9]+$/u.test(contentLength.trim()) &&
+    Number(contentLength.trim()) > expectedByteSize
+  ) {
+    await response.body?.cancel();
+    throw new CliError('Downloaded artifact byte size differs from the durable reference.', {
+      code: 'LCA_RELEASE_DOWNLOAD_SIZE_MISMATCH',
+      exitCode: 1,
+      details: { expected: expectedByteSize, actual: Number(contentLength.trim()) },
+    });
+  }
+  if (response.body) {
+    return readBoundedStream(response.body, expectedByteSize);
   }
   if (!response.arrayBuffer) {
     throw new CliError('Download transport did not provide binary response support.', {
@@ -634,7 +712,12 @@ async function writeDownload(
       exitCode: 1,
     });
   }
-  const bytes = await downloadBytes(signedUrl, options.timeoutMs, options.fetchImpl);
+  const bytes = await downloadBytes(
+    signedUrl,
+    options.timeoutMs,
+    options.fetchImpl,
+    Number(expectedByteSize),
+  );
   if (bytes.byteLength !== Number(expectedByteSize)) {
     throw new CliError('Downloaded artifact byte size differs from the durable reference.', {
       code: 'LCA_RELEASE_DOWNLOAD_SIZE_MISMATCH',

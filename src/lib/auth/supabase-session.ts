@@ -55,6 +55,7 @@ const EXPECTED_UUID_PATTERN =
 const SESSION_MEMORY_CACHE = new Map<string, CachedSupabaseSessionRecord>();
 const ACCESS_TOKEN_MEMORY_CACHE = new Map<string, ResolvedSupabaseUserSession>();
 const SESSION_OPERATION_CHAINS = new Map<string, Promise<void>>();
+const IN_FLIGHT_REFRESHES = new Map<string, Promise<ResolvedSupabaseUserSession>>();
 
 function normalizeExpectedEmail(value: string | null | undefined): string | null {
   if (value === undefined || value === null) return null;
@@ -301,6 +302,7 @@ async function resolveAndPersistSession(options: {
   timeoutMs: number;
   now: Date;
   forceRefresh: boolean;
+  failedAccessToken?: string;
 }): Promise<ResolvedSupabaseUserSession> {
   const { runtime, runtimeIdentity } = options;
   if (runtime.authMode === 'access_token') {
@@ -319,8 +321,11 @@ async function resolveAndPersistSession(options: {
   // A private file is authoritative when enabled. A deleted, unreadable or foreign record
   // must never be replaced by an older in-process session, including on forced refresh.
   const current = runtimeIdentity.sessionFilePath !== null ? cachedFromDisk : memoized;
+  const alreadyRefreshed = Boolean(
+    options.failedAccessToken && current && current.access_token !== options.failedAccessToken,
+  );
   if (
-    !options.forceRefresh &&
+    (!options.forceRefresh || alreadyRefreshed) &&
     !runtime.forceReauth &&
     current &&
     recordMatchesRuntime(current, runtimeIdentity) &&
@@ -379,11 +384,13 @@ export async function resolveSupabaseUserSession(options: {
   timeoutMs?: number;
   now?: Date;
   forceRefresh?: boolean;
+  failedAccessToken?: string;
 }): Promise<ResolvedSupabaseUserSession> {
   const runtimeIdentity = buildRuntimeIdentity(options.runtime);
   const now = options.now ?? new Date();
   const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
   const forceRefresh = Boolean(options.forceRefresh);
+  const failedAccessToken = trimToken(options.failedAccessToken);
 
   if (options.runtime.authMode === 'access_token') {
     return resolveExplicitAccessToken({
@@ -415,34 +422,46 @@ export async function resolveSupabaseUserSession(options: {
     }
   }
 
-  return withSessionOperationLock(runtimeIdentity.memoKey, async () => {
-    if (runtimeIdentity.sessionFilePath) {
-      return withStateFileLock(
-        runtimeIdentity.sessionFilePath,
-        {
-          reason: forceRefresh ? 'refresh_supabase_user_session' : 'resolve_supabase_user_session',
-        },
-        () =>
-          resolveAndPersistSession({
-            runtime: options.runtime,
-            runtimeIdentity,
-            fetchImpl: options.fetchImpl,
-            timeoutMs,
-            now,
-            forceRefresh,
-          }),
-      );
-    }
+  const runLocked = () =>
+    withSessionOperationLock(runtimeIdentity.memoKey, async () => {
+      const resolveOptions = {
+        runtime: options.runtime,
+        runtimeIdentity,
+        fetchImpl: options.fetchImpl,
+        timeoutMs,
+        now,
+        forceRefresh,
+        ...(failedAccessToken ? { failedAccessToken } : {}),
+      };
+      if (runtimeIdentity.sessionFilePath) {
+        return withStateFileLock(
+          runtimeIdentity.sessionFilePath,
+          {
+            reason: forceRefresh
+              ? 'refresh_supabase_user_session'
+              : 'resolve_supabase_user_session',
+          },
+          () => resolveAndPersistSession(resolveOptions),
+        );
+      }
 
-    return resolveAndPersistSession({
-      runtime: options.runtime,
-      runtimeIdentity,
-      fetchImpl: options.fetchImpl,
-      timeoutMs,
-      now,
-      forceRefresh,
+      return resolveAndPersistSession(resolveOptions);
     });
-  });
+
+  if (forceRefresh && failedAccessToken) {
+    const refreshKey = `${runtimeIdentity.memoKey}|${failedAccessToken}`;
+    const existing = IN_FLIGHT_REFRESHES.get(refreshKey);
+    if (existing) {
+      return existing;
+    }
+    const pending = runLocked().finally(() => {
+      IN_FLIGHT_REFRESHES.delete(refreshKey);
+    });
+    IN_FLIGHT_REFRESHES.set(refreshKey, pending);
+    return pending;
+  }
+
+  return runLocked();
 }
 
 export type OAuthLoginReceipt = {
@@ -729,7 +748,7 @@ export function createSupabaseDataRuntime(options: {
       ).accessToken,
   };
   if (options.runtime.authMode !== 'access_token') {
-    runtime.refreshAccessToken = async () =>
+    runtime.refreshAccessToken = async (failedAccessToken?: string) =>
       (
         await resolveSupabaseUserSession({
           runtime: options.runtime,
@@ -737,6 +756,7 @@ export function createSupabaseDataRuntime(options: {
           timeoutMs: options.timeoutMs,
           now: options.now,
           forceRefresh: true,
+          ...(failedAccessToken ? { failedAccessToken } : {}),
         })
       ).accessToken;
   }
@@ -747,6 +767,7 @@ export const __testInternals = {
   SESSION_MEMORY_CACHE,
   ACCESS_TOKEN_MEMORY_CACHE,
   SESSION_OPERATION_CHAINS,
+  IN_FLIGHT_REFRESHES,
   buildCachedSessionRecord,
   buildRuntimeIdentity,
   computeExpiresAt,

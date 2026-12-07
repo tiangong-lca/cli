@@ -22,8 +22,8 @@ checkPaths:
   - src/**
   - test/**
 lastReviewedAt: 2026-12-07
-lastReviewedCommit: 9390164af0daae8fce2d1e22bdd76f90d360e29b
-lastReviewedNote: 'CLI #588：补充 auth login 身份防护、--help --json 与 --json stdout 错误一致性、离线 process admit、单进程 batch-apply 以及维护只读刷新与自适应分页实现说明。'
+lastReviewedCommit: 025f143f0eaa8609e0e594896b0f0e1a1d917004
+lastReviewedNote: 'CLI #606：同步 batch-apply Model 保存前检/WAL 加锁/动态令牌刷新、状态锁拆分、并发 401 刷新合并、release 下载脱敏限流及 process admit 失败写盘说明。'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml
@@ -66,7 +66,7 @@ Model `build-resulting-process` 与正式别名 `aggregate` 使用同一规范�
 
 create 不覆盖已有版本，save 不创建缺失对象。普通草稿保存复用服务端内容 CAS；Model 使用已有事务接口，Model 保存与删除的内容比较仅发生在 CLI 前检，结果必须披露。账号、目标环境和请求身份固定到原意图；派发后未知结果只能恢复或读回，不能重放。
 
-Process 年度展示兼容通过共享纯校验器核对数值、精确参考单位链和稳定方法学推导；本地参考文档与候选正文分离，远端校验和保存前检读取当前账号可见的精确版本。离线 `dataset process admit`（`src/lib/validation/process-admit.ts`）零网络汇总校验 schema、内容卫生、Flow 名称准入、批内重复 `(id, version)` 冲突及年度量，并支持显式 `--allow-unknown-annual` 启用 `process-metadata-unknown-annual.v1`（仅对显式 `[]` 输出诚实 `ruleVerification: false`，默认严格校验不变）。单进程 `dataset batch-apply`（`src/commands/dataset-batch-apply.ts`、`src/application/dataset-batch-apply.ts`、`src/adapters/dataset-batch-apply.ts`）以按目标串行化的有界并发池（`1..8`）、可恢复 `0600` checkpoint、`save` 强制 CAS 与可选读回复用现有写入服务，且不导入 `src/batch.ts`。支持范围与命令见 [Process 年度量](interfaces/datasets/processes.md#年度量与-platform-展示兼容)。
+Process 年度展示兼容通过共享纯校验器核对数值、精确参考单位链和稳定方法学推导；本地参考文档与候选正文分离，远端校验和保存前检读取当前账号可见的精确版本。离线 `dataset process admit`（`src/lib/validation/process-admit.ts`）零网络汇总校验 schema、内容卫生、Flow 名称准入、批内重复 `(id, version)` 冲突及年度量（失败时仍按 `--output` 写出报告并返回退出码 1），并支持显式 `--allow-unknown-annual` 启用 `process-metadata-unknown-annual.v1`（仅对显式 `[]` 输出诚实 `ruleVerification: false`，默认严格校验不变）。单进程 `dataset batch-apply`（`src/commands/dataset-batch-apply.ts`、`src/application/dataset-batch-apply.ts`、`src/adapters/dataset-batch-apply.ts`）以按目标串行化的有界并发池（`1..8`，异常时以 `allSettled` 排空在途请求）、加锁并校验非软链 `0600` 的可恢复 checkpoint（JSON 断点使用 WAL 追加日志加结束时单次原子压缩，并在续跑遇到未知结果时连带阻断同资源后续操作）、按次动态刷新 OAuth 令牌、普通 `save` 服务端 CAS、Model `save` 写前比对 `expectedJsonOrdered` 并保留原有 `json_tg` 元数据（诚实上报 `casEnforced: false`）以及可选读回复用现有写入服务，且不导入 `src/batch.ts`。支持范围与命令见 [Process 年度量](interfaces/datasets/processes.md#年度量与-platform-展示兼容)。
 
 ## 审核
 
