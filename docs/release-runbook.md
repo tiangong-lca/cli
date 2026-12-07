@@ -26,7 +26,7 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-07
-lastReviewedCommit: 7b3951a1656239683e45ec4d561294b6288f4bc9
+lastReviewedCommit: 62056bd789e65ad6de6c71460ab101e0959862a4
 lastReviewedNote: 'CLI #588: reviewed release runbook after CLI auth hardening, offline process admit, batch-apply, and maintenance transport changes; release steps, four-platform tag gate, and Trusted Publishing remain unchanged.'
 related:
   - ../AGENTS.md

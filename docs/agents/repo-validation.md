@@ -32,7 +32,7 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-07
-lastReviewedCommit: 7b3951a1656239683e45ec4d561294b6288f4bc9
+lastReviewedCommit: 62056bd789e65ad6de6c71460ab101e0959862a4
 lastReviewedNote: 'CLI #588: added validation notes for auth login hardening, help/unknown-command/--json error parity, offline process admit, single-process batch-apply, maintenance read-only token refresh, and adaptive pagination; 100% coverage and four-platform gate remain unchanged.'
 related:
   - ../../AGENTS.md
@@ -117,6 +117,8 @@ Ordinary maintenance tests retain complete PostgREST exact-count traversal, read
 
 OAuth regressions cover PKCE/state/exact loopback callbacks, `prompt=login`/`login_hint` authorization parameters, immediate authorization URL visibility on stderr, fail-closed `AUTH_ACCOUNT_MISMATCH` verification before session persistence, masked identity output (`redactEmail`), localized self-contained callback HTML (`Accept-Language` negotiation, zero-JS language switching, and non-reflection of untrusted query/path values), private atomic session storage, token rotation before profile success, expiry and refresh locking, terminal rejection versus transient failures, concurrent state drift and safe redacted errors. Headless tokens require explicit complete targets, online identity checks and process-only caching. Credential, provider-message and session-path leakage is forbidden. [Live-account testing](live-case-testing.md) requires separate explicit authorization; deterministic gates contain no live account credentials.
 
+Loopback regression tests leave a separate TCP preconnection open while the browser receives the complete localized callback response, verifying that login settles and closes the spare connection and that timeout also terminates with a spare connection open.
+
 Public receipt parsing retains exact safe fields and object identity. CommandSpec execution remains shell-free and bound artifacts are rehashed. Batch scheduling retains claim-time identity/content/policy/resource binding, bounded concurrency and timers, FIFO key ordering, fatal-claim closure, awaited event delivery and drainage of in-flight work. A canonical run directory remains one cross-process lock domain; changing identity cannot bypass it. Public-library architecture, declaration and ESM/CJS/bin consumer tests stay independent of business command cleanup. The core CLI runtime import closure excludes the Batch facade and scheduler; shared lock and public lock functions/errors retain identity and lock-domain behavior.
 
 ## Specialized runtime and Study proof
@@ -128,6 +130,8 @@ Study tests exercise the contained owner codecs/renderers and exact selected API
 ## Review-result and discovery regressions
 
 Core help must distinguish text and machine output for each advertised action, expose complete root `--help --json` `commandMetadata` and copy-pasteable `examples`, provide deterministic closest-command `nextActions` for unknown non-retired commands/actions without altering retired-entrypoint empty stdout, emit structured JSON errors on `stdout` when active commands run with `--json`, reject unavailable options before IO, expose actual action defaults and preserve canonical operation names for subgroup discovery and errors. Retained tools remain discoverable under their independent protocols. Output tests compare same-condition missing/invisible categories, unknown-count pagination, verified deletion continuations and attachment-preview templates.
+
+Search regressions exercise all five searchable types (`flow`, `process`, `model`, `source`, `contact`) with administrative information before and after the canonical information node, preserving structured multilingual names and Source/Contact short names while keeping missing or malformed canonical nodes `null` without borrowing unrelated nodes or adding per-candidate reads.
 
 Write qualification distinguishes contract-backed no-effect refusals from unconfirmed effects. Safe codes/categories and original rejected receipts must survive fresh-process recovery without replay; raw service messages and credentials never enter the result or journal. Network loss, unrecognized/malformed/5xx acknowledgments and mismatched or mixed decision receipts remain unknown. Exercise lock errors through their CLI conversion while retaining public class identity and locking tests. Source-free installed tests establish client behavior separately from actual service transaction proof.
 
