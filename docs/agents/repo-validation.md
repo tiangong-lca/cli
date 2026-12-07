@@ -32,7 +32,7 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-07
-lastReviewedCommit: 62056bd789e65ad6de6c71460ab101e0959862a4
+lastReviewedCommit: a4f8a6de49bbd8acc7e1c7d7ac962b473f5b004f
 lastReviewedNote: 'CLI #588: added validation notes for auth login hardening, help/unknown-command/--json error parity, offline process admit, single-process batch-apply, maintenance read-only token refresh, and adaptive pagination; 100% coverage and four-platform gate remain unchanged.'
 related:
   - ../../AGENTS.md
@@ -102,6 +102,8 @@ Retired business roots and generic Dataset routes reject with exit 2, empty stdo
 Contract extraction must preserve actual SDK/schema/methodology/rule content. Current `dataset <type> contract` has no retired context-pack or file-writer workflow. Field validation reports missing annual evidence without filling quantities from reference amounts or default units, and never uses historical trace metadata to waive a blocker. Malformed values and multilingual paths remain diagnosable on the unchanged payload.
 
 Multilingual validation projects the SDK's `duplicate_language_entry` at the exact repeated entry. Exercise public validation, native create/save, package QA, and ordinary maintenance apply with a packed SDK. Maintenance checks pending desired content before dispatch and preserves historical before-images and recovery hashes. Model projection appends provenance to an existing same-language comment and preserves its prose.
+
+Support-dataset classification regressions (`test/dataset-classification.test.ts`) verify that `source`, `flowproperty`, and `unitgroup` apply preserves single-object `common:class` and single-entry named-array `common:classification` containers plus metadata, blocks empty/malformed/multi-entry arrays without mutating input rows, and retains multi-level array paths and sibling metadata on non-singleton types.
 
 ## Mutation and scientific proof
 
