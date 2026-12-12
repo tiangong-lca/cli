@@ -162,16 +162,9 @@ export function actionsFor(type: DatasetType): DatasetAction[] {
     'validate',
   ];
   if (editableTypes.includes(type))
-    actions.push(
-      'search',
-      'diff',
-      'patch',
-      'translations extract',
-      'translations apply',
-      'create',
-      'save',
-    );
-  if (['flow', 'process', 'source', 'contact'].includes(type)) actions.push('delete');
+    actions.push('search', 'diff', 'patch', 'translations extract', 'translations apply');
+  actions.push('create', 'save');
+  if (type !== 'model') actions.push('delete');
   if (type === 'model')
     actions.push(
       'graph',

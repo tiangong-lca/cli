@@ -2,6 +2,9 @@ import { readFileSync } from 'node:fs';
 import type { DatasetType, JsonObject } from '../../src/application/dataset-types.js';
 
 export const writableTypes = ['flow', 'process', 'model', 'source', 'contact'] as const;
+export const supportWritableTypes = ['flowproperty', 'unitgroup'] as const;
+export type BusinessFixtureType =
+  (typeof writableTypes)[number] | (typeof supportWritableTypes)[number];
 export const businessActor = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 export const businessReviewer = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
 export const businessOutsider = 'cccccccc-cccc-4ccc-8ccc-cccccccccccc';
@@ -12,6 +15,8 @@ export const wrappers: Record<string, string> = {
   model: 'lifeCycleModelDataSet',
   source: 'sourceDataSet',
   contact: 'contactDataSet',
+  flowproperty: 'flowPropertyDataSet',
+  unitgroup: 'unitGroupDataSet',
 };
 export const information: Record<string, string> = {
   flow: 'flowInformation',
@@ -19,8 +24,10 @@ export const information: Record<string, string> = {
   model: 'lifeCycleModelInformation',
   source: 'sourceInformation',
   contact: 'contactInformation',
+  flowproperty: 'flowPropertiesInformation',
+  unitgroup: 'unitGroupInformation',
 };
-export function businessFixture(type: (typeof writableTypes)[number]): JsonObject {
+export function businessFixture(type: BusinessFixtureType): JsonObject {
   return JSON.parse(
     readFileSync(new URL(`../fixtures/cli-business/${type}.json`, import.meta.url), 'utf8'),
   ) as JsonObject;

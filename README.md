@@ -14,8 +14,8 @@ checkPaths:
   - README.md
   - src/commands/**
 lastReviewedAt: 2026-12-12
-lastReviewedCommit: a928a3662a57b3db6b666dc63396e0c2f14cc8ba
-lastReviewedNote: 'CLI #610 已核对四平台自动验证范围，命令用法和发布方式保持不变。'
+lastReviewedCommit: 026313f972e3704326d511798ee4196011b54582
+lastReviewedNote: 'CLI #612：开放 flowproperty 与 unitgroup 草稿 create/save/delete（含 dataset batch-apply），保留 lciamethod 只读与五类审核范围。'
 ---
 
 # TianGong LCA CLI
@@ -40,7 +40,7 @@ tiangong-lca --help --json
 | --- | --- |
 | 环境与认证 | `doctor` 提供本地诊断及显式在线健康检查；Auth 返回统一上下文，并保留原始身份/会话回执。`runtime` 保留独立运行协议。 |
 | Dataset 查询与内容处理 | 八种对象按能力表提供类型入口；包含契约、精确读取、分页、引用清单、校验及可编辑对象的本地处理。 |
-| Dataset 写入与 Review | 适配现有业务服务：创建与保存分离、草稿删除、关联审核提交、当前审核查询、草稿意见及审核决定。服务边界见下文。 |
+| Dataset 写入与 Review | 适配现有业务服务：七类对象（`flow`/`process`/`model`/`source`/`contact`/`flowproperty`/`unitgroup`）支持分离的 `create`/`save` 与（除 `model` 外的）草稿 `delete`；`lciamethod` 保持只读；五类可审核对象支持关联审核提交、当前审核查询、草稿意见及审核决定。服务边界见下文。 |
 | Model 结果生成 | `build-resulting-process` 为主命令，`aggregate` 为同实现别名；显式输入生成候选，不自动写入。 |
 | Model 结果组 | `result-group` 在支持的服务上读取、计算并保存完整结果组，也可查询原保存操作。 |
 | 专项与运行支撑 | 普通维护、Study、Release、runtime/PCR、分类维护与文件包工具保留各自契约。 |
@@ -137,7 +137,7 @@ tiangong-lca auth identity-receipt --expected-project-ref <project-ref> --expect
 
 ## 现有业务服务边界
 
-可编辑对象的 `create` 不覆盖已有版本，`save` 不创建缺失对象；写入请求显式绑定账号、环境和请求身份。普通草稿保存使用服务端内容比较，Model 使用现有事务接口；Model 保存与草稿删除的内容比较仅发生在 CLI 前检，结果明确披露此限制。服务契约可证明的拒绝保留安全错误码、类别及原拒绝结果；相同请求不会重新派发。其余派发后未知结果保留原请求，禁止自动重放。
+可写对象（`flow`、`process`、`model`、`source`、`contact`、`flowproperty`、`unitgroup`）的 `create` 不覆盖已有版本，`save` 不创建缺失对象；写入请求显式绑定账号、环境和请求身份，并在派发前执行 TIDAS schema、内容（含 Flow 参考属性与 Unit Group 内部单位/参考单位一致性）、多语言及精确引用准入。普通草稿保存（含 `flowproperty` 与 `unitgroup`）使用服务端内容比较（`expectedContent` -> `expectedJsonOrdered`），Model 使用现有事务接口；Model 保存与草稿删除的内容比较仅发生在 CLI 前检，结果明确披露此限制。`lciamethod` 保持只读。服务契约可证明的拒绝保留安全错误码、类别及原拒绝结果；相同请求不会重新派发。其余派发后未知结果保留原请求，禁止自动重放。
 
 Review 本次适配已有业务语义：`submit` 只接受一个起始对象，`includeRelated` 默认且仅支持 `true`；关联范围由服务端业务规则决定。`resubmit` 引用已驳回审核及同一精确对象，返回实际受理结果，不宣称后端建立了轮次关系。`get/list` 查询当前记录，`materials` 获取当前可读对象；它们不是历史审核包快照。
 

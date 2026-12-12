@@ -12,9 +12,9 @@ whenToUpdate:
   - when the documented scope or behavior changes
 checkPaths:
   - docs/interfaces/**
-lastReviewedAt: 2026-11-26
-lastReviewedCommit: 4fd9ba2110ec6e9008771d5a78bcc3324e682f7e
-lastReviewedNote: 'CLI #425 reviewed the installed SDK amount diagnostic, the static inventory guard before projection, and adoption of the released public rules.'
+lastReviewedAt: 2026-12-12
+lastReviewedCommit: 026313f972e3704326d511798ee4196011b54582
+lastReviewedNote: 'CLI #612 updated Flow Property and Unit Group interface contracts to cover current-user draft create, save, and delete while keeping LCIA Method read-only and Review limited to the five reviewable types.'
 ---
 
 # CLI 目标接口设计

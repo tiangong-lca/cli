@@ -31,8 +31,8 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-12
-lastReviewedCommit: a928a3662a57b3db6b666dc63396e0c2f14cc8ba
-lastReviewedNote: 'CLI #610 reviewed the automatic four-platform PR gate. Command behavior, coverage, toolchain, tag and publication checks stay unchanged.'
+lastReviewedCommit: 026313f972e3704326d511798ee4196011b54582
+lastReviewedNote: 'CLI #612: documented flowproperty and unitgroup draft CRUD (create/save/delete and batch-apply) while keeping lciamethod read-only and Review scoped to the five reviewable dataset types.'
 related:
   - ../../AGENTS.md
   - ../../.docpact/config.yaml
@@ -66,7 +66,7 @@ Dataset search projects names from the selected type's canonical information nod
 
 `src/commands/dataset-discovery.ts` owns query result presentation. Model graph metadata never enters identity context; explicit Process exchange projections are labeled incomplete content. Statistics adapts bounded visible-row reads and uses `src/lib/process-statistics/summary.ts` directly, without a second legacy scan or Markdown-report workflow; count drift, repeated identities and scan bounds remain partial observations. `contract` exposes verified released public definitions rather than retired authoring/identity workflow gates. Executed checks and omitted layers belong to validation reports.
 
-Create and save are separate service intents. Ordinary saves reuse server content CAS. Model writes use the existing atomic model service with no implicit Process mutations or create-conflict fallback; existing graph metadata is preserved while composition graph changes follow the explicit Model content. Delete and Model save disclose when expected-content comparisons occur only before dispatch. Durable local intents prohibit replay after an unknown mutation outcome. Exact existing service rejection codes are interpreted by a pure application policy; known no-effect refusals preserve only safe code/category fields and a durable rejected result. Network failures, 5xx, unknown codes, malformed/mismatched decision receipts and post-acknowledgment readback failures remain unknown. A repeated rejected request returns its original refusal without dispatch.
+Create and save are separate service intents across all seven writable dataset types (`flow`, `process`, `model`, `source`, `contact`, `flowproperty`, `unitgroup`); `lciamethod` remains read-only, while `editableTypes` (`flow`, `process`, `model`, `source`, `contact`) preserves the five-type Review, search, and local-editing scope. Ordinary saves (including `flowproperty` and `unitgroup`) reuse server content CAS (`expectedJsonOrdered`), and `dataset batch-apply` shares `writableDatasetTypes`. Model writes use the existing atomic model service with no implicit Process mutations or create-conflict fallback; existing graph metadata is preserved while composition graph changes follow the explicit Model content. Delete and Model save disclose when expected-content comparisons occur only before dispatch. Durable local intents prohibit replay after an unknown mutation outcome. Exact existing service rejection codes are interpreted by a pure application policy; known no-effect refusals preserve only safe code/category fields and a durable rejected result. Network failures, 5xx, unknown codes, malformed/mismatched decision receipts and post-acknowledgment readback failures remain unknown. A repeated rejected request returns its original refusal without dispatch.
 
 Review adapts the existing business contract: one submission root with server-related data, current participant queries/materials, reviewer draft save and separate reviewer decision. Historical packages and server round links are not fabricated. See the [service comparison](../analysis/cli-interface-comparison.md#现有业务服务与本次实施基线) for the boundary against deferred target semantics.
 

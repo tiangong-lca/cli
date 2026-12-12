@@ -12,7 +12,16 @@ import {
 import { result, CommandInputError, type CommandResult } from '../shared/command-result.js';
 import type { MutationDiagnostic, MutationEvidence, MutationJournal } from './operation-ports.js';
 
-export type WritableDatasetType = Exclude<DatasetType, 'lciamethod' | 'flowproperty' | 'unitgroup'>;
+export type WritableDatasetType = Exclude<DatasetType, 'lciamethod'>;
+export const writableDatasetTypes: readonly WritableDatasetType[] = [
+  'flow',
+  'process',
+  'model',
+  'source',
+  'contact',
+  'flowproperty',
+  'unitgroup',
+];
 export type DatasetMutationAction = 'create' | 'save' | 'delete';
 export type DatasetWriteDispatch = {
   type: WritableDatasetType;
@@ -85,8 +94,8 @@ export async function executeDatasetWrite(
       'CAPABILITY_UNSUPPORTED',
       'Model deletion is outside this interface.',
     );
-  if (type === 'lciamethod' || type === 'flowproperty' || type === 'unitgroup')
-    throw new CommandInputError('CAPABILITY_UNSUPPORTED', 'Reference data is read-only.');
+  if (type === 'lciamethod')
+    throw new CommandInputError('CAPABILITY_UNSUPPORTED', 'LCIA Method is read-only.');
   const content = requireContent(
     type,
     action === 'delete' ? request.expectedContent : request.content,

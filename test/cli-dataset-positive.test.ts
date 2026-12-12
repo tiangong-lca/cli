@@ -19,6 +19,7 @@ import {
   businessEdit,
   wrappers,
   information,
+  supportWritableTypes,
   writableTypes,
 } from './helpers/cli-business-fixtures.js';
 import { buildSupabaseTestEnv } from './helpers/supabase-auth.js';
@@ -144,6 +145,141 @@ for (const type of writableTypes) {
         ),
       );
     }
+  });
+}
+
+for (const type of supportWritableTypes) {
+  test(`${type}: complete valid content passes default admission through create, save, CAS and delete`, async (t) => {
+    const directory = mkdtempSync(path.join(os.tmpdir(), `cli-support-positive-${type}-`));
+    t.after(() => rmSync(directory, { recursive: true, force: true }));
+    const backend = createBusinessBackend();
+    const env = buildSupabaseTestEnv({
+      TIANGONG_LCA_AUTH_MODE: 'access-token',
+      TIANGONG_LCA_ACCESS_TOKEN: 'submitter-token',
+    });
+    const ports = createDatasetPorts(env, backend.fetchImpl);
+    ports.mutate = datasetWriter(env, backend.fetchImpl, path.join(directory, 'intents'));
+    const content = businessFixture(type);
+    const identity = businessIdentity(type, content);
+    const binding = {
+      ...identity,
+      expectedActor: businessActor,
+      expectedEnvironment: 'https://example.supabase.co',
+    };
+    let sequence = 0;
+    const invoke = async (action: string, request: unknown, extra: string[] = []) => {
+      const input = path.join(directory, `${sequence++}.json`);
+      writeFileSync(input, JSON.stringify(request));
+      const response = await runDatasetCommand(
+        [type, action, '--input', input, '--json', ...extra],
+        ports,
+      );
+      return { response, value: JSON.parse(response.stdout) };
+    };
+    assert.equal((await datasetValidation(type, content, ['schema', 'business'])).status, 'passed');
+    const preview = await invoke('create', { ...binding, content, requestId: `${type}-preview` }, [
+      '--dry-run',
+    ]);
+    assert.equal(preview.response.exitCode, 0, preview.response.stdout);
+    assert.equal(preview.value.outcome, 'preview_completed');
+    assert.match(preview.value.replyTemplate, /preview-result\.md$/u);
+    assert.equal(backend.calls.filter((c) => c.path.startsWith('/functions/')).length, 0);
+
+    const created = await invoke('create', { ...binding, content, requestId: `${type}-create` });
+    assert.equal(created.response.exitCode, 0, created.response.stdout);
+    assert.equal(created.value.status, 'completed');
+    assert.equal(created.value.outcome, 'dataset_written');
+    assert.match(created.value.replyTemplate, /operation-completed\.md$/u);
+    assert.equal(
+      created.value.nextActions[0]?.command,
+      `tiangong-lca dataset ${type} get --id ${identity.id} --version ${identity.version} --json`,
+    );
+    const duplicate = await invoke('create', { ...binding, content, requestId: `${type}-create` });
+    assert.equal(duplicate.value.outcome, 'original_result_returned');
+    assert.equal(backend.calls.filter((c) => c.path.startsWith('/functions/')).length, 1);
+
+    const get = async () => {
+      const reply = await runDatasetCommand(
+        [type, 'get', '--id', identity.id, '--version', identity.version, '--json'],
+        ports,
+      );
+      assert.equal(reply.exitCode, 0, reply.stdout);
+      return JSON.parse(reply.stdout).data.content;
+    };
+    assert.deepEqual(await get(), content);
+
+    const candidate = businessEdit(type, content);
+    const validated = await invoke('validate', candidate, [
+      '--checks',
+      'schema,business,references',
+    ]);
+    assert.equal(validated.response.exitCode, 0, validated.response.stdout);
+
+    const savePreview = await invoke(
+      'save',
+      {
+        ...binding,
+        content: candidate,
+        expectedContent: content,
+        requestId: `${type}-save-preview`,
+      },
+      ['--dry-run'],
+    );
+    assert.equal(savePreview.response.exitCode, 0, savePreview.response.stdout);
+    assert.equal(savePreview.value.outcome, 'preview_completed');
+    assert.equal(backend.calls.filter((c) => c.path.startsWith('/functions/')).length, 1);
+
+    const saved = await invoke('save', {
+      ...binding,
+      content: candidate,
+      expectedContent: content,
+      requestId: `${type}-save`,
+    });
+    assert.equal(saved.response.exitCode, 0, saved.response.stdout);
+    assert.equal(saved.value.outcome, 'dataset_written');
+    assert.deepEqual(await get(), candidate);
+    const saveCall = backend.calls.find((c) => c.path.endsWith('/app_dataset_save_draft'));
+    assert.equal(saveCall?.body.table, type === 'flowproperty' ? 'flowproperties' : 'unitgroups');
+    assert.deepEqual(saveCall?.body.expectedJsonOrdered, content);
+
+    const stale = await invoke('save', {
+      ...binding,
+      content,
+      expectedContent: content,
+      requestId: `${type}-stale`,
+    });
+    assert.equal(stale.response.exitCode, 1);
+    assert.equal(stale.value.error.code, 'SAVE_CONFLICT');
+    assert.equal(backend.calls.filter((c) => c.path.startsWith('/functions/')).length, 2);
+
+    const deletePreview = await invoke(
+      'delete',
+      {
+        ...binding,
+        expectedContent: candidate,
+        requestId: `${type}-delete-preview`,
+      },
+      ['--dry-run'],
+    );
+    assert.equal(deletePreview.response.exitCode, 0, deletePreview.response.stdout);
+    assert.equal(deletePreview.value.outcome, 'preview_completed');
+    assert.equal(backend.calls.filter((c) => c.path.startsWith('/functions/')).length, 2);
+
+    const deleted = await invoke('delete', {
+      ...binding,
+      expectedContent: candidate,
+      requestId: `${type}-delete`,
+    });
+    assert.equal(deleted.response.exitCode, 0, deleted.response.stdout);
+    assert.equal(deleted.value.outcome, 'dataset_deleted');
+    assert.match(deleted.value.replyTemplate, /operation-completed\.md$/u);
+    assert.ok(
+      (deleted.value.completeness.notChecked as string[]).includes(
+        'server_content_compare_and_swap',
+      ),
+    );
+    assert.equal(deleted.value.nextActions[0]?.command, undefined);
+    assert.equal(backend.rows.size, 0);
   });
 }
 

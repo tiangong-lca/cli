@@ -100,7 +100,14 @@ test('all Dataset types discover their own capabilities without transport effect
     assert.equal(reply.exitCode, 0);
   }
   assert.equal((await run(['lciamethod', 'get'])).exitCode, 2);
-  assert.equal((await run(['flowproperty', 'save'])).exitCode, 2);
+  assert.equal((await run(['lciamethod', 'create'])).exitCode, 2);
+  assert.equal((await run(['lciamethod', 'save'])).exitCode, 2);
+  assert.equal((await run(['lciamethod', 'delete'])).exitCode, 2);
+  for (const type of ['flowproperty', 'unitgroup'] as const) {
+    assert.ok(actionsFor(type).includes('create'));
+    assert.ok(actionsFor(type).includes('save'));
+    assert.ok(actionsFor(type).includes('delete'));
+  }
   assert.equal((await run(['model', 'delete'])).exitCode, 2);
   assert.equal((await run(['unitgroup', 'search'])).exitCode, 2);
 });

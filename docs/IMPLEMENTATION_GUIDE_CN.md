@@ -22,8 +22,8 @@ checkPaths:
   - src/**
   - test/**
 lastReviewedAt: 2026-12-12
-lastReviewedCommit: a928a3662a57b3db6b666dc63396e0c2f14cc8ba
-lastReviewedNote: 'CLI #610 已复核四平台自动验证，保留安装包、命令行为和完整覆盖率要求。'
+lastReviewedCommit: 026313f972e3704326d511798ee4196011b54582
+lastReviewedNote: 'CLI #612：同步 flowproperty 与 unitgroup 草稿 create/save/delete（含 batch-apply）写入准入、身份提取、服务端 CAS 与 lciamethod 只读边界说明。'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml
@@ -52,7 +52,7 @@ related:
 
 ## 数据业务
 
-Dataset 按八种类型的能力表开放命令：Flow、Process、Model、Source、Contact、Flow Property、Unit Group 和 LCIA Method。可写与只读类型有明确区别，不把未实现能力伪装为通用成功。
+Dataset 按八种类型的能力表开放命令：Flow、Process、Model、Source、Contact、Flow Property、Unit Group 和 LCIA Method。前七类支持草稿 `create`/`save`（除 Model 外均支持 `delete`，并接入 `dataset batch-apply`），`flowproperty` 与 `unitgroup` 复用 `flowPropertyDataSet`/`unitGroupDataSet` 身份提取、schema/内容/多语言/精确引用准入及服务端内容 CAS，但仍不开放独立 Review 申请或 search/translations；LCIA Method 保持只读，不把未实现能力伪装为通用成功。
 
 查询通过同一类型入口使用精确身份、明确的 latest 选择、分页和引用位置清单。`list-references` 是本地引用发现，目标是否存在由 get 确认；关系有效性由 validate 检查。patch 和翻译应用产生候选内容，save 读取显式写入请求，二者不互相代替。
 

@@ -23,11 +23,11 @@ Dataset 操作数据集内容、身份、版本和草稿状态。入口为 `tian
 | [model](models.md) | 支持 | 支持 | 支持 | 不提供 | 支持 |
 | [source](sources.md) | 支持 | 支持 | 支持 | 支持 | 支持 |
 | [contact](contacts.md) | 支持 | 支持 | 支持 | 支持 | 支持 |
-| [flowproperty](flowproperties.md) | 支持精确读取、列表、版本和契约 | 支持 | 普通接口不提供 | 不提供 | 不提供 |
-| [unitgroup](unitgroups.md) | 支持精确读取、列表、版本和契约 | 支持 | 普通接口不提供 | 不提供 | 不提供 |
+| [flowproperty](flowproperties.md) | 支持精确读取、列表、版本和契约 | 支持 | 支持 | 支持 | 不提供 |
+| [unitgroup](unitgroups.md) | 支持精确读取、列表、版本和契约 | 支持 | 支持 | 支持 | 不提供 |
 | [lciamethod](lciamethods.md) | 内容契约发现 | 结构校验 | 不提供 | 不提供 | 不提供 |
 
-Flow、Process、Model、Source、Contact 均可通过 `review submit` 或 `review resubmit` 提交单对象或审核包，默认包含关联数据。提交能力属于 Review，不在 Dataset 类型命令下重复提供。受保护的参考数据写入只通过其独立治理接口；不能因为某类型可校验就开放普通写入。LCIA Method 的结构可发现不意味着 CLI 提供方法执行或远程 CRUD。
+Flow、Process、Model、Source、Contact 均可通过 `review submit` 或 `review resubmit` 提交单对象或审核包，默认包含关联数据。提交能力属于 Review，不在 Dataset 类型命令下重复提供。Flow Property 与 Unit Group 开放当前账号草稿的 `create`、`save` 与 `delete`（遵守内容身份、模式/业务/多语言/引用准入与服务端内容 CAS 约束），但仍不提供独立审核申请，继续作为关联审核包中的精确参考材料。LCIA Method 保持只读，其结构可发现不意味着 CLI 提供方法执行或远程 CRUD。
 
 Model 的类型特有计算入口及独立计算记录遵循 [Model 计算设计](../calculations.md)，不将计算定义为全部 Dataset 的共同动作。LCIA Method 内容操作与计算引擎消费方法数据分别归属，存在方法 schema 不代表执行器支持该方法。
 

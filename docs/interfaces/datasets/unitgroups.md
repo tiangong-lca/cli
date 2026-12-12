@@ -21,8 +21,11 @@ language: zh-CN
 | `contract` | 返回单位组内容结构、分类和可用规则。 |
 | `validate` | 检查本地结构、组内单位身份、参考单位及适用的一致性约束。 |
 | `list-references` | 列出选定单位组中的直接数据集引用，保留精确身份与不完整引用；不检查目标存在性。 |
+| `create` | 创建新的精确版本 Unit Group 草稿，目标冲突时拒绝，不执行 upsert。 |
+| `save` | 按完整 `expectedContent` 服务端内容 CAS 更新当前账号已有草稿。 |
+| `delete` | 按前置内容比对删除当前账号已有草稿，不级联删除关联对象。 |
 
-输入输出遵循 [Dataset](README.md) 和[查询契约](../discovery.md)。普通接口不提供创建、保存、删除、合并或独立审核申请。
+输入输出遵循 [Dataset](README.md) 和[查询契约](../discovery.md)。写入前执行 `unitGroupDataSet` 身份核对、TIDAS schema、单位内部 ID 与参考单位一致性、内容卫生、多语言及精确引用准入；`save` 保留服务端内容 CAS，`delete` 明确披露前检比对限制。普通接口不提供合并或独立审核申请。
 
 在 [Review](../reviews.md) 的关联审核包中，本类型作为精确版本的参考材料。关联展开不将其变为可独立提交的被审对象，不改变参考数据治理权限。
 
@@ -36,10 +39,11 @@ language: zh-CN
 
 单位内部 ID 与参考指针使用 Int5 字符串，单位 ID 必须有效且唯一，参考指针必须定位到已声明的单位。单项和数组形式执行相同的本地关系检查；重复 ID 或悬空指针不能随结构校验通过而报告业务检查通过。校验不补写 ID、选择替代单位或推断系数。
 
-受保护单位数据的维护遵守其独立治理契约。只读能力与本地校验不授予参考数据写入权限。
+草稿写入受当前账号 RLS 与草稿状态（`state_code = 0`）约束；本地校验通过不授予他人数据或已发布数据的修改权限。
 
 ```bash
 tiangong-lca dataset unitgroup list --limit 20 --json
 tiangong-lca dataset unitgroup get --id <unitgroup-id> --version <version> --json
 tiangong-lca dataset unitgroup validate --input unitgroup.json --json
+tiangong-lca dataset unitgroup create --input unitgroup-create.json --dry-run --json
 ```

@@ -12,6 +12,7 @@ import {
   businessIdentity,
   businessFixture,
   businessProcessReferenceFlow,
+  supportWritableTypes,
   writableTypes,
 } from './cli-business-fixtures.js';
 
@@ -21,6 +22,8 @@ const tables: Record<string, DatasetType> = {
   lifecyclemodels: 'model',
   sources: 'source',
   contacts: 'contact',
+  flowproperties: 'flowproperty',
+  unitgroups: 'unitgroup',
 };
 const referenceTables: Record<string, string> = {
   'flow data set': 'flows',
@@ -72,7 +75,7 @@ export function createBusinessBackend() {
       Object.values(item).forEach(walk);
     }
   };
-  for (const type of writableTypes) walk(businessFixture(type));
+  for (const type of [...writableTypes, ...supportWritableTypes]) walk(businessFixture(type));
   const referenceFlow = businessProcessReferenceFlow();
   const referenceFlowIdentity = businessIdentity('flow', referenceFlow);
   const seed = (table: string, content: JsonObject, owner = businessActor, state = 0) => {

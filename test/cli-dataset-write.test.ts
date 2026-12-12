@@ -250,7 +250,8 @@ test('writes reject missing identities, wrong actor/environment and stale save w
     'SAVE_CONFLICT',
   );
   await assert.rejects(instance.writer('contact', 'delete', request, false), /content/);
-  await assert.rejects(instance.writer('unitgroup', 'create', request, false), /read-only/);
+  for (const action of ['create', 'save', 'delete'] as const)
+    await assert.rejects(instance.writer('lciamethod', action, request, false), /read-only/);
   const absent = fixture(t);
   assert.equal(
     (await absent.writer('contact', 'save', { ...request, expectedContent: before }, false)).error
