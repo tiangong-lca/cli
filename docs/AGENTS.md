@@ -14,9 +14,9 @@ checkPaths:
   - docs/**
   - AGENTS.md
   - .docpact/config.yaml
-lastReviewedAt: 2026-12-07
-lastReviewedCommit: 025f143f0eaa8609e0e594896b0f0e1a1d917004
-lastReviewedNote: 'CLI #606: reviewed documentation governance after Tier-2 reliability and security hardening; documentation rules remain unchanged.'
+lastReviewedAt: 2026-12-12
+lastReviewedCommit: a928a3662a57b3db6b666dc63396e0c2f14cc8ba
+lastReviewedNote: 'CLI #610 已复核四平台自动验证，保留安装包、命令行为和完整覆盖率要求。'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml
