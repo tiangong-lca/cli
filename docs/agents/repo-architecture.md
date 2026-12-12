@@ -30,9 +30,9 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-12-07
-lastReviewedCommit: 025f143f0eaa8609e0e594896b0f0e1a1d917004
-lastReviewedNote: 'CLI #606: documented state-lock io/scope decomposition, singleflight concurrent 401 refresh coalescing, release download URL redaction/size bounds, and hardened batch-apply Model save preflight/WAL checkpoint locking/dynamic auth.'
+lastReviewedAt: 2026-12-12
+lastReviewedCommit: a928a3662a57b3db6b666dc63396e0c2f14cc8ba
+lastReviewedNote: 'CLI #610 reviewed the automatic four-platform PR gate. Command behavior, coverage, toolchain, tag and publication checks stay unchanged.'
 related:
   - ../../AGENTS.md
   - ../../.docpact/config.yaml
@@ -207,7 +207,7 @@ If a task changes output layout, locking, or local run roots, inspect these firs
 
 Repo-level maintenance gates are now split across:
 
-- `.github/workflows/quality-gate.yml` for automatic dependency/configuration/Actions PR validation, manual exact-head reproduction and reusable four-platform pre-tag validation
+- `.github/workflows/quality-gate.yml` for automatic four-platform validation of every pull request targeting main, manual exact-head reproduction and reusable four-platform pre-tag validation
 - `.github/workflows/ai-doc-lint.yml`
 - `.github/workflows/tag-release-from-merge.yml`
 - `.github/workflows/publish.yml`

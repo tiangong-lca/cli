@@ -449,6 +449,21 @@ test('workflows use the reviewed Node 24 pnpm setup, frozen installs, and truste
   );
 });
 
+test('every main PR runs the required quality matrix, including lockfile-only and source-only PRs', () => {
+  const workflow = readFileSync(
+    join(REPOSITORY_ROOT, '.github/workflows/quality-gate.yml'),
+    'utf8',
+  );
+  const trigger = workflow.split('  pull_request:')[1].split('\npermissions:')[0].trim();
+  assert.equal(trigger, 'branches: [main]');
+  const [matrix, summary] = workflow.split('  quality-gate:\n')[1].split('  quality-gate-summary:');
+  assert.doesNotMatch(matrix, /^    (?:if|needs):/mu);
+  assert.ok(matrix.includes('name: quality-gate (${{ matrix.os }} / ${{ matrix.arch }})'));
+  assert.match(summary, /if: always\(\)\s+needs: quality-gate\s/u);
+  assert.ok(summary.includes('MATRIX_RESULT: ${{ needs.quality-gate.result }}'));
+  assert.ok(summary.includes('run: test "$MATRIX_RESULT" = success'));
+});
+
 test('release tags are blocked by the reusable four-platform gate and have executable handoff proof', () => {
   const workflowRoot = join(REPOSITORY_ROOT, '.github', 'workflows');
   const qualityWorkflow = readFileSync(join(workflowRoot, 'quality-gate.yml'), 'utf8');

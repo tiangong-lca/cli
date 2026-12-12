@@ -39,9 +39,9 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-12-07
-lastReviewedCommit: 025f143f0eaa8609e0e594896b0f0e1a1d917004
-lastReviewedNote: 'CLI #606: reviewed Tier-2 reliability and security fixes across batch-apply, state-lock, OAuth refresh coalescing, release download redaction/bounds, and process admit --output; layer, export, and 100% coverage invariants remain unchanged.'
+lastReviewedAt: 2026-12-12
+lastReviewedCommit: a928a3662a57b3db6b666dc63396e0c2f14cc8ba
+lastReviewedNote: 'CLI #610 reviewed the automatic four-platform PR gate. Command behavior, coverage, toolchain, tag and publication checks stay unchanged.'
 related:
   - .docpact/config.yaml
   - docs/agents/repo-validation.md
@@ -125,7 +125,7 @@ Detailed existing command and runtime invariants are in [existing runtime safegu
 
 ## Toolchain and verification
 
-Use the repository's exact Node version from `.nvmrc`, pnpm from `package.json`, one root lockfile, TypeScript and type-aware Oxlint. No dependency additions, upgrades, alternate package managers or orchestration frameworks without scoped justification and required authorization.
+All pull requests targeting main must pass the named four-platform quality matrix. Use the repository's exact Node version from `.nvmrc`, pnpm from `package.json`, one root lockfile, TypeScript and type-aware Oxlint. No dependency additions, upgrades, alternate package managers or orchestration frameworks without scoped justification and required authorization.
 
 `pnpm lint` is the minimum code gate. Run focused tests while implementing and `pnpm prepush:gate` before source push; retain the existing 100% coverage requirement and installation proof. Never add coverage ignores or weaken assertions to complete a refactor. Use the [validation contract](docs/agents/repo-validation.md) for current commands and required evidence. Live-account testing requires the [explicit authorization contract](docs/agents/live-case-testing.md).
 

@@ -31,9 +31,9 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-12-07
-lastReviewedCommit: 025f143f0eaa8609e0e594896b0f0e1a1d917004
-lastReviewedNote: 'CLI #606: added validation coverage notes for batch-apply hardening, state-lock race/concurrency regressions, singleflight 401 refresh coalescing, release download redaction/bounds, and process admit failed --output reports; 100% coverage and four-platform gate remain unchanged.'
+lastReviewedAt: 2026-12-12
+lastReviewedCommit: a928a3662a57b3db6b666dc63396e0c2f14cc8ba
+lastReviewedNote: 'CLI #610 reviewed the automatic four-platform PR gate. Command behavior, coverage, toolchain, tag and publication checks stay unchanged.'
 related:
   - ../../AGENTS.md
   - ../../.docpact/config.yaml
@@ -59,7 +59,7 @@ pnpm test
 pnpm prepush:gate
 ```
 
-The complete gate verifies bundled public rules, lint/typecheck and Data API consumers, peers, the independent package lane, independent launcher/entrypoint tests, full-source coverage and its exact 100% assertion. Never add coverage exclusions, ignore pragmas or weaker assertions to pass a refactor. Only the existing Windows-native and explicitly enabled service lanes may use their documented environment gates. In four-platform CI (`.github/workflows/quality-gate.yml`), `scripts/ci/run-quality-gate.mjs` runs OS-independent static lint on the primary `ubuntu-latest/x64` tuple while keeping full `typecheck`, `peers:check`, `test:package`, `test:entrypoints`, `test:coverage`, and `test:coverage:assert-full` on all four required platform tuples, executing the isolated `test:package` lane concurrently with `test:entrypoints` + `test:coverage`.
+The complete gate verifies bundled public rules, lint/typecheck and Data API consumers, peers, the independent package lane, independent launcher/entrypoint tests, full-source coverage and its exact 100% assertion. Never add coverage exclusions, ignore pragmas or weaker assertions to pass a refactor. Only the existing Windows-native and explicitly enabled service lanes may use their documented environment gates. Every pull request targeting main runs the four required jobs, including dependency-only, documentation-only and source-only changes. The summary rejects an incomplete or failed matrix. In four-platform CI (`.github/workflows/quality-gate.yml`), `scripts/ci/run-quality-gate.mjs` runs OS-independent static lint on the primary `ubuntu-latest/x64` tuple while keeping full `typecheck`, `peers:check`, `test:package`, `test:entrypoints`, `test:coverage`, and `test:coverage:assert-full` on all four required platform tuples, executing the isolated `test:package` lane concurrently with `test:entrypoints` + `test:coverage`.
 
 `pnpm test:entrypoints` runs outside coverage instrumentation so native launcher and process IO remain independently exercised. `pnpm test:package` likewise runs independently; its source-free installed CLI uses native Node and production dependencies. The repository-only tsx loader orchestrates tests and is not a consumer runtime requirement.
 

@@ -25,9 +25,9 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-12-07
-lastReviewedCommit: 025f143f0eaa8609e0e594896b0f0e1a1d917004
-lastReviewedNote: 'CLI #606: reviewed release runbook after Tier-2 hardening across batch-apply, state-lock, OAuth refresh coalescing, release download redaction/bounds, and process admit --output; release steps, four-platform tag gate, and Trusted Publishing remain unchanged.'
+lastReviewedAt: 2026-12-12
+lastReviewedCommit: a928a3662a57b3db6b666dc63396e0c2f14cc8ba
+lastReviewedNote: 'CLI #610 reviewed the automatic four-platform PR gate. Command behavior, coverage, toolchain, tag and publication checks stay unchanged.'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml
@@ -74,7 +74,7 @@ pnpm --filter @tiangong-lca/cli --fail-if-no-match pack --dry-run >/dev/null
    - keep the sole root `pnpm-lock.yaml` present and unchanged because a version-only bump does not change the dependency graph
    - if an independently reviewed release-control dependency changes, pin it exactly, regenerate the sole lock with pnpm, prove it remains dev-only, and record that exception explicitly; Issue #230 adds only `sigstore@5.0.0` for cryptographic post-publish verification
 3. Keep the PR focused on the release bump.
-4. Open a normal PR with local pre-push gate evidence. Before merge, manually dispatch `quality-gate` on the exact release head and record all four successful jobs. After merge, `Tag Release From Merge` independently invokes that same reusable matrix on the exact merge commit and cannot create a tag unless it succeeds.
+4. Open a normal PR with local pre-push gate evidence. The automatic PR matrix supplies routine verification. For release preparation, before merge, manually dispatch `quality-gate` on the exact release head and record all four successful jobs. After merge, `Tag Release From Merge` independently invokes that same reusable matrix on the exact merge commit and cannot create a tag unless it succeeds.
 5. Merge the PR into `main`.
 
 Release automation starts only after the version bump PR is merged into upstream `main`. A local workstation may run `pnpm --filter @tiangong-lca/cli --fail-if-no-match pack --dry-run` for package validation, but it must not publish the package; local npm authentication and personal registry permissions are intentionally outside the release contract. `pnpm test:package` must also prove the tarball is clean and its consumer does not depend on pnpm-specific workspace behavior.
