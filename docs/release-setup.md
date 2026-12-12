@@ -24,9 +24,9 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-12-07
-lastReviewedCommit: 025f143f0eaa8609e0e594896b0f0e1a1d917004
-lastReviewedNote: 'CLI #606: reviewed release setup after Tier-2 hardening across batch-apply, state-lock, OAuth refresh coalescing, release download redaction/bounds, and process admit --output; workflows and Trusted Publishing setup remain unchanged.'
+lastReviewedAt: 2026-12-12
+lastReviewedCommit: a928a3662a57b3db6b666dc63396e0c2f14cc8ba
+lastReviewedNote: 'CLI #610 reviewed the automatic four-platform PR gate. Command behavior, coverage, toolchain, tag and publication checks stay unchanged.'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml
@@ -87,6 +87,6 @@ The repository now includes a local pre-push gate that runs `scripts/docpact-gat
 
 ## Runner allocation
 
-All CI jobs use GitHub-hosted runners. The quality matrix covers Linux x64, Linux ARM64, Windows x64 and macOS Apple Silicon. Issue #298 reverses the CodeBuild routing after the benchmark showed limited total-wait benefit; no AWS runner is required. Existing-tag recovery continues through workflow_dispatch and the direct canonical gate from the tagged checkout.
+All CI jobs use GitHub-hosted runners. Every main-target pull request starts the same four jobs used for manual qualification. The quality matrix covers Linux x64, Linux ARM64, Windows x64 and macOS Apple Silicon. Issue #298 reverses the CodeBuild routing after the benchmark showed limited total-wait benefit; no AWS runner is required. Existing-tag recovery continues through workflow_dispatch and the direct canonical gate from the tagged checkout.
 
 The 0.2.0 candidate uses internal command/application/adapter/shared modules and installed Markdown reply templates. Package qualification includes typed Dataset/Review scenarios, template lookup and rejection of retired business/generic Dataset routes from a source-free native consumer. Package version, dependencies, exports, release authority and workflows retain their contracts; candidate validation is separate from publication evidence.

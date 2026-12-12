@@ -22,9 +22,9 @@ checkPaths:
   - src/**
   - scripts/**
   - .github/workflows/**
-lastReviewedAt: 2026-12-07
-lastReviewedCommit: 025f143f0eaa8609e0e594896b0f0e1a1d917004
-lastReviewedNote: 'CLI #606：复核 batch-apply、状态文件锁、并发 401 令牌刷新合并、release 下载脱敏限流及 process admit 失败输出修复；开发入口与安全边界保持不变。'
+lastReviewedAt: 2026-12-12
+lastReviewedCommit: a928a3662a57b3db6b666dc63396e0c2f14cc8ba
+lastReviewedNote: 'CLI #610 已复核四平台自动验证，保留安装包、命令行为和完整覆盖率要求。'
 related:
   - AGENTS.md
   - .docpact/config.yaml
@@ -78,6 +78,8 @@ pnpm lint
 pnpm test
 pnpm prepush:gate
 ```
+
+所有目标为 `main` 的 PR 都会自动运行四平台验证，包括仅改锁文件的依赖更新。合并前应确认这四个作业均成功。
 
 [验证契约](docs/agents/repo-validation.md)规定完整覆盖率、独立入口、安装包与领域测试。删除入口后的拒绝测试要验证无网络或写入；保留内部算法的测试继续验证科学结果、权限、派发前校验和原请求恢复。测试数变化不能替代这些性质的证据。
 

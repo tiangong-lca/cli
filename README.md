@@ -13,9 +13,9 @@ whenToUpdate:
 checkPaths:
   - README.md
   - src/commands/**
-lastReviewedAt: 2026-12-07
-lastReviewedCommit: 025f143f0eaa8609e0e594896b0f0e1a1d917004
-lastReviewedNote: 'CLI #606：更新 dataset batch-apply（Model 保存前检与画布元数据保留、加锁私有 checkpoint 与 WAL、动态 OAuth 刷新）与 dataset process admit --output 失败写盘说明。'
+lastReviewedAt: 2026-12-12
+lastReviewedCommit: a928a3662a57b3db6b666dc63396e0c2f14cc8ba
+lastReviewedNote: 'CLI #610 已核对四平台自动验证范围，命令用法和发布方式保持不变。'
 ---
 
 # TianGong LCA CLI

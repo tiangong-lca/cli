@@ -21,9 +21,9 @@ checkPaths:
   - .oxlintrc.json
   - src/**
   - test/**
-lastReviewedAt: 2026-12-07
-lastReviewedCommit: 025f143f0eaa8609e0e594896b0f0e1a1d917004
-lastReviewedNote: 'CLI #606：同步 batch-apply Model 保存前检/WAL 加锁/动态令牌刷新、状态锁拆分、并发 401 刷新合并、release 下载脱敏限流及 process admit 失败写盘说明。'
+lastReviewedAt: 2026-12-12
+lastReviewedCommit: a928a3662a57b3db6b666dc63396e0c2f14cc8ba
+lastReviewedNote: 'CLI #610 已复核四平台自动验证，保留安装包、命令行为和完整覆盖率要求。'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml
