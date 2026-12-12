@@ -23,8 +23,8 @@ checkPaths:
   - scripts/**
   - .github/workflows/**
 lastReviewedAt: 2026-12-12
-lastReviewedCommit: a928a3662a57b3db6b666dc63396e0c2f14cc8ba
-lastReviewedNote: 'CLI #610 已复核四平台自动验证，保留安装包、命令行为和完整覆盖率要求。'
+lastReviewedCommit: 026313f972e3704326d511798ee4196011b54582
+lastReviewedNote: 'CLI #612：已复核 flowproperty 与 unitgroup 草稿 create/save/delete（含 batch-apply）及 lciamethod 只读边界，开发流程、安装包与 100% 覆盖率要求不变。'
 related:
   - AGENTS.md
   - .docpact/config.yaml

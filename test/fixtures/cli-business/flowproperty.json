@@ -1,0 +1,84 @@
+{
+  "flowPropertyDataSet": {
+    "@xmlns": "http://lca.jrc.it/ILCD/FlowProperty",
+    "@xmlns:common": "http://lca.jrc.it/ILCD/Common",
+    "@xmlns:xsi": "http://www.w3.org/2001/XMLSchema-instance",
+    "@version": "1.1",
+    "@xsi:schemaLocation": "http://lca.jrc.it/ILCD/FlowProperty ../../schemas/ILCD_FlowPropertyDataSet.xsd",
+    "flowPropertiesInformation": {
+      "dataSetInformation": {
+        "common:UUID": "55555555-5555-4555-8555-555555555555",
+        "common:name": {
+          "@xml:lang": "en",
+          "#text": "Synthetic mass"
+        },
+        "classificationInformation": {
+          "common:classification": {
+            "common:class": {
+              "@level": "0",
+              "@classId": "4",
+              "#text": "Other flow properties"
+            }
+          }
+        }
+      },
+      "quantitativeReference": {
+        "referenceToReferenceUnitGroup": {
+          "@type": "unit group data set",
+          "@refObjectId": "66666666-6666-4666-8666-666666666666",
+          "@version": "00.00.001",
+          "@uri": "../unitgroups/66666666-6666-4666-8666-666666666666.json",
+          "common:shortDescription": {
+            "@xml:lang": "en",
+            "#text": "Synthetic mass units"
+          }
+        }
+      }
+    },
+    "modellingAndValidation": {
+      "complianceDeclarations": {
+        "compliance": {
+          "common:referenceToComplianceSystem": {
+            "@type": "source data set",
+            "@refObjectId": "22222222-2222-4222-8222-222222222222",
+            "@version": "00.00.001",
+            "@uri": "../sources/22222222-2222-4222-8222-222222222222.json",
+            "common:shortDescription": {
+              "@xml:lang": "en",
+              "#text": "Synthetic reference"
+            }
+          },
+          "common:approvalOfOverallCompliance": "Not defined"
+        }
+      }
+    },
+    "administrativeInformation": {
+      "dataEntryBy": {
+        "common:timeStamp": "2026-11-08T00:00:00Z",
+        "common:referenceToDataSetFormat": {
+          "@type": "source data set",
+          "@refObjectId": "22222222-2222-4222-8222-222222222222",
+          "@version": "00.00.001",
+          "@uri": "../sources/22222222-2222-4222-8222-222222222222.json",
+          "common:shortDescription": {
+            "@xml:lang": "en",
+            "#text": "Synthetic reference"
+          }
+        }
+      },
+      "publicationAndOwnership": {
+        "common:dataSetVersion": "00.00.001",
+        "common:referenceToOwnershipOfDataSet": {
+          "@type": "contact data set",
+          "@refObjectId": "44444444-4444-4444-8444-444444444444",
+          "@version": "00.00.001",
+          "@uri": "../contacts/44444444-4444-4444-8444-444444444444.json",
+          "common:shortDescription": {
+            "@xml:lang": "en",
+            "#text": "Synthetic reference"
+          }
+        }
+      }
+    }
+  }
+}

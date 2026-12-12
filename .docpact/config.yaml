@@ -1,8 +1,8 @@
 version: 1
 layout: repo
 lastReviewedAt: "2026-12-12"
-lastReviewedCommit: "a928a3662a57b3db6b666dc63396e0c2f14cc8ba"
-lastReviewedNote: 'CLI #610 reviewed the automatic four-platform PR gate. Command behavior, coverage, toolchain, tag and publication checks stay unchanged.'
+lastReviewedCommit: "026313f972e3704326d511798ee4196011b54582"
+lastReviewedNote: 'CLI #612: reviewed flowproperty and unitgroup draft CRUD (create/save/delete and batch-apply) with lciamethod remaining read-only and Review scoped to five types; routing and coverage rules remain unchanged.'
 
 catalog:
   repos:

@@ -40,8 +40,8 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-12
-lastReviewedCommit: a928a3662a57b3db6b666dc63396e0c2f14cc8ba
-lastReviewedNote: 'CLI #610 reviewed the automatic four-platform PR gate. Command behavior, coverage, toolchain, tag and publication checks stay unchanged.'
+lastReviewedCommit: 026313f972e3704326d511798ee4196011b54582
+lastReviewedNote: 'CLI #612: reviewed flowproperty and unitgroup draft CRUD (create/save/delete and batch-apply) while keeping lciamethod read-only and Review scoped to five types; layer, export, and 100% coverage invariants remain unchanged.'
 related:
   - .docpact/config.yaml
   - docs/agents/repo-validation.md

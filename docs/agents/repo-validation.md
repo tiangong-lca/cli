@@ -32,8 +32,8 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-12
-lastReviewedCommit: a928a3662a57b3db6b666dc63396e0c2f14cc8ba
-lastReviewedNote: 'CLI #610 reviewed the automatic four-platform PR gate. Command behavior, coverage, toolchain, tag and publication checks stay unchanged.'
+lastReviewedCommit: 026313f972e3704326d511798ee4196011b54582
+lastReviewedNote: 'CLI #612: added flowproperty and unitgroup CRUD validation coverage (positive, qualification, CAS, batch-apply, installed tarball consumer, and lciamethod read-only regressions); 100% coverage and four-platform gate remain unchanged.'
 related:
   - ../../AGENTS.md
   - ../../.docpact/config.yaml
@@ -84,7 +84,7 @@ Root option tests verify leading `--json`, malformed/repeated separators and unc
 | Launcher, command parsing, help or results | Valid and invalid invocations, stdout/stderr and exit semantics, bounded JSON, artifacts and no-effect help; independent entrypoint tests. |
 | Dataset query/content/validation | Eight-type capability differences, explicit version selection without fallback, pagination/filter binding, exact references, pure patches/translations and real SDK findings. |
 | Flow reference properties | Singleton/array and non-positional ID resolution; invalid/duplicate IDs, missing targets, nonpositive/nonfinite factors and decimal values near one; unchanged input/uncertainty, separate schema/content verdicts, zero-dispatch create/save and maintenance refusal, package and native installed-consumer checks. |
-| Dataset create/save/delete | Valid five-type fixtures, create conflict/save missing refusal, actor/environment binding, content preconditions, stale state and role denial; unknown-outcome recovery without a second dispatch. |
+| Dataset create/save/delete | Valid seven-type fixtures (`flow`, `process`, `model`, `source`, `contact`, `flowproperty`, `unitgroup`), create conflict/save missing refusal, actor/environment binding, content/multilingual/reference qualification, CAS `expectedContent`, stale state and role denial, `lciamethod` read-only regression, and unknown-outcome recovery without a second dispatch. |
 | Model and Source operations | Exact source identities and conservation; independent create/save after generation; attachment byte snapshots, upload/readback integrity, partial references and separate Source save. |
 | Review | One actual submission root and service-related scope, current role/RLS queries and materials, draft versus decision effects, rejected-record resubmission and same-request recovery. Administrator assignment/finalization stays separate. |
 | Authentication/environment | Production/custom/headless destination separation, local versus live observations, OAuth/session and redaction tests, standalone identity-receipt parser and no replay after output failure. |
@@ -107,7 +107,7 @@ Support-dataset classification regressions (`test/dataset-classification.test.ts
 
 ## Mutation and scientific proof
 
-The positive Dataset suite uses complete synthetic Flow/Process/Model/Source/Contact content and default schema, business and reference admission. Only HTTP responses and private intent directories are isolated; an injected passing validator is not positive-admission evidence. Preserve exact candidate bytes, identities and readbacks through create, local patch, validate, save, stale-content rejection and allowed deletion.
+The positive Dataset suite uses complete synthetic Flow/Process/Model/Source/Contact/FlowProperty/UnitGroup content and default schema, business and reference admission (`test/cli-dataset-positive.test.ts` and `test/cli-support-dataset-write.test.ts`). Only HTTP responses and private intent directories are isolated; an injected passing validator is not positive-admission evidence. Preserve exact candidate bytes, identities (`flowPropertyDataSet` / `unitGroupDataSet` included), multilingual `duplicate_language_entry` and UnitGroup unit/reference checks, and readbacks through create, local patch (on five editable types), validate, save, stale-content rejection and allowed deletion, while confirming `lciamethod` remains read-only.
 
 Process allocation checks use actual pinned SDK documents and exact Flow evidence. Prove Input/Output Product/Waste eligibility, Elementary refusal, stale/forged/missing evidence denial before mutation, and exact UUID/version/body binding. Result generation validates emitted payloads unchanged, preserves source-instance/exchange provenance and weighted allocation conservation, and reports unavailable qualification explicitly. Three-decimal allocation uses deterministic largest remainder and reports its bounded rounding error.
 
@@ -147,7 +147,7 @@ The installed Review fixture verifies that the exact OAuth route refusal retains
 
 ## Actual service and installed qualification
 
-The installed business lane runs outside the source checkout and covers five-type writes/readbacks, Review, Model generation/alias followed by independent Process create, Source transfer followed by separate save, completed-result reuse and recovery in fresh processes. Its protocol backend establishes administrator stages separately and does not represent deployed transaction or permission proof.
+The installed business lane (`test/helpers/cli-business-installed.ts` and `test/helpers/cli-support-business-installed.ts`) runs outside the source checkout and covers seven-type writes/readbacks (five reviewable types plus `flowproperty`/`unitgroup` CRUD and `lciamethod` read-only rejection), Review, Model generation/alias followed by independent Process create, Source transfer followed by separate save, completed-result reuse and recovery in fresh processes. Its protocol backend establishes administrator stages separately and does not represent deployed transaction or permission proof.
 
 Actual-service testing uses an explicitly owned disposable non-production environment, unchanged Database migrations/Edge source and real Auth users. Test roles, support data and Storage policies are setup facts; CLI processes receive no service credentials. Record source identity, fixture setup, observed requests/readbacks, failures and cleanup receipts separately. Browser OAuth, hosted authorization, production deployment and four-platform CI are additional qualifications. Private inputs and raw outputs stay outside Git.
 

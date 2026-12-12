@@ -1,20 +1,13 @@
 import { isDeepStrictEqual } from 'node:util';
 import { contentDigest } from './dataset-content.js';
 import { isObject, requireContent, type DatasetRecord, type JsonObject } from './dataset-types.js';
-import type { WritableDatasetType } from './dataset-write.js';
+import { writableDatasetTypes, type WritableDatasetType } from './dataset-write.js';
 import { ServiceRejectedError } from './service-rejection.js';
 import { CommandInputError } from '../shared/command-result.js';
 
 export const DATASET_BATCH_APPLY_SCHEMA = 'tiangong.cli.dataset-batch-apply.v1' as const;
 export const DATASET_BATCH_CHECKPOINT_SCHEMA = 'tiangong.cli.dataset-batch-checkpoint.v1' as const;
 
-const WRITABLE_TYPES: readonly WritableDatasetType[] = [
-  'flow',
-  'process',
-  'model',
-  'source',
-  'contact',
-];
 const OPERATIONS = ['create', 'save', 'delete'] as const;
 const UUID_PATTERN = /^[0-9a-f-]{36}$/iu;
 const VERSION_PATTERN = /^\d{2}\.\d{2}\.\d{3}$/u;
@@ -160,7 +153,7 @@ function normalizeOperations(
       );
     }
     const type = raw.type;
-    if (typeof type !== 'string' || !WRITABLE_TYPES.includes(type as WritableDatasetType)) {
+    if (typeof type !== 'string' || !writableDatasetTypes.includes(type as WritableDatasetType)) {
       throw new CommandInputError(
         'BATCH_MANIFEST_INVALID',
         `Manifest entry ${index} has unsupported dataset type.`,

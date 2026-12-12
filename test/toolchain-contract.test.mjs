@@ -1,5 +1,6 @@
 import { assertInstalledReport } from './helpers/report-installed.ts';
 import { assertInstalledBusiness } from './helpers/cli-business-installed.ts';
+import { assertInstalledSupportBusiness } from './helpers/cli-support-business-installed.ts';
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { createServer } from 'node:http';
@@ -766,6 +767,7 @@ maybePackTest(
       await Promise.all([
         assertInstalledStudyRecovery(installedPackageRoot, consumerRoot),
         assertInstalledBusiness(installedPackageRoot, consumerRoot),
+        assertInstalledSupportBusiness(installedPackageRoot, consumerRoot),
       ]);
       stage('verify installed report');
       assertInstalledReport(installedPackageRoot, consumerRoot);

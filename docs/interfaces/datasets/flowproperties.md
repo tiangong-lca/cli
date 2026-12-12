@@ -21,8 +21,11 @@ language: zh-CN
 | `contract`          | 获取属性内容 schema、分类和可用规则。                                  |
 | `validate`          | 检查本地属性内容、定量参考与显式选择的引用证据。                       |
 | `list-references`   | 列出 Unit Group 等出向引用的类型、ID、版本及出现位置，不逐一查询目标。 |
+| `create`            | 创建新的精确版本 Flow Property 草稿，目标冲突时拒绝，不执行 upsert。   |
+| `save`              | 按完整 `expectedContent` 服务端内容 CAS 更新当前账号已有草稿。         |
+| `delete`            | 按前置内容比对删除当前账号已有草稿，不级联删除关联对象。               |
 
-查询遵循[查询与发现](../discovery.md)，内容检查遵循 [Dataset](README.md)。普通接口提供参考数据读取和检查，不提供创建、保存、删除或独立审核申请；读取引用清单不授予参考数据修改权限。
+查询遵循[查询与发现](../discovery.md)，校验与写入遵循 [Dataset](README.md)。写入前执行 `flowPropertyDataSet` 身份核对、TIDAS schema/内容卫生/多语言与精确引用准入；`save` 保留服务端内容 CAS，`delete` 明确披露前检比对限制。普通接口不提供独立审核申请；读取引用清单不授予写入或审核权限。
 
 在 [Review](../reviews.md) 的关联审核包中，本类型作为精确版本的参考材料。关联展开不将其变为可独立提交的被审对象，不改变参考数据治理权限。
 
@@ -34,10 +37,11 @@ language: zh-CN
 
 需要选用其他属性时，调用方读取精确候选，并在 Flow 内容中显式变更引用。普通属性读取不修改 Flow、Process 或 Unit Group。
 
-受保护的账号内属性写入属于独立治理操作，不通过通用参数放开，也不由本地校验成功授予权限。
+草稿写入受当前账号 RLS 与草稿状态（`state_code = 0`）约束；本地校验通过不授予他人数据或已发布数据的修改权限。
 
 ```bash
 tiangong-lca dataset flowproperty list --limit 20 --json
 tiangong-lca dataset flowproperty get --id <property-id> --version <version> --json
 tiangong-lca dataset flowproperty list-references --id <property-id> --version <version> --json
+tiangong-lca dataset flowproperty create --input flowproperty-create.json --dry-run --json
 ```
