@@ -14,9 +14,9 @@ checkPaths:
   - docs/**
   - AGENTS.md
   - .docpact/config.yaml
-lastReviewedAt: 2026-12-12
-lastReviewedCommit: 026313f972e3704326d511798ee4196011b54582
-lastReviewedNote: 'CLI #612：已按规范原位更新 flowproperty 与 unitgroup 草稿 CRUD 接口及治理文档；文档撰写规范不变。'
+lastReviewedAt: 2026-12-14
+lastReviewedCommit: d9c8b524b73e310228468b3197177e2950c301cf
+lastReviewedNote: 'CLI #614 中英文年度量缺失标记的规则归属现有 Process 接口。文档职责保持不变。'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml

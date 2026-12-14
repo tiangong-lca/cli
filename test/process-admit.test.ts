@@ -335,3 +335,71 @@ test('dataset process admit CLI handles passed, incomplete, failed, help, output
     false,
   );
 });
+
+test('annual evidence rejects either legacy missing marker without rejecting a measured 9999', (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'tg-annual-markers-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { payload, flow } = cloneFixture();
+  const inputPath = path.join(dir, 'process.json');
+  const referenceDocumentsPath = path.join(dir, 'flow.json');
+  writeFileSync(referenceDocumentsPath, JSON.stringify(flow));
+  const en = { '@xml:lang': 'en', '#text': '9999 missing-data-sentinel/year' };
+  const zh = { '@xml:lang': 'zh', '#text': '9999 缺失数据占位值/年' };
+  const amount = { '@xml:lang': 'en', '#text': '9999 kg/year' };
+  const missing = 'annual_supply_or_production_volume_missing';
+
+  setAnnualSupply(payload, [{ ...zh, '#text': '  9999  缺失数据占位值/年 ' }]);
+  assert.equal(analyzeProcessAnnualVolume(payload).issues[0]?.code, missing);
+  assert.deepEqual(
+    validateProcessPayload(payload, undefined, undefined, {
+      reference_documents: [flow],
+      flow_documents: [flow],
+    }).issues.map((x) => x.code),
+    ['invalid_format', missing],
+  );
+  for (const markers of [
+    [zh],
+    [en],
+    [en, zh],
+    [amount, zh],
+    [{ ...en, '#text': '9999  missing-data-sentinel/year' }],
+  ]) {
+    setAnnualSupply(payload, markers);
+    const source = JSON.stringify(payload);
+    writeFileSync(inputPath, source);
+    for (const allowUnknownAnnual of [false, true]) {
+      const options = { allowUnknownAnnual };
+      const analysis = analyzeProcessAnnualVolume(payload, [flow], options);
+      assert.equal(analysis.status, 'failed');
+      assert.deepEqual(
+        analysis.issues.map((issue) => issue.code),
+        [missing],
+      );
+      assert.ok(
+        collectProcessRequiredFieldIssues(payload, options).some((item) => item.code === missing),
+      );
+      const validation = validateProcessPayload(payload, undefined, undefined, {
+        reference_documents: [flow],
+        flow_documents: [flow],
+        allow_unknown_annual: allowUnknownAnnual,
+      });
+      assert.equal(validation.ok, false);
+      assert.deepEqual(
+        validation.issues.map((issue) => issue.code),
+        [missing],
+      );
+      const report = runProcessAdmit({ inputPath, referenceDocumentsPath, allowUnknownAnnual });
+      const row = report.items[0]!;
+      assert.equal(row.status, 'rejected');
+      assert.equal(row.ruleVerification, false);
+      assert.deepEqual(
+        row.issues.map(({ code, layer }) => [code, layer]),
+        [[missing, 'annual_volume']],
+      );
+      assert.equal(JSON.stringify(payload), source);
+    }
+  }
+  setAnnualSupply(payload, [amount, { '@xml:lang': 'zh', '#text': '9999 kg/年' }]);
+  writeFileSync(inputPath, JSON.stringify(payload));
+  assert.equal(runProcessAdmit({ inputPath, referenceDocumentsPath }).items[0]!.status, 'admitted');
+});

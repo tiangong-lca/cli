@@ -90,6 +90,8 @@ tiangong-lca review resubmit --input process-resubmission.json --json
 
 Process 业务验证保留 `annualSupplyOrProductionVolume` 的原始多语言内容。显式年度量（如 `1000 kg/year`、`1000 kg/年`）继续支持；数量须为有限正数且各语言一致。结构检查通过不等于年度依据充分。
 
+任一语言的完整内容为 `9999 missing-data-sentinel/year` 或 `9999 缺失数据占位值/年` 时，按年度量缺失处理。首尾空白和数值与标记之间的连续空白不改变判定。`9999 kg/year` 等有实际单位的数量仍按正常规则校验。离线准入的 `--allow-unknown-annual` 仅适用于显式空数组 `[]`，保留 `ruleVerification: false`。
+
 Platform 的“数值＋参考单位及功能单位描述”和“数值＋功能单位描述”可通过同一业务验证。此兼容路径要求唯一的定量参考交换项、精确版本的 Flow → FlowProperty → UnitGroup 单位链、匹配的本地化描述，以及稳定方法学中的可确定核验的年度推导。它不从参考交换量推测实际年产量，不自动补年度标记或重写正文。
 
 当前支持的回退限定为 Unit process、Product/Waste 参考流、实际年产量未知、仅本数据集适用的每年一个参考批次。每种年度字段语言都须有对应的 `dataTreatmentAndExtrapolationsPrinciples`。以下完整声明是受支持的中英文表达（数值与单位按实际证据填写）：

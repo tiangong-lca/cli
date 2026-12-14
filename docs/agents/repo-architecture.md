@@ -30,9 +30,9 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-12-12
-lastReviewedCommit: 026313f972e3704326d511798ee4196011b54582
-lastReviewedNote: 'CLI #612: documented flowproperty and unitgroup draft CRUD (create/save/delete and batch-apply) while keeping lciamethod read-only and Review scoped to the five reviewable dataset types.'
+lastReviewedAt: 2026-12-14
+lastReviewedCommit: d9c8b524b73e310228468b3197177e2950c301cf
+lastReviewedNote: 'CLI #614 Annual marker handling stays within shared Process validation.'
 related:
   - ../../AGENTS.md
   - ../../.docpact/config.yaml

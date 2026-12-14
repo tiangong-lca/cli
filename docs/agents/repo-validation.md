@@ -31,9 +31,9 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-12-12
-lastReviewedCommit: 026313f972e3704326d511798ee4196011b54582
-lastReviewedNote: 'CLI #612: added flowproperty and unitgroup CRUD validation coverage (positive, qualification, CAS, batch-apply, installed tarball consumer, and lciamethod read-only regressions); 100% coverage and four-platform gate remain unchanged.'
+lastReviewedAt: 2026-12-14
+lastReviewedCommit: d9c8b524b73e310228468b3197177e2950c301cf
+lastReviewedNote: 'CLI #614 Annual marker coverage includes both languages, opt-in admission and measured quantities.'
 related:
   - ../../AGENTS.md
   - ../../.docpact/config.yaml
@@ -199,6 +199,8 @@ node /absolute/candidate-checkout/bin/tiangong-lca.js dataset process save --inp
 ```
 
 The second command uses the existing explicitly selected account/environment and performs authenticated reads only. Actual-account replay remains subject to the live-case authorization contract; synthetic HTTP tests do not establish production admission. Keep a checksum of input and expected-content files before/after replay, record the exact candidate commit and validation output, and compare unrelated blockers separately. Never rewrite a deployed dataset or methodology merely to obtain a passing replay.
+
+The annual-volume tests cover English and Chinese missing-data markers separately, paired together and mixed with an actual quantity. A marker must fail annual analysis and offline admission in both modes. A measured 9999 remains valid and unrelated schema errors remain visible.
 
 The annual-volume suite exercises both Platform projections through real schema/business rules, exact Flow/FlowProperty/UnitGroup evidence, bilingual derivation, malformed/contradictory assumptions, immutable candidate content, guarded dry-run, save/readback and no-repeat recovery. Offline `dataset process admit` regressions (`test/process-admit.test.ts`) verify consolidated batch reports across schema, content hygiene, flow-name admission against `--reference-documents`, batch `(id, version)` duplicate collisions, `--output` report writing on both passing and failed admissions, and explicit opt-in `process-metadata-unknown-annual.v1` (`annualSupplyOrProductionVolume: []` with honest `ruleVerification: false` while default strict validation stays unchanged). Single-process `dataset batch-apply` regressions (`test/dataset-batch-apply.test.ts`, `test/dataset-batch-apply-hardening.test.ts`) verify JSON/JSONL manifest validation, bounded per-target serialized concurrency with settled worker draining on fatal errors, locked private (`0600`, non-symlink) WAL-compacted checkpointing without replaying succeeded or unknown/dispatched writes and blocking subsequent same-target ops after unknown prior outcomes, dynamic per-dispatch OAuth refresh and retryable gateway `401` classification, mandatory server CAS (`expectedJsonOrdered`) for non-model `save`, preflight `expectedJsonOrdered` comparison plus `json_tg` preservation (`casEnforced: false`) for `model save`, and optional post-write readback verification. Additional Tier-2 hardening suites cover `withStateFileLock` cross-process reclaim races and same-process sibling serialization (`test/state-lock.test.ts`), singleflight concurrent `401`/`403` OAuth refresh coalescing (`test/oauth-refresh-coalescing.test.ts`), and `release` signed-URL redaction/protocol/size-bound enforcement (`test/lca-release-download-security.test.ts`). Native launcher tests use an isolated protocol server and make no production requests.
 

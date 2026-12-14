@@ -39,9 +39,9 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-12-12
-lastReviewedCommit: 026313f972e3704326d511798ee4196011b54582
-lastReviewedNote: 'CLI #612: reviewed flowproperty and unitgroup draft CRUD (create/save/delete and batch-apply) while keeping lciamethod read-only and Review scoped to five types; layer, export, and 100% coverage invariants remain unchanged.'
+lastReviewedAt: 2026-12-14
+lastReviewedCommit: d9c8b524b73e310228468b3197177e2950c301cf
+lastReviewedNote: 'CLI #614 The missing-evidence and release boundaries still apply to both explicit annual markers.'
 related:
   - .docpact/config.yaml
   - docs/agents/repo-validation.md
