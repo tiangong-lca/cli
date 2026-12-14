@@ -114,6 +114,9 @@ export function validateProcessPayload(
         !(
           issue.code === 'annual_supply_or_production_volume_not_annualized' &&
           annual_volume.status === 'passed'
+        ) &&
+        !annual_volume.issues.some(
+          (annual) => annual.code === issue.code && annual.path === issue.path,
         ),
     ),
     ...annual_volume.issues,

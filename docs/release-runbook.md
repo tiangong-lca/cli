@@ -25,9 +25,9 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-12-12
-lastReviewedCommit: 026313f972e3704326d511798ee4196011b54582
-lastReviewedNote: 'CLI #612 reviewed flowproperty and unitgroup draft CRUD additions; release versioning, four-platform qualification, tagging, and npm Trusted Publishing procedures stay unchanged.'
+lastReviewedAt: 2026-12-14
+lastReviewedCommit: d9c8b524b73e310228468b3197177e2950c301cf
+lastReviewedNote: 'CLI #614 The validator correction carries no version bump or publishing change.'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml

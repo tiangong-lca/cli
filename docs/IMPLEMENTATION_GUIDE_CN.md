@@ -21,9 +21,9 @@ checkPaths:
   - .oxlintrc.json
   - src/**
   - test/**
-lastReviewedAt: 2026-12-12
-lastReviewedCommit: 026313f972e3704326d511798ee4196011b54582
-lastReviewedNote: 'CLI #612：同步 flowproperty 与 unitgroup 草稿 create/save/delete（含 batch-apply）写入准入、身份提取、服务端 CAS 与 lciamethod 只读边界说明。'
+lastReviewedAt: 2026-12-14
+lastReviewedCommit: d9c8b524b73e310228468b3197177e2950c301cf
+lastReviewedNote: 'CLI #614 年度量校验拒绝两种缺失标记。显式空数组的离线准入规则不变。'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml

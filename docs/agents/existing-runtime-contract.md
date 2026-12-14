@@ -13,9 +13,9 @@ whenToUpdate:
 checkPaths:
   - AGENTS.md
   - src/lib/**
-lastReviewedAt: 2026-12-12
-lastReviewedCommit: 026313f972e3704326d511798ee4196011b54582
-lastReviewedNote: 'CLI #612: updated runtime facts for flowproperty and unitgroup draft CRUD (create/save/delete and batch-apply) with schema/content/multilingual/reference qualification and server CAS; lciamethod remains read-only.'
+lastReviewedAt: 2026-12-14
+lastReviewedCommit: d9c8b524b73e310228468b3197177e2950c301cf
+lastReviewedNote: 'CLI #614 Both legacy markers fail evidence checks. Only explicit empty arrays can enter opt-in admission.'
 ---
 
 # Existing runtime safeguards

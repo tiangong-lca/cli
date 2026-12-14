@@ -13,9 +13,9 @@ whenToUpdate:
 checkPaths:
   - docs/plans/cli-0.2.0-refactor-plan.md
   - src/commands/**
-lastReviewedAt: 2026-12-12
-lastReviewedCommit: 026313f972e3704326d511798ee4196011b54582
-lastReviewedNote: 'CLI #612 reviewed the 0.2.0 baseline after enabling flowproperty and unitgroup draft create/save/delete (including batch-apply); lciamethod remains read-only and Review scope remains five types.'
+lastReviewedAt: 2026-12-14
+lastReviewedCommit: d9c8b524b73e310228468b3197177e2950c301cf
+lastReviewedNote: 'CLI #614 本次年度量校验更正不改变既有阶段与验收范围。'
 ---
 
 # CLI 0.2.0 重构实施计划

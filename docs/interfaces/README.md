@@ -12,9 +12,9 @@ whenToUpdate:
   - when the documented scope or behavior changes
 checkPaths:
   - docs/interfaces/**
-lastReviewedAt: 2026-12-12
-lastReviewedCommit: 026313f972e3704326d511798ee4196011b54582
-lastReviewedNote: 'CLI #612 updated Flow Property and Unit Group interface contracts to cover current-user draft create, save, and delete while keeping LCIA Method read-only and Review limited to the five reviewable types.'
+lastReviewedAt: 2026-12-14
+lastReviewedCommit: d9c8b524b73e310228468b3197177e2950c301cf
+lastReviewedNote: 'CLI #614 年度量缺失标记沿用现有 Process 校验接口，命令职责不变。'
 ---
 
 # CLI 目标接口设计

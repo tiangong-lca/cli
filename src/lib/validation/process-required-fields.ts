@@ -1,5 +1,6 @@
 import {
   ANNUAL_PERIOD_PATTERN,
+  isAnnualSupplyMissingMarker,
   isExplicitUnknownAnnualSupply,
 } from './process-annual-projection.js';
 import type { JsonObject } from '../dataset/local.js';
@@ -11,7 +12,6 @@ const DATA_SOURCES_TREATMENT_FIELD =
   'processDataSet.modellingAndValidation.dataSourcesTreatmentAndRepresentativeness';
 export const COMMISSIONER_FIELD =
   'processDataSet.administrativeInformation.common:commissionerAndGoal.common:referenceToCommissioner';
-const ANNUAL_SUPPLY_MISSING_DATA_SENTINEL_TEXT = '9999 missing-data-sentinel/year';
 const NUMERIC_TEXT_WITH_SUFFIX_PATTERN = /^[+-]?(\d+(\.\d*)?|\.\d+)([Ee][+-]?\d+)?\s+\S.*$/u;
 const ANNUAL_UNAVAILABLE_PATTERN =
   /\b(?:source\s+)?(?:production\s+)?volume\s+(?:unavailable|unknown|not\s+available)\b/iu;
@@ -75,7 +75,7 @@ function isUnknownAnnualSupplyValue(value: unknown): boolean {
   if (typeof text !== 'string') return false;
   return (
     text.trim() === '' ||
-    text.trim() === ANNUAL_SUPPLY_MISSING_DATA_SENTINEL_TEXT ||
+    isAnnualSupplyMissingMarker(text) ||
     /^(?:not specified\.?|not declared in source package\.?|(?:source )?(?:production )?volume (?:unavailable|unknown|not available)\.?)$/iu.test(
       text.trim(),
     )

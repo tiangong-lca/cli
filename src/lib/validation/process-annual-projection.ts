@@ -57,6 +57,10 @@ export function decimalIdentity(text: string): string | null {
   const all = (integer + fraction).replace(/^0+/u, '');
   return `${digits}e${Number(exponent) - fraction.length + all.length - digits.length}`;
 }
+export function isAnnualSupplyMissingMarker(text: string): boolean {
+  return /^9999\s+(?:missing-data-sentinel\/year|缺失数据占位值\/年)$/u.test(text.trim());
+}
+
 export function isExplicitUnknownAnnualSupply(value: unknown): boolean {
   return Array.isArray(value) && value.length === 0;
 }
@@ -102,6 +106,13 @@ export function analyzeProcessAnnualVolume(
     candidate_sha256,
     issues: code ? [{ code, message: message!, path }] : [],
   });
+  if (values?.some(({ text }) => isAnnualSupplyMissingMarker(text))) {
+    return result(
+      'failed',
+      'annual_supply_or_production_volume_missing',
+      'An explicit missing-data marker cannot establish an annual quantity.',
+    );
+  }
   if (!values || values.some((x) => !QUANTITY.test(x.text))) return result('not_applicable');
   const numbers = values.map((x) => decimalIdentity(QUANTITY.exec(x.text)![1]!));
   if (numbers.some((x) => x === null || x !== numbers[0]))
