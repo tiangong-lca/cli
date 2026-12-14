@@ -26,8 +26,8 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: d9c8b524b73e310228468b3197177e2950c301cf
-lastReviewedNote: 'CLI #614 The validator correction carries no version bump or publishing change.'
+lastReviewedCommit: 4bd0ba3599b7d8e4aea4bcef4ef8c4af06b42af7
+lastReviewedNote: 'CLI #494 No release input, version or tag semantics changed.'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml

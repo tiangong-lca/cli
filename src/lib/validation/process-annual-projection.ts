@@ -1,3 +1,4 @@
+import { annualUnit, unitIdentity } from './process-annual-unit.js';
 import { datasetRoot } from '../dataset/json.js';
 import { sha256Json } from '../platform/canonical-json-hash.js';
 import { list, record, resolveProcessReferenceUnit } from './process-reference-unit.js';
@@ -11,10 +12,6 @@ const NUMBER = '[+-]?(?:\\d+(?:\\.\\d*)?|\\.\\d+)(?:[Ee][+-]?\\d+)?';
 export const ANNUAL_PERIOD_PATTERN =
   /(?:\/\s*(?:year|yr|a)\b|\bper\s+(?:year|annum)\b|\/\s*年|每年|年度|年供应|年产)/iu;
 const QUANTITY = new RegExp(`^(${NUMBER})\\s+(.+)$`, 'u');
-const EXPLICIT = new RegExp(
-  `^(${NUMBER})\\s+(.+?)(?:\\s*/\\s*(?:year|yr|a|年)|\\s+per\\s+(?:year|annum))$`,
-  'iu',
-);
 // Deliberately whole-text assertions, not keyword extraction from arbitrary prose.
 const BASIS_EN = new RegExp(
   `^For this dataset only, annual quantity is (${NUMBER}) ([^\\s]+)/(?:year|yr), assuming one reference batch per year \\((${NUMBER}) ([^\\s]+) per batch\\); actual annual production is unknown\\.$`,
@@ -113,7 +110,18 @@ export function analyzeProcessAnnualVolume(
       'An explicit missing-data marker cannot establish an annual quantity.',
     );
   }
-  if (!values || values.some((x) => !QUANTITY.test(x.text))) return result('not_applicable');
+  const unsupported = () =>
+    result(
+      'failed',
+      'annual_volume_format_unsupported',
+      'Use a complete annual quantity and unit. A parenthetical unit label must match the stated unit.',
+    );
+  if (!values) return result('not_applicable');
+  if (values.some((x) => !QUANTITY.test(x.text))) {
+    return values.some((x) => ANNUAL_PERIOD_PATTERN.test(x.text))
+      ? unsupported()
+      : result('not_applicable');
+  }
   const numbers = values.map((x) => decimalIdentity(QUANTITY.exec(x.text)![1]!));
   if (numbers.some((x) => x === null || x !== numbers[0]))
     return result(
@@ -121,17 +129,27 @@ export function analyzeProcessAnnualVolume(
       'annual_volume_quantity_conflict',
       'Annual quantities must be finite, positive and equivalent across languages.',
     );
-  if (values.every((x) => EXPLICIT.test(x.text))) {
-    const units = values.map((x) => EXPLICIT.exec(x.text)![2]!);
-    if (units.some((x) => x !== units[0]))
+  const units = new Map<string, string>();
+  for (const value of values) {
+    if (!ANNUAL_PERIOD_PATTERN.test(value.text)) continue;
+    const reading = annualUnit(QUANTITY.exec(value.text)![2]!);
+    if (reading.status === 'unsupported') return unsupported();
+    if (reading.status === 'conflict')
       return result(
         'failed',
         'annual_volume_unit_conflict',
-        'Annual units must agree across languages.',
+        'The parenthetical label conflicts with the annual unit.',
       );
-    return { ...result('passed'), representation: 'explicit_annual' as const };
+    units.set(value.language, reading.unit);
   }
-  if (values.every((x) => ANNUAL_PERIOD_PATTERN.test(x.text))) return result('not_applicable');
+  if (new Set(units.values()).size > 1)
+    return result(
+      'failed',
+      'annual_volume_unit_conflict',
+      'Annual units must agree across languages.',
+    );
+  if (units.size === values.length)
+    return { ...result('passed'), representation: 'explicit_annual' as const };
   const datasetType = record(
     record(root.modellingAndValidation).LCIMethodAndAllocation,
   ).typeOfDataSet;
@@ -188,8 +206,8 @@ export function analyzeProcessAnnualVolume(
       decimalIdentity(match[1]!) !== numbers[0] ||
       decimalIdentity(match[3]!) !== mean ||
       numbers[0] !== mean ||
-      match[2] !== unit.unit ||
-      match[4] !== unit.unit
+      unitIdentity(match[2]!) !== unitIdentity(unit.unit) ||
+      unitIdentity(match[4]!) !== unitIdentity(unit.unit)
     )
       return result(
         'failed',
@@ -198,8 +216,9 @@ export function analyzeProcessAnnualVolume(
         METHOD,
       );
     const text = values.find((x) => x.language === item.language)!.text;
-    if (EXPLICIT.test(text)) {
-      if (EXPLICIT.exec(text)![2] !== unit.unit)
+    const explicitUnit = units.get(item.language);
+    if (explicitUnit !== undefined) {
+      if (explicitUnit !== unitIdentity(unit.unit))
         return result(
           'failed',
           'annual_volume_unit_conflict',

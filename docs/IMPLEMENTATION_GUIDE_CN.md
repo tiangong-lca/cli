@@ -22,8 +22,8 @@ checkPaths:
   - src/**
   - test/**
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: d9c8b524b73e310228468b3197177e2950c301cf
-lastReviewedNote: 'CLI #614 年度量校验拒绝两种缺失标记。显式空数组的离线准入规则不变。'
+lastReviewedCommit: 4bd0ba3599b7d8e4aea4bcef4ef8c4af06b42af7
+lastReviewedNote: 'CLI #494 共享年度量校验区分同倍率单位别名与未支持的年度表达。'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml

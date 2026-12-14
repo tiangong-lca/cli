@@ -90,6 +90,20 @@ tiangong-lca review resubmit --input process-resubmission.json --json
 
 Process 业务验证保留 `annualSupplyOrProductionVolume` 的原始多语言内容。显式年度量（如 `1000 kg/year`、`1000 kg/年`）继续支持；数量须为有限正数且各语言一致。结构检查通过不等于年度依据充分。
 
+显式年量的单位按下表核对。仅将同一行的写法识别为相同单位，不改变数值、倍率、单位大小写、原始文本或候选摘要。未列入的简单单位符号按原样比较。不同倍率的单位即使能换算，也必须单独核对原始数量。
+
+| 单位                       | 同倍率写法                                                   |
+| -------------------------- | ------------------------------------------------------------ |
+| `t`                        | `tonne`、`tonnes`、`metric tonne`、`metric tonnes`、吨、公吨 |
+| `kg`                       | `kilogram`、`kilograms`、千克、公斤                          |
+| `m3`                       | `m³`、立方米                                                 |
+| `kWh`、`MWh`、`GWh`、`TWh` | 分别对应千瓦时、兆瓦时、吉瓦时、太瓦时                       |
+| `Mio.vkm`                  | 百万车辆公里。保留百万倍率，不与 `vkm` 或客公里合并          |
+
+`ton` 和 `tons` 不作为公吨的别名。百万车辆公里的用法可核对[交通统计单位表](https://pxweb.stat.si/SiStatData/pxweb/en/Data/-/2282015S.px)和[交通生命周期清单缩写表](https://treeze.ch/fileadmin/user_upload/downloads/Publications/Case_Studies/Mobility/544-LCI-Rail-Transport-Services-v2.0.pdf#page=3)。单位名一致不能证明来源给出的年度量真实或代表同一统计口径。
+
+允许在完整显式年量后追加一组半角或全角括号，括号内仅可写同单位的已知标签，可带年度后缀。例如 `3e5 t/year` 与 `300000 t/year（吨/年）` 一致。`3e5 t/year（千克/年）` 触发 `annual_volume_unit_conflict`。出现不支持的年度说明、括号不完整、混入其他数量或单位注释无法识别时，返回 `annual_volume_format_unsupported`，不能视作已核验或不适用。数值冲突继续返回 `annual_volume_quantity_conflict`。未提供年度字段的记录仍按原必填规则判断。
+
 任一语言的完整内容为 `9999 missing-data-sentinel/year` 或 `9999 缺失数据占位值/年` 时，按年度量缺失处理。首尾空白和数值与标记之间的连续空白不改变判定。`9999 kg/year` 等有实际单位的数量仍按正常规则校验。离线准入的 `--allow-unknown-annual` 仅适用于显式空数组 `[]`，保留 `ruleVerification: false`。
 
 Platform 的“数值＋参考单位及功能单位描述”和“数值＋功能单位描述”可通过同一业务验证。此兼容路径要求唯一的定量参考交换项、精确版本的 Flow → FlowProperty → UnitGroup 单位链、匹配的本地化描述，以及稳定方法学中的可确定核验的年度推导。它不从参考交换量推测实际年产量，不自动补年度标记或重写正文。

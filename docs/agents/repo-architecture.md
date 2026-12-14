@@ -31,8 +31,8 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: d9c8b524b73e310228468b3197177e2950c301cf
-lastReviewedNote: 'CLI #614 Annual marker handling stays within shared Process validation.'
+lastReviewedCommit: 4bd0ba3599b7d8e4aea4bcef4ef8c4af06b42af7
+lastReviewedNote: 'CLI #494 The shared annual-unit reader is pure and preserves original evidence.'
 related:
   - ../../AGENTS.md
   - ../../.docpact/config.yaml
@@ -276,7 +276,7 @@ The report bundles its cover and logo under `assets/report/`. The Model viewer l
 
 ## Process annual quantity compatibility
 
-`process-annual-projection.ts` validates annual meaning independently of allocation semantics. `process-reference-unit.ts` resolves exact complete reference documents with the pinned SDK schemas and the existing Flow/UnitGroup consistency checks. The pure modules never fetch, rewrite content or infer annual production. The supported bilingual one-reference-batch declaration and user commands are defined in [Process interfaces](../interfaces/datasets/processes.md#年度量与-platform-展示兼容).
+`process-annual-projection.ts` validates annual meaning independently of allocation semantics. `process-annual-unit.ts` reads complete annual units and optional unit labels. Its fixed aliases preserve the magnitude and physical dimension. Neither step converts the numeric quantity or rewrites supplied evidence. `process-reference-unit.ts` resolves exact complete reference documents with the pinned SDK schemas and the existing Flow/UnitGroup consistency checks. The pure modules never fetch, rewrite content or infer annual production. The supported bilingual one-reference-batch declaration and user commands are defined in [Process interfaces](../interfaces/datasets/processes.md#年度量与-platform-展示兼容).
 
 `process-annual-evidence.ts` supplies current-user exact reference reads to combined business/reference validation and ordinary write qualification. Local validation receives optional reference documents through a separate command input, never merged into the candidate. Annual evidence is recomputed on each new save; the existing mutation journal and original-result recovery remain unchanged.
 
