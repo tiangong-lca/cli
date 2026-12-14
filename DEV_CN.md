@@ -22,9 +22,9 @@ checkPaths:
   - src/**
   - scripts/**
   - .github/workflows/**
-lastReviewedAt: 2026-12-12
-lastReviewedCommit: 026313f972e3704326d511798ee4196011b54582
-lastReviewedNote: 'CLI #612：已复核 flowproperty 与 unitgroup 草稿 create/save/delete（含 batch-apply）及 lciamethod 只读边界，开发流程、安装包与 100% 覆盖率要求不变。'
+lastReviewedAt: 2026-12-14
+lastReviewedCommit: d9c8b524b73e310228468b3197177e2950c301cf
+lastReviewedNote: 'CLI #614 年度量缺失标记在现有准入与校验路径处理。开发流程、四平台与覆盖率要求不变。'
 related:
   - AGENTS.md
   - .docpact/config.yaml
