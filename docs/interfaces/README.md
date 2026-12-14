@@ -13,8 +13,8 @@ whenToUpdate:
 checkPaths:
   - docs/interfaces/**
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: d9c8b524b73e310228468b3197177e2950c301cf
-lastReviewedNote: 'CLI #614 年度量缺失标记沿用现有 Process 校验接口，命令职责不变。'
+lastReviewedCommit: 4bd0ba3599b7d8e4aea4bcef4ef8c4af06b42af7
+lastReviewedNote: 'CLI #494 年度量沿用 Process 接口，明确单位别名和不支持的格式。'
 ---
 
 # CLI 目标接口设计

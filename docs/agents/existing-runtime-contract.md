@@ -14,8 +14,8 @@ checkPaths:
   - AGENTS.md
   - src/lib/**
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: d9c8b524b73e310228468b3197177e2950c301cf
-lastReviewedNote: 'CLI #614 Both legacy markers fail evidence checks. Only explicit empty arrays can enter opt-in admission.'
+lastReviewedCommit: 4bd0ba3599b7d8e4aea4bcef4ef8c4af06b42af7
+lastReviewedNote: 'CLI #494 The same annual unit checks apply to validation and pre-write. Exact references and unknown policy remain independent.'
 ---
 
 # Existing runtime safeguards

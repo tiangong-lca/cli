@@ -14,8 +14,8 @@ checkPaths:
   - docs/plans/cli-0.2.0-refactor-plan.md
   - src/commands/**
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: d9c8b524b73e310228468b3197177e2950c301cf
-lastReviewedNote: 'CLI #614 本次年度量校验更正不改变既有阶段与验收范围。'
+lastReviewedCommit: 4bd0ba3599b7d8e4aea4bcef4ef8c4af06b42af7
+lastReviewedNote: 'CLI #494 年度单位修复不改变阶段或发布边界。'
 ---
 
 # CLI 0.2.0 重构实施计划

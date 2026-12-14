@@ -1,8 +1,8 @@
 version: 1
 layout: repo
 lastReviewedAt: "2026-12-14"
-lastReviewedCommit: "d9c8b524b73e310228468b3197177e2950c301cf"
-lastReviewedNote: 'CLI #614 The shared annual marker check stays in the existing validation domain. No routing changes.'
+lastReviewedCommit: 4bd0ba3599b7d8e4aea4bcef4ef8c4af06b42af7
+lastReviewedNote: 'CLI #494 Annual unit identity and period parsing remain in the validation domain. Routing is unchanged.'
 
 catalog:
   repos:

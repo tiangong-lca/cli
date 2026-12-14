@@ -32,8 +32,8 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: d9c8b524b73e310228468b3197177e2950c301cf
-lastReviewedNote: 'CLI #614 Annual marker coverage includes both languages, opt-in admission and measured quantities.'
+lastReviewedCommit: 4bd0ba3599b7d8e4aea4bcef4ef8c4af06b42af7
+lastReviewedNote: 'CLI #494 Annual validation exercises localized units, parentheses, unsupported input and actual dry-run checks.'
 related:
   - ../../AGENTS.md
   - ../../.docpact/config.yaml
@@ -199,6 +199,8 @@ node /absolute/candidate-checkout/bin/tiangong-lca.js dataset process save --inp
 ```
 
 The second command uses the existing explicitly selected account/environment and performs authenticated reads only. Actual-account replay remains subject to the live-case authorization contract; synthetic HTTP tests do not establish production admission. Keep a checksum of input and expected-content files before/after replay, record the exact candidate commit and validation output, and compare unrelated blockers separately. Never rewrite a deployed dataset or methodology merely to obtain a passing replay.
+
+Exercise equivalent unit labels, the exact quantity in scientific notation, mismatched scales and conflicting parenthetical labels through both Process validation and dry-run save. Test the built launcher with isolated HTTP fixtures. Assert unchanged payloads, no write or intent during dry run and explicit rejection of unsupported annual text. A result with no applicable annual check cannot establish unit agreement. Keep projection checks for the exact reference chain and unrelated defects.
 
 The annual-volume tests cover English and Chinese missing-data markers separately, paired together and mixed with an actual quantity. A marker must fail annual analysis and offline admission in both modes. A measured 9999 remains valid and unrelated schema errors remain visible.
 

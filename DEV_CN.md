@@ -22,9 +22,9 @@ checkPaths:
   - src/**
   - scripts/**
   - .github/workflows/**
-lastReviewedAt: 2026-12-14
-lastReviewedCommit: d9c8b524b73e310228468b3197177e2950c301cf
-lastReviewedNote: 'CLI #614 年度量缺失标记在现有准入与校验路径处理。开发流程、四平台与覆盖率要求不变。'
+lastReviewedAt: 2026-12-15
+lastReviewedCommit: 4bd0ba3599b7d8e4aea4bcef4ef8c4af06b42af7
+lastReviewedNote: 'CLI #494 年度量别名与括注按既有校验路径处理。开发流程、四平台与覆盖率要求保持不变。'
 related:
   - AGENTS.md
   - .docpact/config.yaml

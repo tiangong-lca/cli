@@ -40,8 +40,8 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: d9c8b524b73e310228468b3197177e2950c301cf
-lastReviewedNote: 'CLI #614 The missing-evidence and release boundaries still apply to both explicit annual markers.'
+lastReviewedCommit: 4bd0ba3599b7d8e4aea4bcef4ef8c4af06b42af7
+lastReviewedNote: 'CLI #494 The annual comparison retains exact evidence, original payloads and deployment boundaries.'
 related:
   - .docpact/config.yaml
   - docs/agents/repo-validation.md

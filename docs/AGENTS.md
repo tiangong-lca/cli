@@ -15,8 +15,8 @@ checkPaths:
   - AGENTS.md
   - .docpact/config.yaml
 lastReviewedAt: 2026-12-14
-lastReviewedCommit: d9c8b524b73e310228468b3197177e2950c301cf
-lastReviewedNote: 'CLI #614 中英文年度量缺失标记的规则归属现有 Process 接口。文档职责保持不变。'
+lastReviewedCommit: 4bd0ba3599b7d8e4aea4bcef4ef8c4af06b42af7
+lastReviewedNote: 'CLI #494 年度单位与括注规则归属 Process 接口，文档职责保持不变。'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml

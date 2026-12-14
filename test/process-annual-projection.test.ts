@@ -284,7 +284,10 @@ test('bounded applicability, unsupported languages and legacy explicit periods r
   ];
   assert.equal(analyzeProcessAnnualVolume(x.payload, x.documents).status, 'failed');
   x.sources.annualSupplyOrProductionVolume = annualTexts('1000 kg 每年', '1000 kg 年度');
-  assert.equal(analyzeProcessAnnualVolume(x.payload, x.documents).status, 'not_applicable');
+  assert.equal(
+    analyzeProcessAnnualVolume(x.payload, x.documents).issues[0]?.code,
+    'annual_volume_format_unsupported',
+  );
   assert.equal(annualProjectionRequired(x.payload), false);
 });
 
@@ -319,4 +322,103 @@ test('period suffix matching cannot split a word into a fabricated unit and per-
   x.sources.annualSupplyOrProductionVolume = annualTexts('1000 copper year', '1000 copper year');
   assert.equal(validateProcessPayload(x.payload).ok, false);
   assert.notEqual(analyzeProcessAnnualVolume(x.payload, x.documents).status, 'passed');
+});
+
+test('localized annual unit identities preserve quantities, spellings and source text', () => {
+  for (const [en, zh] of [
+    ['3e5 t/year', '300000 吨/年'],
+    ['3e5 tonnes per annum', '3e5 公吨/年'],
+    ['300000 metric tonnes/yr', '3e5 t/year（吨/年）'],
+    ['3e5 tonne/year (t)', '300000 吨/年'],
+    ['1e3 kg/year', '1000 千克/年'],
+    ['1e3 kilograms/year', '1000 公斤/年（kg）'],
+    ['1e3 kilogram/year (kg/yr)', '1000 kg/年'],
+    ['1e3 metric tonne/a', '1000 t/年'],
+    ['1e3 kWh/year', '1000 kWh/年'],
+    ['5 m³/year', '5 立方米/年'],
+    ['5 m3 per year', '5 立方米/年'],
+    ['10 kWh/year', '10 千瓦时/年'],
+    ['10 MWh/year', '10 兆瓦时/年'],
+    ['10 GWh/year', '10 吉瓦时/年'],
+    ['10 TWh/year', '10 太瓦时/年'],
+    ['12 Mio.vkm/a', '12 百万车辆公里/年'],
+    ['12 Mio.vkm/a', '12 Mio.vkm/year（百万车辆公里/年）'],
+  ] as const) {
+    const x = annualFixture();
+    x.sources.annualSupplyOrProductionVolume = annualTexts(en, zh);
+    const original = structuredClone(x.payload);
+    const result = analyzeProcessAnnualVolume(x.payload);
+    assert.equal(result.status, 'passed', en);
+    assert.equal('representation' in result && result.representation, 'explicit_annual');
+    assert.deepEqual(x.payload, original);
+    assert.equal(validateProcessPayload(x.payload).ok, true);
+  }
+});
+
+test('unit comparisons never infer scale or hide a conflict in a parenthetical label', () => {
+  for (const [en, zh] of [
+    ['3e5 t/year', '3e5 kg/year（千克/年）'],
+    ['3e5 t/year', '3e5 t/year（千克/年）'],
+    ['3e5 kg/year (t)', '3e5 吨/年'],
+    ['3e5 kg/year', '3e5 kg/year (t/year)'],
+    ['3e5 t/year', '3e5 ton/year'],
+    ['3e5 T/year', '3e5 t/year'],
+    ['3e5 mW/year', '3e5 MW/year'],
+    ['3e5 kWh/year', '3e5 吉瓦时/年'],
+    ['3e5 vkm/year', '3e5 百万车辆公里/年'],
+    ['3e5 Mio.vkm/a', '3e5 车辆公里/年'],
+    ['3e5 Mio.pkm/a', '3e5 百万车辆公里/年'],
+    ['3e5 m/year', '3e5 m2/年'],
+  ] as const) {
+    const x = annualFixture();
+    x.sources.annualSupplyOrProductionVolume = annualTexts(en, zh);
+    const result = analyzeProcessAnnualVolume(x.payload);
+    assert.equal(result.status, 'failed');
+    assert.equal(result.issues[0]?.code, 'annual_volume_unit_conflict', zh);
+  }
+});
+
+test('unsupported annual forms cannot turn an explicit comparison into not applicable', () => {
+  for (const text of [
+    '3e5 t/year (annual estimate)',
+    '3e5 t/year（估计值）',
+    '3e5 missing-data-sentinel/year (t)',
+    '3e5 缺失数据占位值/年（吨）',
+    '3e5 t/year（吨/年)',
+    '3e5 t/year (kg/year) trailing',
+    '3e5 t/year (t/year) (kg/year)',
+    '3e5 t/year (t/day)',
+    '3e5 t/year/year',
+    '3e5 t/year /year',
+    '3e5 t/year（吨/年）/年',
+    '3e5 t/year ()',
+    '3e5 t/year\n(kg/year)',
+    '3e5 /year',
+    '3e5 t/year + 100 kg/year',
+    '3e5t/year',
+    '3e5 t/year (3e5 t/year)',
+    'unparsed',
+  ]) {
+    const x = annualFixture();
+    x.sources.annualSupplyOrProductionVolume = annualTexts('3e5 t/year', text);
+    const result = analyzeProcessAnnualVolume(x.payload);
+    assert.equal(result.status, 'failed', text);
+    assert.equal(result.issues[0]?.code, 'annual_volume_format_unsupported', text);
+    assert.equal(validateProcessPayload(x.payload).ok, false);
+  }
+});
+
+test('mixed annual and projected units still require exact reference evidence', () => {
+  const x = annualFixture();
+  x.sources.annualSupplyOrProductionVolume = annualTexts(
+    '1000 kg treated water at works gate',
+    '1000 千克/年（kg/year）',
+  );
+  assert.equal(analyzeProcessAnnualVolume(x.payload).status, 'unresolved');
+  assert.equal(analyzeProcessAnnualVolume(x.payload, x.documents).status, 'passed');
+  x.sources.annualSupplyOrProductionVolume = annualTexts(
+    '1000 kg treated water at works gate',
+    '1000 kg/年（吨/年）',
+  );
+  assert.equal(analyzeProcessAnnualVolume(x.payload, x.documents).status, 'failed');
 });
