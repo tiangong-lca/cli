@@ -23,6 +23,7 @@ import {
 } from '../application/dataset-types.js';
 import { queryCursor } from '../application/dataset-discovery.js';
 import { discoverDatasets } from './dataset-discovery.js';
+import { sourceDownloadRequest } from '../application/source-download.js';
 import { processResultRequest } from '../application/process-results.js';
 import { statisticsRequest } from './dataset-statistics.js';
 import {
@@ -165,6 +166,33 @@ export async function runDatasetCommand(
       defaultedInputs: {},
     };
     let artifact: unknown;
+    if (action === 'download-attachments') {
+      const request = sourceDownloadRequest(values);
+      const { files, environment } = await ports.downloadSourceAttachments(request);
+      local.context = {
+        ...local.context,
+        environment,
+        actor: { status: 'not_independently_verified' },
+        effectiveInput: request,
+        observation: { source: 'remote', time: ports.now() },
+      };
+      local.outcome = 'attachments_downloaded';
+      local.summary = `Downloaded ${files.length} distinct Source attachment(s).`;
+      local.data = { subject: { type, id: request.id, version: request.version }, files };
+      local.artifacts = files.map(({ path, bytes }) => ({
+        path,
+        bytes,
+        purpose: 'Source attachment',
+      }));
+      local.completeness = {
+        scope: 'current_source_attachments',
+        returned: files.length,
+        snapshot: false,
+        notChecked: ['publisher_digest'],
+      };
+      attachReplyTemplate(local, 'operation-completed');
+      return renderResult(local, json, 0);
+    }
     if (['get', 'list', 'versions'].includes(action!)) {
       const id = ['get', 'versions'].includes(action!) ? text(values.id, '--id') : undefined;
       const version = action === 'get' ? text(values.version, '--version') : undefined;

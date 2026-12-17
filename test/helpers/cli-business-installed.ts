@@ -1,3 +1,4 @@
+import { assertSourceAttachments } from './cli-attachments-installed.js';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync, readFileSync, existsSync, realpathSync } from 'node:fs';
@@ -21,6 +22,39 @@ import {
 
 type Json = Record<string, unknown>;
 
+export type BusinessRunner = {
+  directory: string;
+  backend: ReturnType<typeof createBusinessBackend>;
+  jsonFile: (value: unknown) => string;
+  invoke: (
+    args: string[],
+    actor?: string,
+    expectedExit?: number,
+    expectedErrorCode?: string,
+    stdin?: string,
+  ) => Promise<Json>;
+  binding: (
+    requestId: string,
+    actor?: string,
+  ) => {
+    requestId: string;
+    expectedActor: string;
+    expectedEnvironment: string;
+  };
+  request: (
+    type: string,
+    action: string,
+    input: unknown,
+    actor?: string,
+    exit?: number,
+  ) => Promise<Json>;
+  review: (action: string, input: unknown, actor?: string, exit?: number) => Promise<Json>;
+  get: (
+    type: (typeof writableTypes)[number],
+    identity: { id: string; version: string },
+  ) => Promise<Json>;
+};
+
 async function runPool(tasks: Array<() => Promise<void>>, concurrency: number) {
   let cursor = 0;
   const workers = Array.from({ length: Math.min(concurrency, tasks.length) }, async () => {
@@ -41,38 +75,7 @@ export async function assertInstalledBusiness(installedPackageRoot: string, cons
 
   const withIsolatedRunner = async (
     name: string,
-    work: (runner: {
-      directory: string;
-      backend: ReturnType<typeof createBusinessBackend>;
-      jsonFile: (value: unknown) => string;
-      invoke: (
-        args: string[],
-        actor?: string,
-        expectedExit?: number,
-        expectedErrorCode?: string,
-        stdin?: string,
-      ) => Promise<Json>;
-      binding: (
-        requestId: string,
-        actor?: string,
-      ) => {
-        requestId: string;
-        expectedActor: string;
-        expectedEnvironment: string;
-      };
-      request: (
-        type: string,
-        action: string,
-        input: unknown,
-        actor?: string,
-        exit?: number,
-      ) => Promise<Json>;
-      review: (action: string, input: unknown, actor?: string, exit?: number) => Promise<Json>;
-      get: (
-        type: (typeof writableTypes)[number],
-        identity: { id: string; version: string },
-      ) => Promise<Json>;
-    }) => Promise<void>,
+    work: (runner: BusinessRunner) => Promise<void>,
   ) => {
     const directory = path.join(rootDirectory, name);
     mkdirSync(directory, { mode: 0o700 });
@@ -721,177 +724,100 @@ export async function assertInstalledBusiness(installedPackageRoot: string, cons
     ),
 
     () =>
-      withIsolatedRunner(
-        'attachments-and-refusals',
-        async ({ directory, backend, jsonFile, invoke, binding, request, review, get }) => {
-          // Attachment transfer is independently observed; only the separate save updates Source.
-          const source = businessFixture('source');
-          const sourceInfo = ((source.sourceDataSet as Json).sourceInformation as Json)
-            .dataSetInformation as Json;
-          sourceInfo['common:UUID'] = 'eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee';
-          sourceInfo.referenceToDigitalFile = { '@uri': 'fixture.pdf' };
-          const sourceIdentity = businessIdentity('source', source);
-          await request('source', 'create', {
-            ...sourceIdentity,
-            ...binding('attachment-source-create'),
-            content: source,
-          });
-          const bytes = Buffer.from('synthetic-pdf-fixture');
-          const attachment = path.join(directory, 'fixture.pdf');
-          writeFileSync(attachment, bytes);
-          const uploadRequest = {
-            content: source,
-            bucket: 'external_docs',
-            attachments: [
-              {
-                name: 'fixture.pdf',
-                path: attachment,
-                size: bytes.length,
-                sha256: createHash('sha256').update(bytes).digest('hex'),
-              },
-            ],
-          };
-          const uploadOutput = path.join(directory, 'attachment-candidate.json');
-          const upload = await invoke([
-            'dataset',
-            'source',
-            'upload-attachments',
-            '--input',
-            jsonFile(uploadRequest),
-            '--output',
-            uploadOutput,
-          ]);
-          assert.equal(upload.outcome, 'attachments_uploaded');
-          assert.deepEqual(await get('source', sourceIdentity), source);
-          const uploaded = JSON.parse(readFileSync(uploadOutput, 'utf8')).content;
-          await request('source', 'save', {
-            ...sourceIdentity,
-            ...binding('attachment-source-save'),
-            content: uploaded,
-            expectedContent: source,
-          });
-          assert.deepEqual(await get('source', sourceIdentity), uploaded);
-          const changedUpload = businessEdit(
-            'source',
-            uploaded,
-            'Saved response intentionally lost',
-          );
-          const lostSave = {
-            ...sourceIdentity,
-            ...binding('lost-save'),
-            content: changedUpload,
-            expectedContent: uploaded,
-          };
-          backend.loseReplies.add('app_dataset_save_draft');
-          assert.equal(
-            (await request('source', 'save', lostSave, businessActor, 1)).status,
-            'unknown',
-          );
-          const saves = backend.calls.filter((c) =>
-            c.path.endsWith('/app_dataset_save_draft'),
-          ).length;
-          assert.equal(
-            (await request('source', 'save', lostSave, businessActor, 1)).status,
-            'unknown',
-          );
-          assert.equal(
-            backend.calls.filter((c) => c.path.endsWith('/app_dataset_save_draft')).length,
-            saves,
-          );
-          assert.deepEqual(await get('source', sourceIdentity), changedUpload);
+      withIsolatedRunner('attachments-and-refusals', async (runner) => {
+        const { backend, invoke, binding, request, review } = runner;
+        const sourceIdentity = await assertSourceAttachments(runner);
 
-          // Contract-backed refusals survive fresh native processes without a second dispatch.
-          const refusedContent = businessFixture('contact');
-          ((refusedContent.contactDataSet as Json).contactInformation as Json).dataSetInformation =
-            {
-              ...(((refusedContent.contactDataSet as Json).contactInformation as Json)
-                .dataSetInformation as Json),
-              'common:UUID': 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
-            };
-          const refusedIdentity = businessIdentity('contact', refusedContent);
-          const refusedRequest = {
-            ...refusedIdentity,
-            ...binding('definitive-create'),
-            content: refusedContent,
-          };
-          backend.rejectReplies.set('app_dataset_create', {
-            status: 409,
-            code: 'VERSION_CONFLICT',
-          });
-          const refused = await request('contact', 'create', refusedRequest, businessActor, 1);
-          assert.equal(refused.status, 'failed');
-          assert.equal(refused.outcome, 'service_rejected');
-          assert.equal((refused.error as Json).category, 'conflict');
-          assert.equal((refused.error as Json).code, 'VERSION_CONFLICT');
-          assert.match(String(refused.replyTemplate), /conflict-result\.md$/u);
-          const attempted = backend.calls.filter((call) =>
-            call.path.endsWith('/app_dataset_create'),
-          ).length;
-          backend.rejectReplies.delete('app_dataset_create');
-          const original = await request('contact', 'create', refusedRequest, businessActor, 1);
-          assert.equal(original.outcome, 'service_rejected');
-          assert.deepEqual(original.error, refused.error);
-          assert.equal(
-            backend.calls.filter((call) => call.path.endsWith('/app_dataset_create')).length,
-            attempted,
-          );
-          const refusedSubmit = {
-            ...binding('definitive-submit'),
-            targets: [{ type: 'source', ...sourceIdentity }],
-          };
-          const routeMessage = 'OAuth client is not authorized for this API route';
-          backend.rejectReplies.set('app_dataset_submit_review', {
-            status: 403,
-            code: '42501',
-            message: routeMessage,
-          });
-          const rejectedReview = await review('submit', refusedSubmit, businessActor, 1);
-          assert.equal(rejectedReview.outcome, 'service_rejected');
-          assert.deepEqual(rejectedReview.error, {
-            code: '42501',
-            category: 'authorization',
-            message: routeMessage,
-            httpStatus: 403,
-          });
-          assert.deepEqual((rejectedReview.data as Json).receipt, {
-            ok: false,
-            code: '42501',
-            message: routeMessage,
-            httpStatus: 403,
-          });
-          assert.doesNotMatch(JSON.stringify(rejectedReview), /hidden-secret/u);
-          const postedReview = backend.calls.filter((call) =>
-            call.path.endsWith('/app_dataset_submit_review'),
-          ).length;
-          backend.rejectReplies.delete('app_dataset_submit_review');
-          const originalReview = await review('submit', refusedSubmit, businessActor, 1);
-          assert.equal(originalReview.outcome, 'service_rejected');
-          assert.deepEqual(originalReview.error, rejectedReview.error);
-          assert.equal(
-            backend.calls.filter((call) => call.path.endsWith('/app_dataset_submit_review')).length,
-            postedReview,
-          );
-          backend.rejectReplies.set('qry_review_get_items', {
-            status: 403,
-            code: '42501',
-            message: routeMessage,
-          });
-          const rejectedList = await invoke(
-            ['review', 'list', '--role', 'submitter'],
-            businessActor,
-            1,
-          );
-          assert.deepEqual(rejectedList.error, {
-            code: 'REVIEW_READ_FAILED',
-            serviceCode: '42501',
-            httpStatus: 403,
-            category: 'authorization',
-            message: routeMessage,
-          });
-          assert.doesNotMatch(JSON.stringify(rejectedList), /hidden-secret/u);
-          backend.rejectReplies.delete('qry_review_get_items');
-        },
-      ),
+        // Contract-backed refusals survive fresh native processes without a second dispatch.
+        const refusedContent = businessFixture('contact');
+        ((refusedContent.contactDataSet as Json).contactInformation as Json).dataSetInformation = {
+          ...(((refusedContent.contactDataSet as Json).contactInformation as Json)
+            .dataSetInformation as Json),
+          'common:UUID': 'cccccccc-cccc-4ccc-8ccc-cccccccccccc',
+        };
+        const refusedIdentity = businessIdentity('contact', refusedContent);
+        const refusedRequest = {
+          ...refusedIdentity,
+          ...binding('definitive-create'),
+          content: refusedContent,
+        };
+        backend.rejectReplies.set('app_dataset_create', {
+          status: 409,
+          code: 'VERSION_CONFLICT',
+        });
+        const refused = await request('contact', 'create', refusedRequest, businessActor, 1);
+        assert.equal(refused.status, 'failed');
+        assert.equal(refused.outcome, 'service_rejected');
+        assert.equal((refused.error as Json).category, 'conflict');
+        assert.equal((refused.error as Json).code, 'VERSION_CONFLICT');
+        assert.match(String(refused.replyTemplate), /conflict-result\.md$/u);
+        const attempted = backend.calls.filter((call) =>
+          call.path.endsWith('/app_dataset_create'),
+        ).length;
+        backend.rejectReplies.delete('app_dataset_create');
+        const original = await request('contact', 'create', refusedRequest, businessActor, 1);
+        assert.equal(original.outcome, 'service_rejected');
+        assert.deepEqual(original.error, refused.error);
+        assert.equal(
+          backend.calls.filter((call) => call.path.endsWith('/app_dataset_create')).length,
+          attempted,
+        );
+        const refusedSubmit = {
+          ...binding('definitive-submit'),
+          targets: [{ type: 'source', ...sourceIdentity }],
+        };
+        const routeMessage = 'OAuth client is not authorized for this API route';
+        backend.rejectReplies.set('app_dataset_submit_review', {
+          status: 403,
+          code: '42501',
+          message: routeMessage,
+        });
+        const rejectedReview = await review('submit', refusedSubmit, businessActor, 1);
+        assert.equal(rejectedReview.outcome, 'service_rejected');
+        assert.deepEqual(rejectedReview.error, {
+          code: '42501',
+          category: 'authorization',
+          message: routeMessage,
+          httpStatus: 403,
+        });
+        assert.deepEqual((rejectedReview.data as Json).receipt, {
+          ok: false,
+          code: '42501',
+          message: routeMessage,
+          httpStatus: 403,
+        });
+        assert.doesNotMatch(JSON.stringify(rejectedReview), /hidden-secret/u);
+        const postedReview = backend.calls.filter((call) =>
+          call.path.endsWith('/app_dataset_submit_review'),
+        ).length;
+        backend.rejectReplies.delete('app_dataset_submit_review');
+        const originalReview = await review('submit', refusedSubmit, businessActor, 1);
+        assert.equal(originalReview.outcome, 'service_rejected');
+        assert.deepEqual(originalReview.error, rejectedReview.error);
+        assert.equal(
+          backend.calls.filter((call) => call.path.endsWith('/app_dataset_submit_review')).length,
+          postedReview,
+        );
+        backend.rejectReplies.set('qry_review_get_items', {
+          status: 403,
+          code: '42501',
+          message: routeMessage,
+        });
+        const rejectedList = await invoke(
+          ['review', 'list', '--role', 'submitter'],
+          businessActor,
+          1,
+        );
+        assert.deepEqual(rejectedList.error, {
+          code: 'REVIEW_READ_FAILED',
+          serviceCode: '42501',
+          httpStatus: 403,
+          category: 'authorization',
+          message: routeMessage,
+        });
+        assert.doesNotMatch(JSON.stringify(rejectedList), /hidden-secret/u);
+        backend.rejectReplies.delete('qry_review_get_items');
+      }),
 
     () =>
       withIsolatedRunner(

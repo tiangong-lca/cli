@@ -22,9 +22,9 @@ checkPaths:
   - src/**
   - scripts/**
   - .github/workflows/**
-lastReviewedAt: 2026-12-15
-lastReviewedCommit: 4bd0ba3599b7d8e4aea4bcef4ef8c4af06b42af7
-lastReviewedNote: 'CLI #494 年度量别名与括注按既有校验路径处理。开发流程、四平台与覆盖率要求保持不变。'
+lastReviewedAt: 2026-12-17
+lastReviewedCommit: a3eb5ab17cd0d198a80ef50879dea93efdbf45a1
+lastReviewedNote: 'CLI #618 Source 附件下载需要精确版本和新目录。'
 related:
   - AGENTS.md
   - .docpact/config.yaml
@@ -53,7 +53,7 @@ pnpm dev
 
 ## 命令与模块
 
-数据能力使用 `dataset <type> <action>`（含离线批量准入 `dataset process admit` 与单进程清单执行 `dataset batch-apply`），审核使用 `review <action>`。`create` 和 `save` 是不同写入意图，查询必须明确选择精确版本或 `latest`。本地修改、校验、Model 结果生成和 Source 附件传输不自动保存对象。`dataset model aggregate` 保留为 `build-resulting-process` 的正式别名。
+数据能力使用 `dataset <type> <action>`（含离线批量准入 `dataset process admit` 与单进程清单执行 `dataset batch-apply`），审核使用 `review <action>`。`create` 和 `save` 是不同写入意图，查询必须明确选择精确版本或 `latest`。本地修改、校验、Model 结果生成和 Source 附件传输不自动保存对象。Source 附件下载要求精确版本，使用新目录接收文件。`dataset model aggregate` 保留为 `build-resulting-process` 的正式别名。
 
 旧 `search/flow/process/lifecyclemodel/qa/publish` 以及通用 Dataset 工作流入口已经删除；它们返回 `UNKNOWN_COMMAND`，不执行转接。普通维护、分类维护、Study、Release、admin、runtime/PCR 和文件包工具按独立契约保留。准确范围见[能力对照](docs/analysis/cli-interface-comparison.md#旧入口处置与保留边界)。
 

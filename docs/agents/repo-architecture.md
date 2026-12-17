@@ -30,9 +30,9 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-12-14
-lastReviewedCommit: 4bd0ba3599b7d8e4aea4bcef4ef8c4af06b42af7
-lastReviewedNote: 'CLI #494 The shared annual-unit reader is pure and preserves original evidence.'
+lastReviewedAt: 2026-12-17
+lastReviewedCommit: a3eb5ab17cd0d198a80ef50879dea93efdbf45a1
+lastReviewedNote: 'CLI #618 The application validates managed references and the adapter stages authorized files.'
 related:
   - ../../AGENTS.md
   - ../../.docpact/config.yaml
@@ -67,6 +67,8 @@ Dataset search projects names from the selected type's canonical information nod
 `src/commands/dataset-discovery.ts` owns query result presentation. Model graph metadata never enters identity context; explicit Process exchange projections are labeled incomplete content. Statistics adapts bounded visible-row reads and uses `src/lib/process-statistics/summary.ts` directly, without a second legacy scan or Markdown-report workflow; count drift, repeated identities and scan bounds remain partial observations. `contract` exposes verified released public definitions rather than retired authoring/identity workflow gates. Executed checks and omitted layers belong to validation reports.
 
 Create and save are separate service intents across all seven writable dataset types (`flow`, `process`, `model`, `source`, `contact`, `flowproperty`, `unitgroup`); `lciamethod` remains read-only, while `editableTypes` (`flow`, `process`, `model`, `source`, `contact`) preserves the five-type Review, search, and local-editing scope. Ordinary saves (including `flowproperty` and `unitgroup`) reuse server content CAS (`expectedJsonOrdered`), and `dataset batch-apply` shares `writableDatasetTypes`. Model writes use the existing atomic model service with no implicit Process mutations or create-conflict fallback; existing graph metadata is preserved while composition graph changes follow the explicit Model content. Delete and Model save disclose when expected-content comparisons occur only before dispatch. Durable local intents prohibit replay after an unknown mutation outcome. Exact existing service rejection codes are interpreted by a pure application policy; known no-effect refusals preserve only safe code/category fields and a durable rejected result. Network failures, 5xx, unknown codes, malformed/mismatched decision receipts and post-acknowledgment readback failures remain unknown. A repeated rejected request returns its original refusal without dispatch.
+
+For Source downloads, the application validates the exact selector and all managed object references. The adapter binds the dataset reader and Storage GETs to one session, stages files under generated names and publishes the directory together. The command reports the files and read scope. Review materials and Source upload retain separate ports.
 
 Review adapts the existing business contract: one submission root with server-related data, current participant queries/materials, reviewer draft save and separate reviewer decision. Historical packages and server round links are not fabricated. See the [service comparison](../analysis/cli-interface-comparison.md#现有业务服务与本次实施基线) for the boundary against deferred target semantics.
 

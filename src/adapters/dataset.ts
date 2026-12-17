@@ -10,6 +10,7 @@ import { isObject } from '../application/dataset-types.js';
 import { processAnnualEvidence } from './process-annual-evidence.js';
 import type { DatasetPorts } from '../application/dataset-types.js';
 import type { FetchLike } from '../lib/transport/http.js';
+import { sourceDownloader } from './source-download.js';
 import { datasetReader } from './dataset-read.js';
 import { datasetSearcher } from './dataset-search.js';
 import { datasetContract, datasetValidation } from './dataset-local.js';
@@ -19,6 +20,7 @@ import { checkDatasetReferences } from './dataset-references.js';
 
 export function createDatasetPorts(env: NodeJS.ProcessEnv, fetchImpl: FetchLike): DatasetPorts {
   return {
+    downloadSourceAttachments: sourceDownloader(env, fetchImpl),
     read: datasetReader(env, fetchImpl),
     search: datasetSearcher(env, fetchImpl),
     contract: datasetContract,

@@ -57,6 +57,7 @@ export function rootHelp(usage: string): CommandIO {
         'tiangong-lca dataset process admit --input ./processes --reference-documents ./references.json --json',
         'tiangong-lca dataset batch-apply --manifest ./manifest.json --concurrency 4 --checkpoint ./checkpoint.json --dry-run --json',
         'tiangong-lca dataset model aggregate --help --json',
+        'tiangong-lca dataset source download-attachments --id <uuid> --version 01.00.000 --output ./attachments --json',
       ],
     },
     'dataset process admit': {

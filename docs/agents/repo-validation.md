@@ -31,9 +31,9 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-12-14
-lastReviewedCommit: 4bd0ba3599b7d8e4aea4bcef4ef8c4af06b42af7
-lastReviewedNote: 'CLI #494 Annual validation exercises localized units, parentheses, unsupported input and actual dry-run checks.'
+lastReviewedAt: 2026-12-17
+lastReviewedCommit: a3eb5ab17cd0d198a80ef50879dea93efdbf45a1
+lastReviewedNote: 'CLI #618 Added whole-batch failure and installed download checks.'
 related:
   - ../../AGENTS.md
   - ../../.docpact/config.yaml
@@ -85,7 +85,7 @@ Root option tests verify leading `--json`, malformed/repeated separators and unc
 | Dataset query/content/validation | Eight-type capability differences, explicit version selection without fallback, pagination/filter binding, exact references, pure patches/translations and real SDK findings. |
 | Flow reference properties | Singleton/array and non-positional ID resolution; invalid/duplicate IDs, missing targets, nonpositive/nonfinite factors and decimal values near one; unchanged input/uncertainty, separate schema/content verdicts, zero-dispatch create/save and maintenance refusal, package and native installed-consumer checks. |
 | Dataset create/save/delete | Valid seven-type fixtures (`flow`, `process`, `model`, `source`, `contact`, `flowproperty`, `unitgroup`), create conflict/save missing refusal, actor/environment binding, content/multilingual/reference qualification, CAS `expectedContent`, stale state and role denial, `lciamethod` read-only regression, and unknown-outcome recovery without a second dispatch. |
-| Model and Source operations | Exact source identities and conservation; independent create/save after generation; attachment byte snapshots, upload/readback integrity, partial references and separate Source save. |
+| Model and Source operations | Exact source identities and conservation; independent create/save after generation; attachment byte snapshots, upload/readback integrity, partial references and separate Source save. Exercise exact-version downloads, invalid references, denied and interrupted streams, output conflicts, whole-batch cleanup and installed upload/save/download byte equality. |
 | Review | One actual submission root and service-related scope, current role/RLS queries and materials, draft versus decision effects, rejected-record resubmission and same-request recovery. Administrator assignment/finalization stays separate. |
 | Authentication/environment | Production/custom/headless destination separation, local versus live observations, OAuth/session and redaction tests, standalone identity-receipt parser and no replay after output failure. |
 | Protected maintenance | Exact plan/actor/state/approval bindings, complete census, no-effect preparation, one-shot admission, original-attempt recovery and independent verification. |

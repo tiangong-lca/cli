@@ -29,7 +29,7 @@ Dataset discovery and content:
   diff | patch | translations extract/apply
   create | save | delete (type-specific, existing service safeguards)
   model graph | model build-resulting-process (alias aggregate)
-  process admit | process statistics | source upload-attachments
+  process admit | process statistics | source upload-attachments | source download-attachments
   dataset batch-apply --manifest <path> [--concurrency 1..8] [--checkpoint <path>] [--dry-run] [--readback]
   Actions are type-specific. Use dataset <type> <action> --help --json.
 

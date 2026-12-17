@@ -12,9 +12,9 @@ whenToUpdate:
   - when the documented scope or behavior changes
 checkPaths:
   - docs/interfaces/**
-lastReviewedAt: 2026-12-14
-lastReviewedCommit: 4bd0ba3599b7d8e4aea4bcef4ef8c4af06b42af7
-lastReviewedNote: 'CLI #494 年度量沿用 Process 接口，明确单位别名和不支持的格式。'
+lastReviewedAt: 2026-12-17
+lastReviewedCommit: a3eb5ab17cd0d198a80ef50879dea93efdbf45a1
+lastReviewedNote: 'CLI #618 Source 接口区分附件上传和下载。'
 ---
 
 # CLI 目标接口设计
@@ -133,7 +133,7 @@ tiangong-lca release publish
 | [Study 总体设计](study.md) | 从资料到前景、背景模型与计算分析的流程、产物及职责。 |
 | [Model 计算](calculations.md) | 模型来源、完整输入、引擎与执行器、运行结果及恢复边界。 |
 | [Model](datasets/models.md) | 模型图、生成模型结果过程与关联数据。 |
-| [Source](datasets/sources.md) | 来源记录、附件传输与引用。 |
+| [Source](datasets/sources.md) | 来源记录、附件上传、精确版本附件下载与引用。 |
 | [Contact](datasets/contacts.md) | 联系人和机构记录，与登录账号的边界。 |
 | [Flow Property](datasets/flowproperties.md) | 流属性及参考单位组关系。 |
 | [Unit Group](datasets/unitgroups.md) | 单位、参考单位及组内转换关系。 |

@@ -13,9 +13,9 @@ whenToUpdate:
 checkPaths:
   - docs/plans/cli-0.2.0-refactor-plan.md
   - src/commands/**
-lastReviewedAt: 2026-12-14
-lastReviewedCommit: 4bd0ba3599b7d8e4aea4bcef4ef8c4af06b42af7
-lastReviewedNote: 'CLI #494 年度单位修复不改变阶段或发布边界。'
+lastReviewedAt: 2026-12-17
+lastReviewedCommit: a3eb5ab17cd0d198a80ef50879dea93efdbf45a1
+lastReviewedNote: 'CLI #618 独立下载精确版本附件，不改变审核材料范围。'
 ---
 
 # CLI 0.2.0 重构实施计划
@@ -167,7 +167,7 @@ AGENTS 面向开发 AI，规定目录职责、依赖方向、新命令开发路�
 
 按类型逐步迁移 `validate/diff/patch/translations`，再接入 Process 统计、Model 图与生成模型结果过程等特有操作。复用已有算法、规则和类型校验，解除对私有运行目录、阶段文件及隐式选择的依赖。
 
-明确输入文件、输出产物、检查范围和引用证据。引用关系检查统一进入 `validate --checks references`，远程检查显式声明；引用字段允许直接编辑或使用通用 `patch`，按需独立 `save`，不新增专用检查或改写入口。补丁和翻译回填验证源内容及定位；聚合只生成候选 Process，不自动保存、提交审核或发布。Source 附件传输保持独立效果，上传成功与 Source 保存成功分别表达。
+明确输入文件、输出产物、检查范围和引用证据。引用关系检查统一进入 `validate --checks references`，远程检查显式声明；引用字段允许直接编辑或使用通用 `patch`，按需独立 `save`，不新增专用检查或改写入口。补丁和翻译回填验证源内容及定位；聚合只生成候选 Process，不自动保存、提交审核或发布。Source 附件传输保持独立效果，上传成功与 Source 保存成功分别表达。精确版本附件下载通过 `dataset source download-attachments` 单独执行，校验文件和权限后返回完整清单。
 
 Flow 参考属性的本地业务约束由同一纯校验器承载：内部 ID 有效且唯一，声明的参考指针唯一可解析，全部因子有限且为正，参考因子精确等于十进制 1。类型化校验、写入准入、维护计划/新写入前检及包校验复用规则；校验不自动归一化、换算或替换指针。保持结构与内容诊断分层，并验证历史成功恢复不重放。
 

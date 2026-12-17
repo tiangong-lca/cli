@@ -23,9 +23,18 @@ language: zh-CN
 | `diff` / `patch` | 比较来源内容或应用给定的本地修改。 |
 | `list-references` | 列出当前内容的出向数据集引用，包含类型、ID、版本及出现位置；不逐一查询引用目标。 |
 | `translations extract` / `translations apply` | 提取多语言字段或回填给定译文。 |
+| `download-attachments` | 按精确版本下载当前账号可读的附件，返回本地文件清单。 |
 | `upload-attachments` | 上传明确附件，返回传输回执和更新附件引用后的候选 Source 内容。 |
 
 共同操作遵循 [Dataset](README.md) 和[数据处理](processing.md)。
+
+## 附件下载
+
+`download-attachments --id <source-uuid> --version <00.00.000> --output <目录> --json` 读取当前可见的精确 Source 版本。目录的父级必须已存在，目标本身必须不存在。命令不接受 `latest`、`--force`、自选存储桶或任意对象地址。
+
+命令先核对所有 `referenceToDigitalFile` 引用，只接受 `../external_docs/<对象路径>`。对象路径可以含子目录。空段、点段、反斜杠、控制字符、百分号编码、查询串、片段、外部地址和重定向均会导致失败。没有附件时报告 `SOURCE_ATTACHMENTS_MISSING`。相同引用只下载一次，按首次出现顺序编号。文件名保留常见文档后缀，其余使用 `.bin`。
+
+每个对象都使用读取 Source 的同一会话访问。所有文件完整写入后，命令一次性移入目标目录。读取失败、空文件或传输长度不符时清理临时文件。`data.files` 中每条记录包含 `source_uri`、本地绝对路径 `path`、`bytes`、`sha256` 和响应的 `content_type`。摘要由落盘字节计算，可用于后续复核。服务声明的媒体类型和本次下载摘要不能证明文件的来源真实性或送审时内容。
 
 ## 附件上传
 
