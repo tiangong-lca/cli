@@ -22,13 +22,19 @@ function exactLinkValue(value: unknown): value is string | null {
 }
 
 export function datasetReader(env: NodeJS.ProcessEnv, fetchImpl: FetchLike) {
-  return async (type: DatasetType, input: DatasetQuery): Promise<DatasetPage> => {
+  return datasetPageReader(() => {
     const runtime = createSupabaseDataRuntime({
       runtime: requireSupabaseRestRuntime(env),
       fetchImpl,
       timeoutMs: 10_000,
     });
-    const { client, restBaseUrl } = createSupabaseDataClient(runtime, fetchImpl, 10_000);
+    return createSupabaseDataClient(runtime, fetchImpl, 10_000);
+  });
+}
+
+export function datasetPageReader(connect: () => ReturnType<typeof createSupabaseDataClient>) {
+  return async (type: DatasetType, input: DatasetQuery): Promise<DatasetPage> => {
+    const { client, restBaseUrl } = connect();
     let query = client
       .from(datasetTables[type])
       .select(

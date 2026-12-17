@@ -25,9 +25,9 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-12-14
-lastReviewedCommit: 4bd0ba3599b7d8e4aea4bcef4ef8c4af06b42af7
-lastReviewedNote: 'CLI #494 No release input, version or tag semantics changed.'
+lastReviewedAt: 2026-12-17
+lastReviewedCommit: a3eb5ab17cd0d198a80ef50879dea93efdbf45a1
+lastReviewedNote: 'CLI #618 No changes to package version, tags or release approval.'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml

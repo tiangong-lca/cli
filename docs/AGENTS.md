@@ -14,9 +14,9 @@ checkPaths:
   - docs/**
   - AGENTS.md
   - .docpact/config.yaml
-lastReviewedAt: 2026-12-14
-lastReviewedCommit: 4bd0ba3599b7d8e4aea4bcef4ef8c4af06b42af7
-lastReviewedNote: 'CLI #494 年度单位与括注规则归属 Process 接口，文档职责保持不变。'
+lastReviewedAt: 2026-12-17
+lastReviewedCommit: a3eb5ab17cd0d198a80ef50879dea93efdbf45a1
+lastReviewedNote: 'CLI #618 附件下载契约和实现状态分别维护，文档分工保持不变。'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml

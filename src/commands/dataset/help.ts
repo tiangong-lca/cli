@@ -6,7 +6,8 @@ import { attachReplyTemplate, renderResult } from '../../shared/command-presenta
 import { result, type CommandIO } from '../../shared/command-result.js';
 
 export const common = ['help', 'json', 'output', 'force'];
-export const commonFor = (action?: string) => (action === 'calculate' ? ['help', 'json'] : common);
+export const commonFor = (action?: string) =>
+  action === 'calculate' || action === 'download-attachments' ? ['help', 'json'] : common;
 export function runDatasetHelp(args: string[]): CommandIO {
   try {
     const { values } = parseArgs({
@@ -72,9 +73,15 @@ export const flags: Record<CanonicalDatasetAction, string[]> = {
   results: ['id', 'version'],
   'get-result': ['id', 'version', 'result-id', 'kind', 'max-items'],
   statistics: ['input', 'scope', 'owner', 'state', 'group-by', 'max-rows'],
+  'download-attachments': ['id', 'version', 'output'],
   'upload-attachments': ['input', 'dry-run'],
 };
 export const requestShapes: Partial<Record<CanonicalDatasetAction, unknown>> = {
+  'download-attachments': {
+    id: 'Source UUID',
+    version: 'exact 00.00.000',
+    output: 'new directory in an existing parent',
+  },
   'upload-attachments': {
     content: 'canonical Source with referenceToDigitalFile entries',
     bucket: 'explicit storage bucket',
@@ -205,6 +212,8 @@ function actionExample(type: DatasetType, action: CanonicalDatasetAction): strin
   const command = `tiangong-lca dataset ${type} ${action}`;
   const id = '00000000-0000-4000-8000-000000000001';
   switch (action) {
+    case 'download-attachments':
+      return `${command} --id ${id} --version 01.00.000 --output ./attachments --json`;
     case 'prepare':
       return `${command} --input request.json --output input.json --json`;
     case 'calculate':
@@ -267,9 +276,11 @@ export function help(type: DatasetType, action?: CanonicalDatasetAction) {
       ],
     },
     effects:
-      action === 'result-group'
-        ? 'Inspect and recover are read-only. Save computes and persists one exact Model and its complete result group using the guarded service.'
-        : 'Reads and local processing do not save, review or publish datasets. Mutations are explicit.',
+      action === 'download-attachments'
+        ? 'Read one visible Source version and its authorized ../external_docs/ files. Create a new directory only on complete success. data.files lists source_uri, path, bytes, sha256 and content_type. External links and redirects are refused.'
+        : action === 'result-group'
+          ? 'Inspect and recover are read-only. Save computes and persists one exact Model and its complete result group using the guarded service.'
+          : 'Reads and local processing do not save, review or publish datasets. Mutations are explicit.',
     defaults:
       action === 'validate'
         ? { checks: type === 'lciamethod' ? ['schema'] : ['schema', 'business'] }

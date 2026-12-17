@@ -31,6 +31,7 @@ const unexpected = async (): Promise<never> => {
   throw new Error('unexpected IO');
 };
 const ports: DatasetPorts = {
+  downloadSourceAttachments: unexpected,
   read: unexpected,
   search: unexpected,
   contract: unexpected,

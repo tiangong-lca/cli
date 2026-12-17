@@ -114,6 +114,7 @@ export type DatasetAction =
   | 'results'
   | 'get-result'
   | 'admit'
+  | 'download-attachments'
   | 'upload-attachments';
 export type CanonicalDatasetAction = Exclude<DatasetAction, 'aggregate'>;
 export type DatasetOperation = (
@@ -126,6 +127,7 @@ export type DatasetOperation = (
 ) & { request: JsonObject; inputPath: string };
 
 export type DatasetPorts = {
+  downloadSourceAttachments: import('./source-download.js').DownloadSourceAttachments;
   read(type: DatasetType, query: DatasetQuery): Promise<DatasetPage>;
   contract(type: DatasetType, include: string[]): Promise<JsonObject>;
   validate(
@@ -175,7 +177,7 @@ export function actionsFor(type: DatasetType): DatasetAction[] {
       'calculate',
     );
   if (type === 'process') actions.push('admit', 'statistics', 'results', 'get-result');
-  if (type === 'source') actions.push('upload-attachments');
+  if (type === 'source') actions.push('upload-attachments', 'download-attachments');
   return actions;
 }
 

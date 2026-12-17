@@ -28,6 +28,9 @@ function temporary(t: TestContext) {
 const data = (value: { stdout: string }) => JSON.parse(value.stdout);
 function ports(): DatasetPorts {
   return {
+    downloadSourceAttachments: async () => {
+      throw new Error('unexpected download');
+    },
     now: () => '2026-11-08T00:00:00Z',
     read: async () => ({
       records: [

@@ -21,9 +21,9 @@ checkPaths:
   - .oxlintrc.json
   - src/**
   - test/**
-lastReviewedAt: 2026-12-14
-lastReviewedCommit: 4bd0ba3599b7d8e4aea4bcef4ef8c4af06b42af7
-lastReviewedNote: 'CLI #494 共享年度量校验区分同倍率单位别名与未支持的年度表达。'
+lastReviewedAt: 2026-12-17
+lastReviewedCommit: a3eb5ab17cd0d198a80ef50879dea93efdbf45a1
+lastReviewedNote: 'CLI #618 同一会话读取 Source 和附件，完整验证后写入目标目录。'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml
@@ -62,7 +62,7 @@ Unit Group 内部 ID 与参考单位关系检查由纯校验器同时接入类�
 
 Process 的交换项投影与统计选择通过类型命令发现。统计由适配层执行有界可见范围扫描，复用既有纯汇总算法；选择和分类分组属于 application，命令、模板和续页呈现属于 commands/shared。大模型图不进入身份上下文，所有未执行的校验层明确披露。公共规则契约保留精确来源和定义，具体执行结果不由规则发现推断。
 
-Model `build-resulting-process` 与正式别名 `aggregate` 使用同一规范命令名并生成本地候选。完整结果组的计算、校验、保存与回读由 `dataset model result-group` 在支持的服务器上执行。Source 上传附件保留失败引用并独立下载验证，上传不等于对象已保存。
+Model `build-resulting-process` 与正式别名 `aggregate` 使用同一规范命令名并生成本地候选。完整结果组的计算、校验、保存与回读由 `dataset model result-group` 在支持的服务器上执行。Source 上传附件保留失败引用并独立下载验证，上传不等于对象已保存。独立的 `download-attachments` 复用精确版本读取，用同一账号读取已核对的存储对象，在临时目录验证整批文件后再移入新目录。
 
 create 不覆盖已有版本，save 不创建缺失对象。普通草稿保存复用服务端内容 CAS；Model 使用已有事务接口，Model 保存与删除的内容比较仅发生在 CLI 前检，结果必须披露。账号、目标环境和请求身份固定到原意图；派发后未知结果只能恢复或读回，不能重放。
 

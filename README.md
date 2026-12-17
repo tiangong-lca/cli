@@ -13,9 +13,9 @@ whenToUpdate:
 checkPaths:
   - README.md
   - src/commands/**
-lastReviewedAt: 2026-12-12
-lastReviewedCommit: 026313f972e3704326d511798ee4196011b54582
-lastReviewedNote: 'CLI #612：开放 flowproperty 与 unitgroup 草稿 create/save/delete（含 dataset batch-apply），保留 lciamethod 只读与五类审核范围。'
+lastReviewedAt: 2026-12-17
+lastReviewedCommit: a3eb5ab17cd0d198a80ef50879dea93efdbf45a1
+lastReviewedNote: 'CLI #618 增加精确版本 Source 附件下载用法和权限要求。'
 ---
 
 # TianGong LCA CLI
@@ -134,6 +134,16 @@ tiangong-lca doctor --online --timeout-ms 5000 --json
 tiangong-lca auth status --json
 tiangong-lca auth identity-receipt --expected-project-ref <project-ref> --expected-user-id <user-id> --output identity.json --json
 ```
+
+## 下载 Source 附件
+
+核对引用材料时，先确定 Source 的 UUID 和精确版本。用当前账号下载该版本直接引用的附件，指定一个尚不存在的目录。
+
+```bash
+tiangong-lca dataset source download-attachments --id <source-uuid> --version 01.00.000 --output ./attachments --json
+```
+
+账号需要同时拥有 Source 和每个附件的读取权限。命令只读取 `../external_docs/` 下的对象。全部成功后，`data.files` 列出原始引用、文件路径、字节数、SHA-256 和服务返回的媒体类型。外部链接、无权读取或传输不完整都会导致整批失败。详见 [Source 附件下载](docs/interfaces/datasets/sources.md#附件下载)。
 
 ## 现有业务服务边界
 
