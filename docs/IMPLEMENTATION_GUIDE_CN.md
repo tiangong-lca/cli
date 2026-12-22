@@ -21,9 +21,9 @@ checkPaths:
   - .oxlintrc.json
   - src/**
   - test/**
-lastReviewedAt: 2026-12-17
-lastReviewedCommit: a3eb5ab17cd0d198a80ef50879dea93efdbf45a1
-lastReviewedNote: 'CLI #618 同一会话读取 Source 和附件，完整验证后写入目标目录。'
+lastReviewedAt: 2026-12-22
+lastReviewedCommit: 6436563a18232315af0b1cb2e3102e90a856f5dd
+lastReviewedNote: 'Reviewed dev-only pnpm overrides (glob 14.0.6, minimatch 11.0.10, semver@^7 7.8.6) resolving all remaining Dependabot advisories; CLI runtime, coverage, validation, and release contracts remain unchanged.'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml

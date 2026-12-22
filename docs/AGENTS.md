@@ -14,9 +14,9 @@ checkPaths:
   - docs/**
   - AGENTS.md
   - .docpact/config.yaml
-lastReviewedAt: 2026-12-17
-lastReviewedCommit: a3eb5ab17cd0d198a80ef50879dea93efdbf45a1
-lastReviewedNote: 'CLI #618 附件下载契约和实现状态分别维护，文档分工保持不变。'
+lastReviewedAt: 2026-12-22
+lastReviewedCommit: 6436563a18232315af0b1cb2e3102e90a856f5dd
+lastReviewedNote: 'Reviewed dev-only pnpm overrides (glob 14.0.6, minimatch 11.0.10, semver@^7 7.8.6) resolving all remaining Dependabot advisories; CLI runtime, coverage, validation, and release contracts remain unchanged.'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml
