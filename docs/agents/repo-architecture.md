@@ -30,9 +30,9 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-12-17
-lastReviewedCommit: a3eb5ab17cd0d198a80ef50879dea93efdbf45a1
-lastReviewedNote: 'CLI #618 The application validates managed references and the adapter stages authorized files.'
+lastReviewedAt: 2026-12-22
+lastReviewedCommit: 6436563a18232315af0b1cb2e3102e90a856f5dd
+lastReviewedNote: 'Reviewed dev-only pnpm overrides (glob 14.0.6, minimatch 11.0.10, semver@^7 7.8.6) resolving all remaining Dependabot advisories; CLI runtime, coverage, validation, and release contracts remain unchanged.'
 related:
   - ../../AGENTS.md
   - ../../.docpact/config.yaml
