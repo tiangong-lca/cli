@@ -156,9 +156,11 @@ Process 状态、结果可用性、读取权限和数值输入资格分别验证
 
 `calculate --file input.json --engine <executable> --static-cache <directory> --output-dir <new-directory>` 使用声明的本地引擎及因子目录。`setup model-calculation --install <package-directory>` 安装与当前平台匹配的可信本地包（macOS ARM64、Linux glibc x64/ARM64、Windows x64）；已有引擎使用 `setup model-calculation --engine <executable> --static-cache <directory>` 检查引擎及完整方法缓存后保存配置，后续计算可省略这两个参数。优先级为命令行、`TIANGONG_LCA_MODEL_ENGINE` / `TIANGONG_LCA_MODEL_STATIC_CACHE`、已保存配置。`setup model-calculation --check` 只验证当前配置。每次运行使用新目录，保存 `input.json`、`prepared.json`、`result.json` 和 `summary.json`；输入快照保留实际计算内容，结果与轴、方法和数值诊断一起解释。旧目录不覆盖，进程失败不自动重试。
 
+多情景批量运行可使用 `calculate --batch manifest.json [--jobs 1..64] [--threads 1..64] [--timeout-ms <ms>]`。批量清单采用 `schemaVersion: "lca.model-batch-input.v1"`，并在 `items` 中列出 `{ id, file, outputDir, maxInputBytes? }`；引擎会先验证全部清单与目标目录（禁止重复和已存在目录），再单次加载静态缓存执行所有情景。若所选旧版引擎不支持批量能力，命令明确拒绝并提示升级运行时。单次或批量运行默认将 `OMP_NUM_THREADS`、`OPENBLAS_NUM_THREADS`、`RAYON_NUM_THREADS` 限制为 `1`，可通过 `--threads 1..64` 显式调整。
+
 `--timeout-ms` 是整个引擎进程的期限，默认 120000；`limits.timeoutMs` 是原生编译及求解阶段预算，默认 30000。`limits` 另支持 `maxInputBytes`（4194304）、`maxDocuments`（512）、`maxInstances`（64）、`maxViews`（128）、`maxExchanges`（4096）、`maxDenseCells`（131072）、`maxArtifactBytes`（4194304）和 `maxMemoryBytes`（268435456）。这些是可提高的资源默认值；内存预算是编译及矩阵分配估算，不是包含因子加载及原生库的操作系统 RSS 保证。引擎仍执行正数、机器整数范围、维度和数值检查，不支持的参数明确拒绝。
 
-`calculation get --dir <run-directory>` 读取已保存的完成摘要；`calculation result --dir <run-directory> --kind lcia|lci|activities|contributions` 返回相应结果，其中 `activities` 对应过程用量。默认返回 LCIA，标准输出最多 20 项，完整结果使用 `--output <new-file>`。读取不会联网、启动引擎或重新计算；缺失、损坏和不匹配的文件明确失败，旧 Run 不因新的线上数据或本地配置失效。
+`calculation get --dir <run-directory>` 读取已保存的完成摘要；`calculation result --dir <run-directory> --kind lcia|lci|activities|contributions|all|<k1,k2,...>` 返回相应结果，其中 `activities` 对应过程用量。指定 `all` 或逗号分隔的多个类型时，只读取并校验一次 `prepared.json` / `result.json`。默认返回 LCIA，标准输出对每个类型最多返回 20 项，完整结果可使用 `--output <new-file>`（单文件聚合）或 `--output-dir <new-directory>`（按 `<kind>.json` 写入独立新文件，与 `--output` 互斥）。读取不会联网、启动引擎或重新计算；缺失、损坏和不匹配的文件明确失败，旧 Run 不因新的线上数据或本地配置失效。
 
 `calculation result --dir <run-directory> --kind contributions` 从完整 LCIA Run 的过程用量、单位过程清单和表征系数中分解影响。`items` 每行包含 `method`、过程实例端口 `port`、`amount` 和该方法的总影响 `total`。同一过程的多条计算视图按实例标识对应到报告模型。每个方法的有符号贡献之和必须与保存的总影响相符。
 

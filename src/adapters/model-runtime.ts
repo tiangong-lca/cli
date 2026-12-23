@@ -29,24 +29,43 @@ export function readModelRuntime(env: NodeJS.ProcessEnv): JsonObject {
     );
   }
 }
-export function modelRuntimeEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
-  return Object.fromEntries(
-    Object.entries(env).filter(([key]) =>
-      [
-        'PATH',
-        'HOME',
-        'USERPROFILE',
-        'TMPDIR',
-        'TMP',
-        'TEMP',
-        'SystemRoot',
-        'SYSTEMROOT',
-        'WINDIR',
-        'LD_LIBRARY_PATH',
-        'DYLD_LIBRARY_PATH',
-      ].includes(key),
+export function validateThreads(value: unknown, label = '--threads'): number | undefined {
+  if (value === undefined) return undefined;
+  const parsed = typeof value === 'string' ? Number(value) : value;
+  if (typeof parsed !== 'number' || !Number.isSafeInteger(parsed) || parsed < 1 || parsed > 64)
+    throw new CommandInputError(
+      'CALCULATION_RESOURCE_INVALID',
+      `${label} must be an integer from 1 to 64.`,
+    );
+  return parsed;
+}
+export function modelRuntimeEnvironment(
+  env: NodeJS.ProcessEnv,
+  threads?: number,
+): NodeJS.ProcessEnv {
+  const limit = String(validateThreads(threads) ?? 1);
+  return {
+    ...Object.fromEntries(
+      Object.entries(env).filter(([key]) =>
+        [
+          'PATH',
+          'HOME',
+          'USERPROFILE',
+          'TMPDIR',
+          'TMP',
+          'TEMP',
+          'SystemRoot',
+          'SYSTEMROOT',
+          'WINDIR',
+          'LD_LIBRARY_PATH',
+          'DYLD_LIBRARY_PATH',
+        ].includes(key),
+      ),
     ),
-  );
+    OPENBLAS_NUM_THREADS: limit,
+    OMP_NUM_THREADS: limit,
+    RAYON_NUM_THREADS: limit,
+  };
 }
 export function resolveModelRuntime(
   request: JsonObject,

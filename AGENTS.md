@@ -39,8 +39,8 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-12-22
-lastReviewedCommit: 6436563a18232315af0b1cb2e3102e90a856f5dd
+lastReviewedAt: 2026-12-23
+lastReviewedCommit: bab0cd2fce156e281bfecb7ee766d09dba054d99
 lastReviewedNote: 'Reviewed dev-only pnpm overrides (glob 14.0.6, minimatch 11.0.10, semver@^7 7.8.6) resolving all remaining Dependabot advisories; CLI runtime, coverage, validation, and release contracts remain unchanged.'
 related:
   - .docpact/config.yaml
