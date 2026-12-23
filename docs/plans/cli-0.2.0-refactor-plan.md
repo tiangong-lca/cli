@@ -13,8 +13,8 @@ whenToUpdate:
 checkPaths:
   - docs/plans/cli-0.2.0-refactor-plan.md
   - src/commands/**
-lastReviewedAt: 2026-12-17
-lastReviewedCommit: a3eb5ab17cd0d198a80ef50879dea93efdbf45a1
+lastReviewedAt: 2026-12-23
+lastReviewedCommit: bab0cd2fce156e281bfecb7ee766d09dba054d99
 lastReviewedNote: 'CLI #618 独立下载精确版本附件，不改变审核材料范围。'
 ---
 

@@ -1,9 +1,11 @@
+import { existsSync, mkdirSync, rmSync } from 'node:fs';
+import path from 'node:path';
 import { parseArgs } from 'node:util';
 import { result, CommandInputError, type CommandIO } from '../shared/command-result.js';
 import { commandFailure } from '../shared/command-errors.js';
 import { attachReplyTemplate, renderResult } from '../shared/command-presentation.js';
 import { writeCommandOutput } from '../shared/command-files.js';
-import { text, type JsonObject } from '../application/dataset-types.js';
+import { object, text, type JsonObject } from '../application/dataset-types.js';
 import { shellArgument } from '../shared/command-continuation.js';
 import { compareLocalCalculations } from '../application/local-calculation-analysis.js';
 
@@ -13,6 +15,22 @@ const resultKinds = {
   activities: 'process quantities',
   contributions: 'process contributions',
 };
+const allResultKinds = ['activities', 'lci', 'lcia', 'contributions'] as const;
+
+function parseResultKinds(raw: string): string[] {
+  if (raw === 'all') return [...allResultKinds];
+  const kinds = raw.split(',');
+  if (
+    kinds.some((item) => !Object.hasOwn(resultKinds, item)) ||
+    new Set(kinds).size !== kinds.length
+  )
+    throw new CommandInputError(
+      'CALCULATION_KIND_INVALID',
+      '--kind must be all or unique comma-separated values from lcia, lci, activities, contributions.',
+    );
+  return kinds;
+}
+
 export async function runCalculationCommand(
   args: string[],
   read: (directory: string, kind: string) => JsonObject | Promise<JsonObject>,
@@ -35,7 +53,9 @@ export async function runCalculationCommand(
         help: { type: 'boolean', short: 'h' },
         json: { type: 'boolean' },
         dir: { type: 'string' },
-        ...(action === 'result' ? { kind: { type: 'string' as const } } : {}),
+        ...(action === 'result'
+          ? { kind: { type: 'string' as const }, 'output-dir': { type: 'string' as const } }
+          : {}),
         ...(action === 'compare' ? { scenario: { type: 'string' as const } } : {}),
         ...(action !== 'get' ? { output: { type: 'string' as const } } : {}),
       },
@@ -60,17 +80,19 @@ export async function runCalculationCommand(
                 ]
               : [
                   '--dir <run-directory>',
-                  '--kind lcia|lci|activities|contributions',
+                  '--kind lcia|lci|activities|contributions|all|<k1,k2,...>',
                   '--output <new-file>',
+                  '--output-dir <new-directory>',
                   '--json',
                 ],
         resultKinds,
-        defaults: { kind: 'lcia', stdoutItems: 20 },
+        defaults: { kind: 'lcia', stdoutItemsPerKind: 20 },
         effects:
-          'Read saved local Runs. Get reads the completion summary. Result reads LCIA, inventory or process quantities, or derives process contributions from saved calculation data. Compare reads the actual impact results of two completed Runs with the same reference basis and methods. Use --output for complete large results.',
+          'Read saved local Runs. Get reads the completion summary. Result reads one or multiple result kinds from a single verified load, or derives process contributions. Compare reads the actual impact results of two completed Runs with the same reference basis and methods. Use --output or --output-dir for complete large results. Multi-kind stdout caps each kind at 20 items.',
         examples: [
           'tiangong-lca calculation get --dir run-1 --json',
           'tiangong-lca calculation result --dir run-1 --kind contributions --output contributions.json --json',
+          'tiangong-lca calculation result --dir run-1 --kind all --output-dir exports --json',
           'tiangong-lca calculation compare --dir run-1 --scenario run-2 --json',
         ],
       };
@@ -82,43 +104,138 @@ export async function runCalculationCommand(
         stderr: '',
       };
     }
-    const dir = text(flags.dir, '--dir');
-    const kind = action === 'get' ? 'summary' : text(flags.kind ?? 'lcia', '--kind');
-    if (action === 'result' && !Object.hasOwn(resultKinds, kind))
+    if (flags.output !== undefined && flags['output-dir'] !== undefined)
       throw new CommandInputError(
-        'CALCULATION_KIND_INVALID',
-        '--kind must be lcia, lci, activities or contributions.',
+        'ARGUMENTS_INVALID',
+        '--output and --output-dir are mutually exclusive.',
       );
+    const outputFile = flags.output === undefined ? undefined : text(flags.output, '--output');
+    const outputDirArg =
+      flags['output-dir'] === undefined ? undefined : text(flags['output-dir'], '--output-dir');
+    const dir = text(flags.dir, '--dir');
+    const selectedKinds =
+      action === 'result' ? parseResultKinds(text(flags.kind ?? 'lcia', '--kind')) : [];
+    const multi = action === 'result' && selectedKinds.length > 1;
+    let rawData: JsonObject;
     if (action === 'compare') {
       const scenario = text(flags.scenario, '--scenario');
-      value.data = compareLocalCalculations(
+      rawData = compareLocalCalculations(
         await read(dir, 'comparable-lcia'),
         await read(scenario, 'comparable-lcia'),
       );
       value.summary = 'Compared LCIA results from two saved calculations.';
+    } else if (multi) {
+      rawData = await read(dir, selectedKinds.join(','));
+      value.summary = `Read ${selectedKinds.join(', ')} from the saved calculation.`;
     } else {
-      value.data = await read(dir, kind);
+      const kind = action === 'get' ? 'summary' : selectedKinds[0]!;
+      rawData = await read(dir, kind);
       const label =
         action === 'get' ? 'calculation status' : resultKinds[kind as keyof typeof resultKinds];
       value.summary = `Read ${label} from the saved calculation.`;
     }
     value.outcome = 'calculation_read';
-    value.context = { execution: 'local', outputDirectory: value.data.outputDirectory };
+    value.context = { execution: 'local', outputDirectory: rawData.outputDirectory };
     value.completeness = { scope: 'saved_run', truncated: false };
-    if (action !== 'get') {
-      const items = value.data.items as unknown[];
-      if (flags.output)
-        value.artifacts.push(writeCommandOutput(text(flags.output, '--output'), value.data, false));
-      if (flags.output || items.length > 20) {
-        value.data = { ...value.data, items: flags.output ? undefined : items.slice(0, 20) };
+    if (outputDirArg !== undefined) {
+      const outputDir = path.resolve(outputDirArg);
+      if (existsSync(outputDir))
+        throw new CommandInputError(
+          'CALCULATION_OUTPUT_EXISTS',
+          'Choose a new output directory for exported results. Existing files are never replaced.',
+          'conflict',
+        );
+      mkdirSync(outputDir, { recursive: false, mode: 0o700 });
+      try {
+        if (multi) {
+          const results = object(rawData.results, 'multi-kind results');
+          const summarized: JsonObject = {};
+          let total = 0;
+          for (const kind of selectedKinds) {
+            const entry = object(results[kind], kind);
+            const items = entry.items as unknown[];
+            total += items.length;
+            value.artifacts.push(
+              writeCommandOutput(path.join(outputDir, `${kind}.json`), entry, false),
+            );
+            summarized[kind] = { ...entry, items: undefined };
+          }
+          value.data = { ...rawData, results: summarized };
+          value.completeness = {
+            scope: 'saved_run',
+            total,
+            returned: 0,
+            truncated: false,
+            completeArtifact: true,
+          };
+        } else {
+          const kind = selectedKinds[0]!;
+          const items = rawData.items as unknown[];
+          value.artifacts.push(
+            writeCommandOutput(path.join(outputDir, `${kind}.json`), rawData, false),
+          );
+          value.data = { ...rawData, items: undefined };
+          value.completeness = {
+            scope: 'saved_run',
+            total: items.length,
+            returned: 0,
+            truncated: false,
+            completeArtifact: true,
+          };
+        }
+      } catch (error) {
+        rmSync(outputDir, { recursive: true, force: true });
+        throw error;
+      }
+    } else if (multi) {
+      const results = object(rawData.results, 'multi-kind results');
+      if (outputFile !== undefined)
+        value.artifacts.push(writeCommandOutput(outputFile, rawData, false));
+      const summarized: JsonObject = {};
+      let total = 0;
+      let returned = 0;
+      let truncated = false;
+      for (const kind of selectedKinds) {
+        const entry = object(results[kind], kind);
+        const items = entry.items as unknown[];
+        total += items.length;
+        const entryTruncated = outputFile === undefined && items.length > 20;
+        truncated ||= entryTruncated;
+        returned += outputFile !== undefined ? 0 : Math.min(20, items.length);
+        summarized[kind] = {
+          ...entry,
+          items: outputFile !== undefined ? undefined : items.slice(0, 20),
+        };
+      }
+      value.data = { ...rawData, results: summarized };
+      value.completeness = {
+        scope: 'saved_run',
+        total,
+        returned,
+        truncated,
+        completeArtifact: outputFile !== undefined,
+      };
+    } else if (action !== 'get') {
+      const items = rawData.items as unknown[];
+      if (outputFile !== undefined)
+        value.artifacts.push(writeCommandOutput(outputFile, rawData, false));
+      if (outputFile !== undefined || items.length > 20) {
+        value.data = {
+          ...rawData,
+          items: outputFile !== undefined ? undefined : items.slice(0, 20),
+        };
         value.completeness = {
           scope: 'saved_run',
           total: items.length,
-          returned: flags.output ? 0 : Math.min(20, items.length),
-          truncated: !flags.output && items.length > 20,
-          completeArtifact: !!flags.output,
+          returned: outputFile !== undefined ? 0 : Math.min(20, items.length),
+          truncated: outputFile === undefined && items.length > 20,
+          completeArtifact: outputFile !== undefined,
         };
+      } else {
+        value.data = rawData;
       }
+    } else {
+      value.data = rawData;
     }
     value.nextActions = [
       {
@@ -129,6 +246,7 @@ export async function runCalculationCommand(
     attachReplyTemplate(value, 'query-result');
     return renderResult(value, json, 0);
   } catch (error) {
+    value.artifacts = [];
     const f =
       error instanceof TypeError
         ? {

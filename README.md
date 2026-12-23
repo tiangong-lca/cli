@@ -13,8 +13,8 @@ whenToUpdate:
 checkPaths:
   - README.md
   - src/commands/**
-lastReviewedAt: 2026-12-17
-lastReviewedCommit: a3eb5ab17cd0d198a80ef50879dea93efdbf45a1
+lastReviewedAt: 2026-12-23
+lastReviewedCommit: bab0cd2fce156e281bfecb7ee766d09dba054d99
 lastReviewedNote: 'CLI #618 增加精确版本 Source 附件下载用法和权限要求。'
 ---
 

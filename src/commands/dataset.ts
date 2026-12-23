@@ -340,39 +340,85 @@ export async function runDatasetCommand(
         },
       ];
     } else if (action === 'calculate' || action === 'prepare') {
-      const inputPath = text(
-        values[action === 'calculate' ? 'file' : 'input'],
-        action === 'calculate' ? '--file' : '--input',
-      );
-      if (action === 'prepare' && !values.output)
-        throw new CommandInputError(
-          'OUTPUT_REQUIRED',
-          'prepare requires --output for the complete calculation input.',
-        );
+      let inputPath: string;
+      let requestPayload: JsonObject;
+      let isBatch = false;
+      if (action === 'prepare') {
+        inputPath = text(values.input, '--input');
+        if (!values.output)
+          throw new CommandInputError(
+            'OUTPUT_REQUIRED',
+            'prepare requires --output for the complete calculation input.',
+          );
+        requestPayload = await readInput(inputPath);
+      } else {
+        const hasFile = values.file !== undefined;
+        const hasBatch = values.batch !== undefined;
+        if (hasFile === hasBatch)
+          throw new CommandInputError(
+            'ARGUMENTS_INVALID',
+            'Specify exactly one of --file or --batch for calculate.',
+          );
+        isBatch = hasBatch;
+        if (isBatch) {
+          if (values['output-dir'] !== undefined)
+            throw new CommandInputError(
+              'ARGUMENTS_INVALID',
+              '--output-dir cannot be combined with --batch; declare outputDir on each batch item.',
+            );
+          inputPath = text(values.batch, '--batch');
+          requestPayload = {
+            batch: await readInput(inputPath),
+            batchPath: inputPath,
+            engine: string('engine'),
+            staticCache: string('static-cache'),
+            ...(values['timeout-ms'] === undefined
+              ? {}
+              : { timeoutMs: Number(values['timeout-ms']) }),
+            ...(values.jobs === undefined ? {} : { jobs: Number(values.jobs) }),
+            ...(values.threads === undefined ? {} : { threads: Number(values.threads) }),
+          };
+        } else {
+          if (values.jobs !== undefined)
+            throw new CommandInputError(
+              'ARGUMENTS_INVALID',
+              '--jobs applies only to --batch calculations.',
+            );
+          inputPath = text(values.file, '--file');
+          requestPayload = {
+            content: await readInput(inputPath),
+            engine: string('engine'),
+            staticCache: string('static-cache'),
+            outputDir: text(values['output-dir'], '--output-dir'),
+            ...(values['timeout-ms'] === undefined
+              ? {}
+              : { timeoutMs: Number(values['timeout-ms']) }),
+            ...(values.threads === undefined ? {} : { threads: Number(values.threads) }),
+          };
+        }
+      }
       value = local;
       value.data = await ports.operations({
         type: 'model',
         action,
         inputPath,
-        request:
-          action === 'prepare'
-            ? await readInput(inputPath)
-            : {
-                content: await readInput(inputPath),
-                engine: string('engine'),
-                staticCache: string('static-cache'),
-                outputDir: text(values['output-dir'], '--output-dir'),
-                ...(values['timeout-ms'] === undefined
-                  ? {}
-                  : { timeoutMs: Number(values['timeout-ms']) }),
-              },
+        request: requestPayload,
       });
       artifact = value.data;
-      value.outcome = action === 'prepare' ? 'calculation_input_prepared' : 'calculation_completed';
+      const partialBatch = isBatch && value.data.partialFailure === true;
+      value.status = partialBatch ? 'failed' : 'completed';
+      value.outcome =
+        action === 'prepare'
+          ? 'calculation_input_prepared'
+          : partialBatch
+            ? 'calculation_partial_failure'
+            : 'calculation_completed';
       value.summary =
         action === 'prepare'
           ? 'Calculation input assembled; numerical validation and calculation have not run.'
-          : 'Local calculation completed; input, results and diagnostics saved in the new Run directory.';
+          : isBatch
+            ? `Local batch calculation ${partialBatch ? 'partially failed' : 'completed'} (${String(value.data.completedCount)}/${String(value.data.totalCount)} scenarios).`
+            : 'Local calculation completed; input, results and diagnostics saved in the new Run directory.';
       value.completeness = {
         scope: action === 'prepare' ? 'numerical_dependencies' : 'local_calculation',
         remoteMutation: false,
@@ -382,17 +428,33 @@ export async function runDatasetCommand(
           execution: 'local',
           engine: value.data.engine,
           engineVersion: value.data.engineVersion,
-          outputDirectory: value.data.outputDirectory,
+          ...(isBatch ? { mode: 'batch' } : { outputDirectory: value.data.outputDirectory }),
         };
         value.artifacts.push(...(value.data.artifacts as CommandResult['artifacts']));
         delete value.data.artifacts;
-        value.nextActions = [
-          {
-            description:
-              'Read the saved inventory and method results. Compare independent runs without changing the input snapshot.',
-            command: `tiangong-lca calculation get --dir ${shellArgument(String(value.data.outputDirectory))} --json`,
-          },
-        ];
+        value.nextActions = isBatch
+          ? [
+              {
+                description:
+                  'Read the saved results for each completed scenario directory with calculation result --kind all.',
+              },
+            ]
+          : [
+              {
+                description:
+                  'Read the saved inventory and method results. Compare independent runs without changing the input snapshot.',
+                command: `tiangong-lca calculation get --dir ${shellArgument(String(value.data.outputDirectory))} --json`,
+              },
+            ];
+        if (partialBatch) {
+          value.error = {
+            code: 'CALCULATION_EXECUTION_FAILED',
+            category: 'precondition',
+            message: value.summary,
+          };
+          attachReplyTemplate(value, 'command-failed');
+          return renderResult(value, json, 1);
+        }
       } else
         value.nextActions = [
           {

@@ -9,7 +9,11 @@ import {
   numericalReferences,
   prepareModel,
 } from '../src/application/model-calculation.js';
-import { prepareModelInput, calculateLocalModel } from '../src/adapters/model-calculation.js';
+import {
+  prepareModelInput,
+  calculateLocalModel,
+  canonicalOutputKey,
+} from '../src/adapters/model-calculation.js';
 import { createDatasetPorts } from '../src/adapters/dataset.js';
 import { runDatasetCommand } from '../src/commands/dataset.js';
 import { help } from '../src/commands/dataset/help.js';
@@ -465,6 +469,509 @@ test('command help, preparation artifacts and calculation completion remain sepa
   assert.equal(help('model', 'prepare').request != null, true);
   assert.match(help('model', 'calculate').examples[0]!, /--file/u);
   assert.match(help('model', 'prepare').examples[0]!, /--output/u);
+});
+
+test('batch local calculation probes capability, isolates threads, validates inputs and supports command flags', async (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'model-batch-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const inputPath = path.join(dir, 'input.json');
+  writeFileSync(inputPath, JSON.stringify({ schemaVersion: 'lca.model-input.v1' }));
+  const batchPath = path.join(dir, 'batch.json');
+  const batchManifest = {
+    schemaVersion: 'lca.model-batch-input.v1',
+    items: [
+      { id: 's1', file: 'input.json', outputDir: 'run-1' },
+      { id: 's2', file: inputPath, outputDir: path.join(dir, 'run-2'), maxInputBytes: 4096 },
+    ],
+  };
+  writeFileSync(batchPath, JSON.stringify(batchManifest));
+  const env = { PATH: processEnvPath(), TIANGONG_LCA_ACCESS_TOKEN: 'secret' };
+  const baseReq = {
+    batch: batchManifest,
+    batchPath,
+    engine: 'configured-engine',
+    staticCache: dir,
+    jobs: 2,
+    threads: 3,
+    timeoutMs: 5000,
+  };
+
+  const writeCompleteRun = (outputDir: string) => {
+    mkdirSync(outputDir);
+    const summary = {
+      schemaVersion: 1,
+      status: 'completed',
+      profile: 'lca.model-local.v1',
+      engine: 'tiangong-native',
+      engineVersion: '0.1.0',
+    };
+    for (const name of ['input', 'prepared', 'result'])
+      writeFileSync(path.join(outputDir, `${name}.json`), '{}');
+    writeFileSync(path.join(outputDir, 'summary.json'), JSON.stringify(summary));
+    return summary;
+  };
+
+  const makeBatchExec = (mode = 'ok'): typeof spawnSync =>
+    ((_cmd: string, args: string[], options: { env: NodeJS.ProcessEnv; shell: boolean }) => {
+      assert.equal(options.shell, false);
+      assert.equal(options.env.TIANGONG_LCA_ACCESS_TOKEN, undefined);
+      assert.equal(options.env.OMP_NUM_THREADS, mode === 'default-threads' ? '1' : '3');
+      assert.equal(options.env.OPENBLAS_NUM_THREADS, mode === 'default-threads' ? '1' : '3');
+      assert.equal(options.env.RAYON_NUM_THREADS, mode === 'default-threads' ? '1' : '3');
+      if (args[0] === '--describe') {
+        if (mode === 'probe-fail') return { status: 1, stdout: '', stderr: '' };
+        if (mode === 'probe-bad-json') return { status: 0, stdout: 'not-json', stderr: '' };
+        if (mode === 'probe-no-cap') return { status: 0, stdout: JSON.stringify({}), stderr: '' };
+        if (mode === 'probe-old')
+          return { status: 0, stdout: JSON.stringify({ capabilities: [] }), stderr: '' };
+        return { status: 0, stdout: JSON.stringify({ capabilities: { batch: true } }), stderr: '' };
+      }
+      assert.equal(args[0], '--batch');
+      const staged = JSON.parse(readFileSync(args[1]!, 'utf8')) as {
+        items: Array<{ id: string; input: string; outputDir: string }>;
+      };
+      assert.equal(path.dirname(staged.items[0]!.input), path.dirname(args[1]!));
+      if (mode === 'bad-stdout')
+        return { status: 1, stdout: 'bad', stderr: 'Error: local_batch_incomplete' };
+      if (mode === 'no-stderr-code') return { status: 1, stdout: '', stderr: 'opaque' };
+      if (mode === 'unknown-stderr-code')
+        return { status: 1, stdout: '', stderr: 'Error: example_private_value123' };
+      if (mode === 'partial-fail') {
+        const s1 = staged.items[0]!;
+        const s2 = staged.items[1]!;
+        writeCompleteRun(s1.outputDir);
+        return {
+          status: 1,
+          stdout: JSON.stringify({
+            schemaVersion: 1,
+            status: 'failed',
+            profile: 'lca.model-local.v1',
+            totalCount: 2,
+            completedCount: 1,
+            failedCount: 1,
+            items: [
+              { id: s1.id, status: 'completed', outputDirectory: s1.outputDir },
+              {
+                id: s2.id,
+                status: 'failed',
+                outputDirectory: s2.outputDir,
+                error: 'study_exact_method_missing: bad',
+              },
+            ],
+          }),
+          stderr: 'Error: local_batch_incomplete',
+        };
+      }
+      if (mode === 'partial-unknown-err') {
+        const s1 = staged.items[0]!;
+        return {
+          status: 1,
+          stdout: JSON.stringify({
+            schemaVersion: 1,
+            status: 'failed',
+            profile: 'lca.model-local.v1',
+            totalCount: 1,
+            completedCount: 0,
+            failedCount: 1,
+            items: [{ id: s1.id, status: 'failed', outputDirectory: s1.outputDir, error: 123 }],
+          }),
+          stderr: '',
+        };
+      }
+      if (mode === 'missing-items')
+        return { status: 0, stdout: JSON.stringify({ status: 'completed' }), stderr: '' };
+      if (mode === 'unexpected-output') {
+        const wrongOutput = path.join(dir, 'unexpected-run');
+        writeCompleteRun(wrongOutput);
+        return {
+          status: 0,
+          stdout: JSON.stringify({
+            status: 'completed',
+            profile: 'lca.model-local.v1',
+            totalCount: 1,
+            completedCount: 1,
+            failedCount: 0,
+            items: [{ id: 's1', status: 'completed', outputDirectory: wrongOutput }],
+          }),
+          stderr: '',
+        };
+      }
+      if (mode === 'bad-counters') {
+        writeCompleteRun(staged.items[0]!.outputDir);
+        return {
+          status: 0,
+          stdout: JSON.stringify({
+            status: 'completed',
+            profile: 'lca.model-local.v1',
+            totalCount: 1,
+            completedCount: 0,
+            failedCount: 1,
+            items: [{ id: 's1', status: 'completed', outputDirectory: staged.items[0]!.outputDir }],
+          }),
+          stderr: '',
+        };
+      }
+      if (mode === 'bad-summary-json') {
+        mkdirSync(staged.items[0]!.outputDir);
+        writeFileSync(path.join(staged.items[0]!.outputDir, 'summary.json'), 'not-json');
+        return {
+          status: 0,
+          stdout: JSON.stringify({
+            status: 'completed',
+            profile: 'lca.model-local.v1',
+            totalCount: 1,
+            completedCount: 1,
+            failedCount: 0,
+            items: [{ id: 's1', status: 'completed', outputDirectory: staged.items[0]!.outputDir }],
+          }),
+          stderr: '',
+        };
+      }
+      if (mode === 'incomplete-item') {
+        mkdirSync(staged.items[0]!.outputDir);
+        writeFileSync(
+          path.join(staged.items[0]!.outputDir, 'summary.json'),
+          JSON.stringify({ status: 'completed', profile: 'lca.model-local.v1' }),
+        );
+        return {
+          status: 0,
+          stdout: JSON.stringify({
+            status: 'completed',
+            profile: 'lca.model-local.v1',
+            totalCount: 1,
+            completedCount: 1,
+            failedCount: 0,
+            items: [{ id: 's1', status: 'completed', outputDirectory: staged.items[0]!.outputDir }],
+          }),
+          stderr: '',
+        };
+      }
+      for (const item of staged.items) writeCompleteRun(item.outputDir);
+      return {
+        status: 0,
+        stderr: '',
+        stdout: JSON.stringify({
+          status: 'completed',
+          profile: 'lca.model-local.v1',
+          engine: 'tiangong-native',
+          engineVersion: '0.1.0',
+          totalCount: staged.items.length,
+          completedCount: staged.items.length,
+          failedCount: 0,
+          items: staged.items.map((item) => ({
+            id: item.id,
+            status: 'completed',
+            outputDirectory: item.outputDir,
+          })),
+        }),
+      };
+    }) as typeof spawnSync;
+
+  const ok = calculateLocalModel(baseReq, env, makeBatchExec('ok'));
+  assert.equal(ok.mode, 'batch');
+  assert.equal(ok.jobs, 2);
+  assert.equal(ok.threads, 3);
+  assert.equal(ok.partialFailure, false);
+  assert.equal((ok.artifacts as unknown[]).length, 8);
+
+  const partial = calculateLocalModel(
+    {
+      ...baseReq,
+      batch: {
+        schemaVersion: 'lca.model-batch-input.v1',
+        items: [
+          { id: 'p1', file: inputPath, outputDir: path.join(dir, 'part-1') },
+          { id: 'p2', file: inputPath, outputDir: path.join(dir, 'part-2') },
+        ],
+      },
+    },
+    env,
+    makeBatchExec('partial-fail'),
+  );
+  assert.equal(partial.status, 'failed');
+  assert.equal(partial.partialFailure, true);
+  assert.equal((partial.items as JsonObject[])[1]!.error, 'study_exact_method_missing');
+
+  const partialUnknown = calculateLocalModel(
+    {
+      ...baseReq,
+      batch: {
+        schemaVersion: 'lca.model-batch-input.v1',
+        items: [{ id: 's1', file: inputPath, outputDir: path.join(dir, 'part-unk') }],
+      },
+    },
+    env,
+    makeBatchExec('partial-unknown-err'),
+  );
+  assert.equal((partialUnknown.items as JsonObject[])[0]!.error, 'scenario_failed');
+
+  const defaultRun = calculateLocalModel(
+    {
+      ...baseReq,
+      batchPath: '-',
+      jobs: undefined,
+      threads: undefined,
+      timeoutMs: undefined,
+      batch: {
+        schemaVersion: 'lca.model-batch-input.v1',
+        items: [{ id: 's1', file: inputPath, outputDir: path.join(dir, 'run-stdin') }],
+      },
+    },
+    env,
+    makeBatchExec('default-threads'),
+  );
+  assert.equal(defaultRun.jobs, 1);
+
+  for (const [mode, pattern] of [
+    ['probe-fail', /probe failed/u],
+    ['probe-bad-json', /invalid capability description/u],
+    ['probe-no-cap', /does not support batch/u],
+    ['probe-old', /does not support batch/u],
+    ['bad-stdout', /local_batch_incomplete/u],
+    ['no-stderr-code', /did not complete\./u],
+    ['unknown-stderr-code', /did not complete\./u],
+    ['missing-items', /did not complete/u],
+    ['unexpected-output', /unexpected or duplicate/u],
+    ['bad-counters', /counters or profile/u],
+    ['bad-summary-json', /did not deliver a complete run/u],
+    ['incomplete-item', /did not deliver a complete run/u],
+  ] as const) {
+    assert.throws(
+      () =>
+        calculateLocalModel(
+          {
+            ...baseReq,
+            batch: {
+              schemaVersion: 'lca.model-batch-input.v1',
+              items: [{ id: 's1', file: inputPath, outputDir: path.join(dir, `c-${mode}`) }],
+            },
+          },
+          env,
+          makeBatchExec(mode),
+        ),
+      pattern,
+      mode,
+    );
+  }
+
+  assert.throws(
+    () =>
+      calculateLocalModel(
+        {
+          ...baseReq,
+          batch: {
+            schemaVersion: 'lca.model-batch-input.v1',
+            items: [{ id: 's1', file: inputPath, outputDir: path.join(dir, 'c-leak') }],
+          },
+        },
+        env,
+        makeBatchExec('unknown-stderr-code'),
+      ),
+    (err: Error) => !err.message.includes('example_private_value123'),
+  );
+
+  const badInputFile = path.join(dir, 'bad-input.json');
+  writeFileSync(badInputFile, JSON.stringify({ schemaVersion: 'wrong' }));
+  const badJsonFile = path.join(dir, 'bad-json.json');
+  writeFileSync(badJsonFile, '{');
+  const limitedInputFile = path.join(dir, 'limited-input.json');
+  writeFileSync(
+    limitedInputFile,
+    JSON.stringify({ schemaVersion: 'lca.model-input.v1', limits: { maxInputBytes: 10 } }),
+  );
+  const existingDir = path.join(dir, 'already');
+  mkdirSync(existingDir);
+  const notFile = path.join(dir, 'dir-as-input');
+  mkdirSync(notFile);
+  for (const badBatch of [
+    { schemaVersion: 'wrong', items: [] },
+    { schemaVersion: 'lca.model-batch-input.v1', items: [] },
+    {
+      schemaVersion: 'lca.model-batch-input.v1',
+      items: [{ id: 'x'.repeat(129), file: inputPath, outputDir: path.join(dir, 'long-id') }],
+    },
+    {
+      schemaVersion: 'lca.model-batch-input.v1',
+      items: [
+        { id: 'dup', file: inputPath, outputDir: path.join(dir, 'd1') },
+        { id: 'dup', file: inputPath, outputDir: path.join(dir, 'd2') },
+      ],
+    },
+    {
+      schemaVersion: 'lca.model-batch-input.v1',
+      items: [
+        { id: 'a', file: inputPath, outputDir: path.join(dir, 'same') },
+        { id: 'b', file: inputPath, outputDir: path.join(dir, 'same') },
+      ],
+    },
+    {
+      schemaVersion: 'lca.model-batch-input.v1',
+      items: [
+        { id: 'a', file: inputPath, outputDir: path.join(dir, 'same') },
+        { id: 'b', file: inputPath, outputDir: path.join(dir, 'same', 'nested') },
+      ],
+    },
+    {
+      schemaVersion: 'lca.model-batch-input.v1',
+      items: [
+        { id: 'a', file: inputPath, outputDir: path.join(dir, 'parent', 'nested') },
+        { id: 'b', file: inputPath, outputDir: path.join(dir, 'parent') },
+      ],
+    },
+    {
+      schemaVersion: 'lca.model-batch-input.v1',
+      items: [{ id: 'a', file: inputPath, outputDir: existingDir }],
+    },
+    {
+      schemaVersion: 'lca.model-batch-input.v1',
+      items: [{ id: 'a', file: path.join(dir, 'missing.json'), outputDir: path.join(dir, 'miss') }],
+    },
+    {
+      schemaVersion: 'lca.model-batch-input.v1',
+      items: [{ id: 'a', file: notFile, outputDir: path.join(dir, 'dir-in') }],
+    },
+    {
+      schemaVersion: 'lca.model-batch-input.v1',
+      items: [{ id: 'a', file: badJsonFile, outputDir: path.join(dir, 'bad-json') }],
+    },
+    {
+      schemaVersion: 'lca.model-batch-input.v1',
+      items: [{ id: 'a', file: badInputFile, outputDir: path.join(dir, 'bad-schema') }],
+    },
+    {
+      schemaVersion: 'lca.model-batch-input.v1',
+      items: [
+        { id: 'a', file: inputPath, outputDir: path.join(dir, 'small-cap'), maxInputBytes: 5 },
+      ],
+    },
+    {
+      schemaVersion: 'lca.model-batch-input.v1',
+      items: [{ id: 'a', file: limitedInputFile, outputDir: path.join(dir, 'too-big') }],
+    },
+  ])
+    assert.throws(() => calculateLocalModel({ ...baseReq, batch: badBatch }, env));
+
+  assert.equal(
+    canonicalOutputKey(path.join(dir, 'MixedCase'), 'darwin'),
+    canonicalOutputKey(path.join(dir, 'mixedcase'), 'darwin'),
+  );
+  assert.notEqual(
+    canonicalOutputKey(path.join(dir, 'MixedCase'), 'linux'),
+    canonicalOutputKey(path.join(dir, 'mixedcase'), 'linux'),
+  );
+  const ports = createDatasetPorts({}, noNetwork);
+  assert.equal((await runDatasetCommand(['model', 'calculate', '--json'], ports)).exitCode, 2);
+  assert.equal(
+    (
+      await runDatasetCommand(
+        ['model', 'calculate', '--file', inputPath, '--batch', batchPath, '--json'],
+        ports,
+      )
+    ).exitCode,
+    2,
+  );
+  assert.equal(
+    (
+      await runDatasetCommand(
+        [
+          'model',
+          'calculate',
+          '--batch',
+          batchPath,
+          '--output-dir',
+          path.join(dir, 'out'),
+          '--json',
+        ],
+        ports,
+      )
+    ).exitCode,
+    2,
+  );
+  assert.equal(
+    (
+      await runDatasetCommand(
+        [
+          'model',
+          'calculate',
+          '--file',
+          inputPath,
+          '--output-dir',
+          path.join(dir, 'out'),
+          '--jobs',
+          '2',
+          '--json',
+        ],
+        ports,
+      )
+    ).exitCode,
+    2,
+  );
+  ports.operations = async () => ({
+    engine: 'native',
+    engineVersion: '1',
+    totalCount: 2,
+    completedCount: 2,
+    failedCount: 0,
+    partialFailure: false,
+    artifacts: [],
+  });
+  const batchCmd = await runDatasetCommand(
+    [
+      'model',
+      'calculate',
+      '--batch',
+      batchPath,
+      '--jobs',
+      '2',
+      '--threads',
+      '2',
+      '--timeout-ms',
+      '5000',
+      '--json',
+    ],
+    ports,
+  );
+  assert.equal(batchCmd.exitCode, 0, batchCmd.stdout);
+  assert.match(JSON.parse(batchCmd.stdout).summary, /2\/2/u);
+  const batchDefaultCmd = await runDatasetCommand(
+    ['model', 'calculate', '--batch', batchPath, '--json'],
+    ports,
+  );
+  assert.equal(batchDefaultCmd.exitCode, 0, batchDefaultCmd.stdout);
+  ports.operations = async () => ({
+    engine: 'native',
+    engineVersion: '1',
+    totalCount: 2,
+    completedCount: 1,
+    failedCount: 1,
+    partialFailure: true,
+    items: [
+      { id: 's1', status: 'completed' },
+      { id: 's2', status: 'failed' },
+    ],
+    artifacts: [],
+  });
+  const partialCmd = await runDatasetCommand(
+    ['model', 'calculate', '--batch', batchPath, '--json'],
+    ports,
+  );
+  assert.equal(partialCmd.exitCode, 1, partialCmd.stdout);
+  assert.equal(JSON.parse(partialCmd.stdout).outcome, 'calculation_partial_failure');
+  const singleThreads = await runDatasetCommand(
+    [
+      'model',
+      'calculate',
+      '--file',
+      inputPath,
+      '--output-dir',
+      path.join(dir, 'out-t'),
+      '--threads',
+      '2',
+      '--json',
+    ],
+    ports,
+  );
+  assert.equal(singleThreads.exitCode, 0, singleThreads.stdout);
 });
 
 test('native input diagnostics retain bounded port identities without forwarding arbitrary stderr or retrying', (t) => {

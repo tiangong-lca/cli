@@ -15,10 +15,12 @@ import os from 'node:os';
 import path from 'node:path';
 import type { spawnSync } from 'node:child_process';
 import {
+  modelRuntimeEnvironment,
   modelRuntimeFile,
   readModelRuntime,
   resolveModelRuntime,
   setupModelRuntime,
+  validateThreads,
 } from '../src/adapters/model-runtime.js';
 import { readLocalCalculation } from '../src/adapters/calculation.js';
 import { runSetupCommand } from '../src/commands/setup.js';
@@ -341,4 +343,173 @@ test('calculation command exports contributions and compares two saved Run direc
     scenario: 12,
     change: 6,
   });
+});
+
+test('runtime environment bounds native thread variables and validates --threads', () => {
+  const baseEnv = {
+    PATH: '/usr/bin',
+    TIANGONG_LCA_ACCESS_TOKEN: 'secret',
+    OMP_NUM_THREADS: '32',
+    OPENBLAS_NUM_THREADS: '32',
+    RAYON_NUM_THREADS: '32',
+  };
+  const defaulted = modelRuntimeEnvironment(baseEnv);
+  assert.equal(defaulted.TIANGONG_LCA_ACCESS_TOKEN, undefined);
+  assert.equal(defaulted.OMP_NUM_THREADS, '1');
+  assert.equal(defaulted.OPENBLAS_NUM_THREADS, '1');
+  assert.equal(defaulted.RAYON_NUM_THREADS, '1');
+  const explicit = modelRuntimeEnvironment(baseEnv, 4);
+  assert.equal(explicit.OMP_NUM_THREADS, '4');
+  assert.equal(explicit.OPENBLAS_NUM_THREADS, '4');
+  assert.equal(explicit.RAYON_NUM_THREADS, '4');
+  assert.equal(validateThreads(undefined), undefined);
+  assert.equal(validateThreads('8'), 8);
+  assert.equal(validateThreads(2), 2);
+  for (const invalid of [0, -1, 65, 1.5, 'abc', null])
+    assert.throws(() => validateThreads(invalid), /integer from 1 to 64/u);
+});
+
+test('calculation result supports multi-kind single-load reads, --output, and --output-dir', async (t) => {
+  const dir = fixture(t);
+  const f = savedRun(dir);
+  const prepared = {
+    ...f.prepared,
+    numeric: {
+      inventoryAxes: [{ flowId: 'f' }],
+      methodAxes: [{ id: 'climate', version: '1', unit: 'kg' }],
+      views: [{ port: { instanceId: '1', exchangeId: '0' } }],
+      b: [[2]],
+      c: [[3]],
+      reference: { flow: { id: 'f', version: '1' }, unit: 'kg', pivot: 1 },
+    },
+  };
+  f.write('prepared', prepared);
+  f.write('summary', { ...f.summary, amount: 1 });
+  f.write('result', {
+    ...f.result,
+    preparedArtifactSha256: createHash('sha256').update(JSON.stringify(prepared)).digest('hex'),
+    x: [1],
+    g: [2],
+    h: [6],
+    completeLciaScores: true,
+  });
+
+  const combined = readLocalCalculation(dir, 'activities,lci,lcia,contributions');
+  assert.deepEqual(combined.kinds, ['activities', 'lci', 'lcia', 'contributions']);
+  const results = combined.results as Record<string, JsonObject>;
+  assert.equal((results.lcia!.items as unknown[]).length, 1);
+  assert.equal((results.contributions!.items as JsonObject[])[0]!.amount, 6);
+
+  // Invalid multi-kind selections and conflicting output options fail with exit code 2.
+  for (const args of [
+    ['result', '--dir', dir, '--kind', 'lci,lci'],
+    ['result', '--dir', dir, '--kind', 'lci,bogus'],
+    [
+      'result',
+      '--dir',
+      dir,
+      '--kind',
+      'all',
+      '--output',
+      path.join(dir, 'a.json'),
+      '--output-dir',
+      path.join(dir, 'out'),
+    ],
+  ]) {
+    const failed = await runCalculationCommand([...args, '--json'], readLocalCalculation);
+    assert.equal(failed.exitCode, 2, failed.stdout);
+  }
+
+  // Export all kinds into a new directory.
+  const exportDir = path.join(dir, 'exports');
+  const exportedAll = await runCalculationCommand(
+    ['result', '--dir', dir, '--kind', 'all', '--output-dir', exportDir, '--json'],
+    readLocalCalculation,
+  );
+  assert.equal(exportedAll.exitCode, 0, exportedAll.stdout);
+  const parsedAll = JSON.parse(exportedAll.stdout);
+  assert.equal(parsedAll.artifacts.length, 4);
+  assert.equal(parsedAll.completeness.completeArtifact, true);
+  assert.equal(JSON.parse(readFileSync(path.join(exportDir, 'lcia.json'), 'utf8')).items.length, 1);
+  // Existing --output-dir fails closed without leaking the full payload.
+  const collision = await runCalculationCommand(
+    ['result', '--dir', dir, '--kind', 'all', '--output-dir', exportDir, '--json'],
+    readLocalCalculation,
+  );
+  assert.equal(collision.exitCode, 1, collision.stdout);
+  assert.deepEqual(JSON.parse(collision.stdout).data, {});
+  // Empty --output fails closed instead of silently disabling export.
+  const emptyOut = await runCalculationCommand(
+    ['result', '--dir', dir, '--kind', 'lci', '--output', '', '--json'],
+    readLocalCalculation,
+  );
+  assert.equal(emptyOut.exitCode, 2, emptyOut.stdout);
+  // Partial write failure inside --output-dir cleans up the newly created directory.
+  const partialDir = path.join(dir, 'partial-cleanup');
+  const failingSecondWrite = (targetDir: string, kind: string) =>
+    kind === 'lci,lcia'
+      ? {
+          execution: 'local',
+          outputDirectory: targetDir,
+          kinds: ['lci', 'lcia'],
+          results: {
+            lci: { kind: 'lci', items: [{ amount: 1 }] },
+            lcia: {
+              kind: 'lcia',
+              items: [
+                {
+                  get bad() {
+                    throw new Error('boom');
+                  },
+                },
+              ],
+            },
+          },
+        }
+      : {};
+  const failedMulti = await runCalculationCommand(
+    ['result', '--dir', dir, '--kind', 'lci,lcia', '--output-dir', partialDir, '--json'],
+    failingSecondWrite,
+  );
+  assert.equal(failedMulti.exitCode, 1, failedMulti.stdout);
+  assert.equal(existsSync(partialDir), false);
+  assert.equal(JSON.parse(failedMulti.stdout).artifacts.length, 0);
+
+  // Single kind with --output-dir.
+  const singleDir = path.join(dir, 'single-export');
+  const singleRes = await runCalculationCommand(
+    ['result', '--dir', dir, '--kind', 'lci', '--output-dir', singleDir, '--json'],
+    readLocalCalculation,
+  );
+  assert.equal(singleRes.exitCode, 0, singleRes.stdout);
+  assert.equal(JSON.parse(readFileSync(path.join(singleDir, 'lci.json'), 'utf8')).items.length, 1);
+
+  // Multi-kind with --output (single combined file) and stdout truncation (>20 items).
+  const many = Array.from({ length: 25 }, (_, i) => ({ amount: i }));
+  const mockMany = () => ({
+    execution: 'local',
+    outputDirectory: dir,
+    kinds: ['lci', 'lcia'],
+    results: { lci: { kind: 'lci', items: many }, lcia: { kind: 'lcia', items: [{ amount: 1 }] } },
+  });
+  const trunc = await runCalculationCommand(
+    ['result', '--dir', dir, '--kind', 'lci,lcia', '--json'],
+    mockMany,
+  );
+  assert.equal(trunc.exitCode, 0, trunc.stdout);
+  const truncJson = JSON.parse(trunc.stdout);
+  assert.equal(truncJson.completeness.truncated, true);
+  assert.equal(truncJson.completeness.total, 26);
+  assert.equal(truncJson.completeness.returned, 21);
+  assert.equal(truncJson.data.results.lci.items.length, 20);
+  const combinedFile = path.join(dir, 'combined.json');
+  const written = await runCalculationCommand(
+    ['result', '--dir', dir, '--kind', 'lci,lcia', '--output', combinedFile, '--json'],
+    mockMany,
+  );
+  assert.equal(written.exitCode, 0, written.stdout);
+  const writtenJson = JSON.parse(written.stdout);
+  assert.equal(writtenJson.completeness.completeArtifact, true);
+  assert.equal(writtenJson.completeness.returned, 0);
+  assert.equal(JSON.parse(readFileSync(combinedFile, 'utf8')).results.lci.items.length, 25);
 });
