@@ -44,9 +44,7 @@ const DEFAULT_POLL_MS = 200;
 const MAX_NODE_TIMER_DELAY_MS = 2_147_483_647;
 
 function sleepMs(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
+  return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
 function normalizeLockTimings(options: StateLockOptions): { timeoutMs: number; pollMs: number } {
@@ -130,42 +128,11 @@ export async function withStateFileLock<T>(
     }
 
     mkdirSync(path.dirname(lockPath), { recursive: true });
+    let fileDescriptor: number;
     try {
-      const fileDescriptor = openSync(lockPath, 'wx');
-      const ownStat = fstatSync(fileDescriptor, { bigint: true });
-      const updatedAt = (options.now ?? new Date()).toISOString();
-      const metadata: StateLockMetadata = {
-        ...options.metadata,
-        ownerPid: currentPid,
-        ownerHost: currentHost,
-        reason: options.reason,
-        updatedAt,
-      };
-      try {
-        writeLockMetadata(fileDescriptor, metadata);
-      } catch (writeError) {
-        closeSync(fileDescriptor);
-        removeOwnedLockFile(lockPath, ownStat);
-        throw writeError;
-      }
-
-      const owner = createActiveStateLock();
-      setActiveStateLock(lockKey, owner);
-
-      try {
-        return await runStateLockScope(lockKey, owner, task);
-      } finally {
-        await owner.drained;
-        closeSync(fileDescriptor);
-        removeOwnedLockFile(lockPath, ownStat);
-        deleteActiveStateLock(lockKey);
-        owner.release();
-      }
+      fileDescriptor = openSync(lockPath, 'wx');
     } catch (error) {
-      if (!isErrnoException(error, 'EEXIST')) {
-        throw error;
-      }
-
+      if (!isErrnoException(error, 'EEXIST')) throw error;
       const metadata = readStateLockMetadata(lockPath);
       if (
         isStaleLockOwner(metadata, stalePolicy, currentHost) &&
@@ -179,13 +146,42 @@ export async function withStateFileLock<T>(
       ) {
         continue;
       }
-
       const waitedMs = Date.now() - startedAt;
       if (timeoutMs === 0 || waitedMs >= timeoutMs) {
         throw new StateLockTimeoutError(lockPath, options.reason, waitedMs, metadata);
       }
-
       await sleep(pollMs);
+      continue;
+    }
+
+    const ownStat = fstatSync(fileDescriptor, { bigint: true });
+    const updatedAt = (options.now ?? new Date()).toISOString();
+    const metadata: StateLockMetadata = {
+      ...options.metadata,
+      ownerPid: currentPid,
+      ownerHost: currentHost,
+      reason: options.reason,
+      updatedAt,
+    };
+    try {
+      writeLockMetadata(fileDescriptor, metadata);
+    } catch (writeError) {
+      closeSync(fileDescriptor);
+      removeOwnedLockFile(lockPath, ownStat);
+      throw writeError;
+    }
+
+    const owner = createActiveStateLock();
+    setActiveStateLock(lockKey, owner);
+
+    try {
+      return await runStateLockScope(lockKey, owner, task);
+    } finally {
+      await owner.drained;
+      closeSync(fileDescriptor);
+      removeOwnedLockFile(lockPath, ownStat);
+      deleteActiveStateLock(lockKey);
+      owner.release();
     }
   }
 }

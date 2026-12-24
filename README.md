@@ -13,9 +13,9 @@ whenToUpdate:
 checkPaths:
   - README.md
   - src/commands/**
-lastReviewedAt: 2026-12-23
-lastReviewedCommit: e2ffae7915b12937b0b82d66064c053d9ffce9ce
-lastReviewedNote: 'CLI #618 增加精确版本 Source 附件下载用法和权限要求。'
+lastReviewedAt: 2026-12-24
+lastReviewedCommit: 38a1f64c679c2c2ea1c2f65bf57dcc74bcadab4c
+lastReviewedNote: 'CLI #634 reviewed state-lock EEXIST acquisition scoping and pinned-fd stale .reclaim cleanup; remaining contracts unchanged.'
 ---
 
 # TianGong LCA CLI
