@@ -1,16 +1,6 @@
-import {
-  closeSync,
-  fstatSync,
-  lstatSync,
-  openSync,
-  readFileSync,
-  rmSync,
-  unlinkSync,
-  writeFileSync,
-} from 'node:fs';
+import fs from 'node:fs';
 
 export type StaleLockPolicy = 'local-pid' | 'same-host-pid' | 'never';
-
 export type StateLockFileMetadata = {
   ownerPid: number;
   ownerHost: string;
@@ -37,28 +27,26 @@ export function isProcessAlive(pid: number): boolean {
 }
 
 export function writeLockMetadata(fileDescriptor: number, metadata: StateLockFileMetadata): void {
-  writeFileSync(fileDescriptor, `${JSON.stringify(metadata, null, 2)}\n`, 'utf8');
+  fs.writeFileSync(fileDescriptor, `${JSON.stringify(metadata, null, 2)}\n`, 'utf8');
 }
 
-export function readStateLockMetadata(lockPath: string): Record<string, unknown> | null {
-  let text: string;
-  try {
-    text = readFileSync(lockPath, 'utf8').trim();
-  } catch (error) {
-    if (isErrnoException(error, 'ENOENT')) {
-      return null;
-    }
-    throw error;
-  }
-  if (!text) {
-    return null;
-  }
-
+function parseLockMetadata(rawText: string): Record<string, unknown> | null {
+  const text = rawText.trim();
+  if (!text) return null;
   try {
     const parsed = JSON.parse(text);
     return parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>) : null;
   } catch {
     return { raw: text };
+  }
+}
+
+export function readStateLockMetadata(lockPath: string): Record<string, unknown> | null {
+  try {
+    return parseLockMetadata(fs.readFileSync(lockPath, 'utf8'));
+  } catch (error) {
+    if (isErrnoException(error, 'ENOENT')) return null;
+    throw error;
   }
 }
 
@@ -68,11 +56,9 @@ function fileIdentity(stat: { dev: bigint; ino: bigint }): string {
 
 function readFileIdentity(filePath: string): string | null {
   try {
-    return fileIdentity(lstatSync(filePath, { bigint: true }));
+    return fileIdentity(fs.lstatSync(filePath, { bigint: true }));
   } catch (error) {
-    if (isErrnoException(error, 'ENOENT')) {
-      return null;
-    }
+    if (isErrnoException(error, 'ENOENT')) return null;
     throw error;
   }
 }
@@ -83,26 +69,54 @@ export function isStaleLockOwner(
   currentHost: string,
 ): boolean {
   const ownerPid = metadata?.ownerPid;
-  const ownerHost = metadata?.ownerHost;
   return (
     stalePolicy !== 'never' &&
     typeof ownerPid === 'number' &&
     !isProcessAlive(ownerPid) &&
-    (stalePolicy === 'local-pid' || ownerHost === currentHost)
+    (stalePolicy === 'local-pid' || metadata?.ownerHost === currentHost)
   );
 }
 
 export function removeOwnedLockFile(lockPath: string, ownStat: { dev: bigint; ino: bigint }): void {
   try {
-    const currentStat = lstatSync(lockPath, { bigint: true });
-    if (currentStat.isFile() && fileIdentity(currentStat) !== fileIdentity(ownStat)) {
-      return;
-    }
-    unlinkSync(lockPath);
+    const currentStat = fs.lstatSync(lockPath, { bigint: true });
+    if (currentStat.isFile() && fileIdentity(currentStat) !== fileIdentity(ownStat)) return;
+    fs.unlinkSync(lockPath);
   } catch (error) {
     if (!isErrnoException(error, 'ENOENT')) {
       process.stderr.write(`Failed to remove state lock file: ${lockPath}\n`);
     }
+  }
+}
+
+function unlinkIfPresent(filePath: string): void {
+  try {
+    fs.unlinkSync(filePath);
+  } catch (error) {
+    if (!isErrnoException(error, 'ENOENT')) throw error;
+  }
+}
+
+function removeStaleReclaimFile(
+  reclaimPath: string,
+  stalePolicy: StaleLockPolicy,
+  currentHost: string,
+): void {
+  let fd: number;
+  try {
+    fd = fs.openSync(reclaimPath, 'r');
+  } catch (error) {
+    if (isErrnoException(error, 'ENOENT')) return;
+    throw error;
+  }
+  try {
+    const pinnedId = fileIdentity(fs.fstatSync(fd, { bigint: true }));
+    if (!isStaleLockOwner(parseLockMetadata(fs.readFileSync(fd, 'utf8')), stalePolicy, currentHost))
+      return;
+    if (readFileIdentity(reclaimPath) !== pinnedId) return;
+    unlinkIfPresent(reclaimPath);
+  } finally {
+    fs.closeSync(fd);
   }
 }
 
@@ -114,25 +128,17 @@ export function tryRemoveStaleLock(options: {
   updatedAt: string;
 }): boolean {
   const beforeIdentity = readFileIdentity(options.lockPath);
-  if (!beforeIdentity) {
-    return true;
-  }
+  if (!beforeIdentity) return true;
   const reclaimPath = `${options.lockPath}.reclaim`;
   let reclaimFd: number;
   try {
-    reclaimFd = openSync(reclaimPath, 'wx');
+    reclaimFd = fs.openSync(reclaimPath, 'wx');
   } catch (error) {
-    if (!isErrnoException(error, 'EEXIST')) {
-      throw error;
-    }
-    const reclaimMetadata = readStateLockMetadata(reclaimPath);
-    if (isStaleLockOwner(reclaimMetadata, options.stalePolicy, options.currentHost)) {
-      rmSync(reclaimPath, { force: true });
-    }
+    if (!isErrnoException(error, 'EEXIST')) throw error;
+    removeStaleReclaimFile(reclaimPath, options.stalePolicy, options.currentHost);
     return false;
   }
-
-  const reclaimStat = fstatSync(reclaimFd, { bigint: true });
+  const reclaimStat = fs.fstatSync(reclaimFd, { bigint: true });
   try {
     writeLockMetadata(reclaimFd, {
       ownerPid: options.currentPid,
@@ -141,9 +147,7 @@ export function tryRemoveStaleLock(options: {
       updatedAt: options.updatedAt,
     });
     const afterIdentity = readFileIdentity(options.lockPath);
-    if (!afterIdentity) {
-      return true;
-    }
+    if (!afterIdentity) return true;
     const latestMetadata = readStateLockMetadata(options.lockPath);
     if (
       afterIdentity !== beforeIdentity ||
@@ -151,16 +155,10 @@ export function tryRemoveStaleLock(options: {
     ) {
       return false;
     }
-    try {
-      unlinkSync(options.lockPath);
-    } catch (unlinkError) {
-      if (!isErrnoException(unlinkError, 'ENOENT')) {
-        throw unlinkError;
-      }
-    }
+    unlinkIfPresent(options.lockPath);
     return true;
   } finally {
-    closeSync(reclaimFd);
+    fs.closeSync(reclaimFd);
     removeOwnedLockFile(reclaimPath, reclaimStat);
   }
 }

@@ -31,9 +31,9 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-12-23
-lastReviewedCommit: e2ffae7915b12937b0b82d66064c053d9ffce9ce
-lastReviewedNote: 'Reviewed dev-only pnpm overrides (glob 14.0.6, minimatch 11.0.10, semver@^7 7.8.6) resolving all remaining Dependabot advisories; CLI runtime, coverage, validation, and release contracts remain unchanged.'
+lastReviewedAt: 2026-12-24
+lastReviewedCommit: 38a1f64c679c2c2ea1c2f65bf57dcc74bcadab4c
+lastReviewedNote: 'CLI #634 reviewed state-lock EEXIST acquisition scoping and pinned-fd stale .reclaim cleanup; remaining contracts unchanged.'
 related:
   - ../../AGENTS.md
   - ../../.docpact/config.yaml

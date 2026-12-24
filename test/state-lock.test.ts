@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {
   closeSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   openSync,
@@ -624,7 +625,14 @@ test('withStateFileLock cleans up empty lock file on metadata write failure', as
       () => withStateFileLock(statePath, { reason: 'write-fail' }, () => 'never'),
       (error: unknown) => (error as NodeJS.ErrnoException).code === 'ENOSPC',
     );
+    assert.equal(existsSync(lockPath), false);
     assert.equal(readStateLockMetadata(lockPath), null);
+    mutableFs.writeFileSync = originalWriteFileSync;
+    syncBuiltinESMExports();
+    assert.equal(
+      await withStateFileLock(statePath, { reason: 'reacquire-after-enospc' }, () => 'ok'),
+      'ok',
+    );
   } finally {
     mutableFs.writeFileSync = originalWriteFileSync;
     syncBuiltinESMExports();
@@ -886,6 +894,229 @@ test('withStateFileLock handles vanishing stale locks and propagates unexpected 
     mutableFs.lstatSync = originalLstatSync;
     mutableFs.openSync = originalOpenSync;
     mutableFs.unlinkSync = originalUnlinkSync;
+    syncBuiltinESMExports();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('withStateFileLock does not retry when task or metadata write throws EEXIST', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'tg-cli-state-lock-eexist-task-'));
+  const statePath = path.join(dir, 'state.json');
+  const lockPath = lockPathForState(statePath);
+  const originalWriteFileSync = mutableFs.writeFileSync;
+  let taskCalls = 0;
+
+  try {
+    await assert.rejects(
+      withStateFileLock(
+        statePath,
+        { reason: 'no-replay-eexist-sync', timeoutMs: 200, pollMs: 10 },
+        () => {
+          taskCalls += 1;
+          throw createErrnoError('EEXIST', 'callback artifact already exists');
+        },
+      ),
+      (error: unknown) => {
+        assert.equal((error as NodeJS.ErrnoException).code, 'EEXIST');
+        assert.match((error as Error).message, /callback artifact already exists/u);
+        return true;
+      },
+    );
+    assert.equal(taskCalls, 1);
+    assert.equal(readStateLockMetadata(lockPath), null);
+
+    await assert.rejects(
+      withStateFileLock(
+        statePath,
+        { reason: 'no-replay-eexist-async', timeoutMs: 200, pollMs: 10 },
+        async () => {
+          taskCalls += 1;
+          throw createErrnoError('EEXIST', 'async artifact already exists');
+        },
+      ),
+      (error: unknown) => (error as NodeJS.ErrnoException).code === 'EEXIST',
+    );
+    assert.equal(taskCalls, 2);
+    assert.equal(readStateLockMetadata(lockPath), null);
+
+    mutableFs.writeFileSync = ((...args: Parameters<typeof mutableFs.writeFileSync>) => {
+      if (typeof args[0] === 'number') {
+        throw createErrnoError('EEXIST', 'metadata write EEXIST');
+      }
+      return originalWriteFileSync(...args);
+    }) as typeof mutableFs.writeFileSync;
+    syncBuiltinESMExports();
+    await assert.rejects(
+      withStateFileLock(statePath, { reason: 'meta-eexist', timeoutMs: 200, pollMs: 10 }, () => {
+        taskCalls += 1;
+        return 'never';
+      }),
+      (error: unknown) => (error as NodeJS.ErrnoException).code === 'EEXIST',
+    );
+    assert.equal(taskCalls, 2);
+    assert.equal(existsSync(lockPath), false);
+    assert.equal(readStateLockMetadata(lockPath), null);
+    mutableFs.writeFileSync = originalWriteFileSync;
+    syncBuiltinESMExports();
+    assert.equal(
+      await withStateFileLock(
+        statePath,
+        { reason: 'reacquire-after-meta-eexist', timeoutMs: 200, pollMs: 10 },
+        () => 'reacquired',
+      ),
+      'reacquired',
+    );
+  } finally {
+    mutableFs.writeFileSync = originalWriteFileSync;
+    syncBuiltinESMExports();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('withStateFileLock pins fd for stale reclaim cleanup, preserves live replacements, and propagates errors', async () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'tg-cli-state-lock-reclaim-identity-'));
+  const statePath = path.join(dir, 'state.json');
+  const lockPath = lockPathForState(statePath);
+  const reclaimPath = `${lockPath}.reclaim`;
+  const originalOpenSync = mutableFs.openSync;
+  const originalReadFileSync = mutableFs.readFileSync;
+  const originalUnlinkSync = mutableFs.unlinkSync;
+  const originalLstatSync = mutableFs.lstatSync;
+
+  const writeStalePair = () => {
+    writeFileSync(
+      lockPath,
+      `${JSON.stringify({ ownerPid: 999_999_999, ownerHost: os.hostname(), reason: 'stale', updatedAt: 'old' })}\n`,
+      'utf8',
+    );
+    writeFileSync(
+      reclaimPath,
+      `${JSON.stringify({ ownerPid: 999_999_999, ownerHost: os.hostname(), reason: 'stale-lock-reclaim', updatedAt: 'old' })}\n`,
+      'utf8',
+    );
+  };
+
+  try {
+    // A. Pinning the stale fd prevents inode reuse; replacing .reclaim preserves the new live file.
+    writeStalePair();
+    let replacedReclaim = false;
+    mutableFs.readFileSync = ((...args: Parameters<typeof mutableFs.readFileSync>) => {
+      const value = originalReadFileSync(...args);
+      if (typeof args[0] === 'number' && !replacedReclaim) {
+        replacedReclaim = true;
+        unlinkSync(reclaimPath);
+        writeFileSync(
+          reclaimPath,
+          `${JSON.stringify({ ownerPid: process.pid, ownerHost: os.hostname(), reason: 'live-reclaim-winner', updatedAt: 'now' })}\n`,
+          'utf8',
+        );
+      }
+      return value;
+    }) as typeof mutableFs.readFileSync;
+    syncBuiltinESMExports();
+
+    await assert.rejects(
+      withStateFileLock(statePath, { reason: 'reclaim-race', timeoutMs: 0 }, () => 'no'),
+      StateLockTimeoutError,
+    );
+    assert.equal(readStateLockMetadata(reclaimPath)?.reason, 'live-reclaim-winner');
+    mutableFs.readFileSync = originalReadFileSync;
+    syncBuiltinESMExports();
+
+    // B. .reclaim vanishing before openSync('r') returns cleanly without error.
+    writeStalePair();
+    let vanishedOnOpen = false;
+    mutableFs.openSync = ((
+      filePath: Parameters<typeof mutableFs.openSync>[0],
+      flags: Parameters<typeof mutableFs.openSync>[1],
+      mode?: Parameters<typeof mutableFs.openSync>[2],
+    ) => {
+      if (String(filePath) === reclaimPath && flags === 'r' && !vanishedOnOpen) {
+        vanishedOnOpen = true;
+        originalUnlinkSync(reclaimPath);
+      }
+      return originalOpenSync(filePath, flags, mode);
+    }) as typeof mutableFs.openSync;
+    syncBuiltinESMExports();
+    await assert.rejects(
+      withStateFileLock(statePath, { reason: 'reclaim-vanish-open', timeoutMs: 0 }, () => 'no'),
+      StateLockTimeoutError,
+    );
+    mutableFs.openSync = originalOpenSync;
+    syncBuiltinESMExports();
+
+    // C. Unexpected EACCES opening .reclaim propagates rather than becoming a timeout.
+    writeStalePair();
+    mutableFs.openSync = ((
+      filePath: Parameters<typeof mutableFs.openSync>[0],
+      flags: Parameters<typeof mutableFs.openSync>[1],
+      mode?: Parameters<typeof mutableFs.openSync>[2],
+    ) => {
+      if (String(filePath) === reclaimPath && flags === 'r') {
+        throw createErrnoError('EACCES', 'cannot open reclaim');
+      }
+      return originalOpenSync(filePath, flags, mode);
+    }) as typeof mutableFs.openSync;
+    syncBuiltinESMExports();
+    await assert.rejects(
+      withStateFileLock(statePath, { reason: 'reclaim-open-eacces', timeoutMs: 0 }, () => 'no'),
+      (error: unknown) => (error as NodeJS.ErrnoException).code === 'EACCES',
+    );
+    mutableFs.openSync = originalOpenSync;
+    syncBuiltinESMExports();
+
+    // D. ENOENT on unlinkSync(reclaimPath) is ignored; EACCES on unlinkSync propagates.
+    writeStalePair();
+    let unlinkEnoentOnce = false;
+    mutableFs.unlinkSync = ((filePath: Parameters<typeof mutableFs.unlinkSync>[0]) => {
+      if (String(filePath) === reclaimPath && !unlinkEnoentOnce) {
+        unlinkEnoentOnce = true;
+        originalUnlinkSync(reclaimPath);
+        throw createErrnoError('ENOENT', 'reclaim already removed');
+      }
+      return originalUnlinkSync(filePath);
+    }) as typeof mutableFs.unlinkSync;
+    syncBuiltinESMExports();
+    await assert.rejects(
+      withStateFileLock(statePath, { reason: 'reclaim-unlink-enoent', timeoutMs: 0 }, () => 'no'),
+      StateLockTimeoutError,
+    );
+    mutableFs.unlinkSync = originalUnlinkSync;
+    syncBuiltinESMExports();
+
+    writeStalePair();
+    mutableFs.unlinkSync = ((filePath: Parameters<typeof mutableFs.unlinkSync>[0]) => {
+      if (String(filePath) === reclaimPath) {
+        throw createErrnoError('EACCES', 'reclaim unlink denied');
+      }
+      return originalUnlinkSync(filePath);
+    }) as typeof mutableFs.unlinkSync;
+    syncBuiltinESMExports();
+    await assert.rejects(
+      withStateFileLock(statePath, { reason: 'reclaim-unlink-eacces', timeoutMs: 0 }, () => 'no'),
+      (error: unknown) => (error as NodeJS.ErrnoException).code === 'EACCES',
+    );
+    mutableFs.unlinkSync = originalUnlinkSync;
+    syncBuiltinESMExports();
+
+    // E. EIO on lstatSync(reclaimPath) propagates cleanly.
+    writeStalePair();
+    mutableFs.lstatSync = ((...args: Parameters<typeof mutableFs.lstatSync>) => {
+      if (String(args[0]) === reclaimPath) {
+        throw createErrnoError('EIO', 'reclaim lstat failed');
+      }
+      return originalLstatSync(...args);
+    }) as typeof mutableFs.lstatSync;
+    syncBuiltinESMExports();
+    await assert.rejects(
+      withStateFileLock(statePath, { reason: 'reclaim-lstat-eio', timeoutMs: 0 }, () => 'no'),
+      (error: unknown) => (error as NodeJS.ErrnoException).code === 'EIO',
+    );
+  } finally {
+    mutableFs.openSync = originalOpenSync;
+    mutableFs.readFileSync = originalReadFileSync;
+    mutableFs.unlinkSync = originalUnlinkSync;
+    mutableFs.lstatSync = originalLstatSync;
     syncBuiltinESMExports();
     rmSync(dir, { recursive: true, force: true });
   }
