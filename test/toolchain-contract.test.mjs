@@ -385,7 +385,7 @@ test('workflows use the reviewed Node 24 pnpm setup, frozen installs, and truste
     for (const setup of collectPnpmSetupBlocks(content)) {
       const validCache =
         setup.cache === 'true' ||
-        (displayPath(workflowPath) === '.github/workflows/quality-gate.yml' &&
+        (displayPath(workflowPath).replaceAll('\\', '/') === '.github/workflows/quality-gate.yml' &&
           setup.cache === "${{ runner.environment == 'github-hosted' }}");
       if (
         setup.revision !== PNPM_SETUP_ACTION ||
