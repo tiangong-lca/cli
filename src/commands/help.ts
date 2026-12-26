@@ -1,3 +1,4 @@
+import { reviewActions } from './review.js';
 import { datasetTypes, actionsFor } from '../application/dataset-types.js';
 import type { CommandIO } from '../shared/command-result.js';
 
@@ -107,18 +108,12 @@ export function rootHelp(usage: string): CommandIO {
     },
     review: {
       description: 'Submit, inspect, comment on, and record decisions for dataset reviews.',
-      subcommands: [
-        'submit',
-        'resubmit',
-        'get',
-        'list',
-        'opinions',
-        'materials',
-        'comment',
-        'decide',
-      ],
+      subcommands: reviewActions,
       machineHelp: true,
       examples: [
+        'tiangong-lca review capabilities --json',
+        'tiangong-lca review list --role reviewer --queue pending --json',
+        'tiangong-lca review draft save --input draft.json --dry-run --json',
         'tiangong-lca review list --role submitter --json',
         'tiangong-lca review --help --json',
       ],
@@ -218,7 +213,7 @@ export function rootHelp(usage: string): CommandIO {
         'import-lca': ['convert'],
         'batch-apply': ['--manifest', '--concurrency', '--checkpoint', '--dry-run', '--readback'],
       },
-      review: ['submit', 'resubmit', 'get', 'list', 'opinions', 'materials', 'comment', 'decide'],
+      review: reviewActions,
       study: 'Existing versioned Study protocol; inspect study --help',
       release: 'Existing release command protocol; inspect release --help',
     },

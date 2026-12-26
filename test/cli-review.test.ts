@@ -54,6 +54,10 @@ test('Review discovery describes partial reads and service requirements without 
       'materials',
       'comment',
       'decide',
+      'capabilities',
+      'package',
+      'workload',
+      'draft save',
     ]);
   }
   assert.equal(effects, 0);
@@ -222,7 +226,12 @@ test('Review distinguishes expired credentials, generic route errors, invalid bo
     const reply = await run(['get', '--id', id], reader);
     assert.equal(reply.exitCode, 1);
     assert.deepEqual(parsed(reply).error, {
-      code: 'REVIEW_READ_FAILED',
+      code:
+        message === routeMessage
+          ? 'CLIENT_CAPABILITY_MISSING'
+          : status === 401
+            ? 'AUTH_REQUIRED'
+            : 'REVIEW_READ_FAILED',
       category,
       message,
       ...(status ? { httpStatus: status } : {}),

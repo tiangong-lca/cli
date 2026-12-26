@@ -86,6 +86,7 @@ test('Review use case keeps reviewer draft and decision effects distinct through
     readDataset: async () => {
       throw new Error('reviewer actions do not select a dataset');
     },
+    checkDraftMetadata: async () => true,
     readReview: async () => ({
       environment,
       actor,

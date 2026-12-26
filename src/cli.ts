@@ -11,6 +11,9 @@ import {
 } from './commands/dataset-batch-apply.js';
 import { createDatasetBatchApplyPorts, loadBatchManifest } from './adapters/dataset-batch-apply.js';
 import { runReviewCommand } from './commands/review.js';
+import { reviewCapabilities } from './adapters/review-capabilities.js';
+import { reviewPackage } from './adapters/review-package.js';
+import { reviewWorkload } from './adapters/review-workload.js';
 import { reviewReader } from './adapters/review-read.js';
 import { reviewWriter } from './adapters/review-write.js';
 import { reviewMaterials } from './adapters/review-materials.js';
@@ -169,6 +172,9 @@ async function executeCore(argv: string[], deps: ResolvedCliDeps): Promise<CliRe
       return runCalculationCommand(argv.slice(1), readLocalCalculation);
     if (argv[0] === 'review')
       return await runReviewCommand(argv.slice(1), reviewReader(deps.env, deps.fetchImpl), {
+        capabilities: reviewCapabilities(deps.env, deps.fetchImpl),
+        package: reviewPackage(deps.env, deps.fetchImpl),
+        workload: reviewWorkload(deps.env, deps.fetchImpl),
         mutate: reviewWriter(deps.env, deps.fetchImpl),
         materials: reviewMaterials(deps.env, deps.fetchImpl),
       });

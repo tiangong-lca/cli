@@ -289,6 +289,10 @@ test('executeCli discovers Review separately from QA and rejects obsolete QA ali
     'materials',
     'comment',
     'decide',
+    'capabilities',
+    'package',
+    'workload',
+    'draft save',
   ]);
   for (const type of ['process', 'flow', 'lifecyclemodel']) {
     const reply = await executeCli(['review', type, '--help', '--json'], makeDeps());

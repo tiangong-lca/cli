@@ -70,7 +70,29 @@ test('data api manifest freezes the exact database contract and complete CLI inv
     'sources',
     'unitgroups',
   ]);
-  assert.equal(Object.keys(DATA_API_RPC_TARGETS).length, 9);
+  assert.equal(Object.keys(DATA_API_RPC_TARGETS).length, 14);
+  for (const [rpc, args] of [
+    ['qry_review_get_capabilities_v1', ''],
+    [
+      'qry_review_get_admin_queue_items_strict_v1',
+      'p_status text, p_page integer, p_page_size integer, p_sort_by text, p_sort_order text, p_display_mode text, p_target_table text, p_query text',
+    ],
+    [
+      'qry_review_get_member_queue_items_strict_v1',
+      'p_status text, p_page integer, p_page_size integer, p_sort_by text, p_sort_order text, p_display_mode text, p_target_table text, p_query text',
+    ],
+    ['qry_root_review_reference_progress_v2', 'p_root_review_id uuid'],
+    [
+      'qry_review_get_member_workload_summary_v1',
+      'p_page integer, p_page_size integer, p_sort_by text, p_sort_order text, p_role text',
+    ],
+  ] as const) {
+    assert.equal(DATA_API_RPC_TARGETS[rpc].signature, `api.${rpc}(${args})`);
+    assert.deepEqual(DATA_API_RPC_REPLAY_CLASSIFICATION[rpc], {
+      operation: 'read',
+      authRefreshReplay: 'once-after-401-403',
+    });
+  }
   assert.deepEqual(DATA_API_RPC_REPLAY_CLASSIFICATION.qry_review_submit_receipt, {
     operation: 'read',
     authRefreshReplay: 'never',

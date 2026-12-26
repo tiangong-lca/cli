@@ -14,24 +14,26 @@ import {
   type ReviewRead,
 } from '../application/dataset-types.js';
 import {
-  isReviewOAuthRouteDenial,
+  reviewFailureKind,
+  invalidResponse,
   ReviewReadServiceError,
   reviewServiceDiagnostic,
 } from '../application/review-service-diagnostic.js';
+import { reviewWindow } from '../application/review-workload.js';
+import { CliError } from '../shared/errors.js';
 
-function checkService(response: { error: unknown; status: number }) {
-  if (response.error) {
-    const { message, ...diagnostic } = reviewServiceDiagnostic(response.error, response.status);
+export function checkService(response: { error: unknown; status: number }) {
+  if (response.error || response.status < 200 || response.status >= 300) {
+    const diagnostic = reviewServiceDiagnostic(response.error, response.status);
+    const kind = reviewFailureKind(diagnostic);
     throw new ReviewReadServiceError({
-      code: 'REVIEW_READ_FAILED',
       ...diagnostic,
-      category: isReviewOAuthRouteDenial(message)
-        ? 'authorization'
-        : response.status === 401
-          ? 'authentication'
-          : 'service',
+      ...(kind ?? {
+        code: 'REVIEW_READ_FAILED',
+        category: response.status === 401 ? 'authentication' : 'service',
+      }),
       message:
-        message ??
+        diagnostic.message ??
         (response.status === 0
           ? 'Review read failed before receiving an HTTP response.'
           : 'Review read failed at the service.'),
@@ -39,31 +41,80 @@ function checkService(response: { error: unknown; status: number }) {
   }
 }
 
-function invalidResponse(status: number): never {
-  throw new ReviewReadServiceError({
-    code: 'REVIEW_READ_INVALID_RESPONSE',
-    category: 'service',
-    message: 'Review read returned an invalid response.',
-    httpStatus: status,
-  });
+export function reviewFetch(fetchImpl: FetchLike): FetchLike {
+  return async (url, init) => {
+    const response = await fetchImpl(url, init);
+    if (response.status !== 404) return response;
+    // PostgREST JS treats 404 with an array body as a successful empty query.
+    // A missing RPC must remain a service failure, including behind a proxy.
+    const body = await response.text();
+    const objectBody = body.trimStart().startsWith('{');
+    const headers =
+      objectBody && response.headers instanceof Headers
+        ? new Headers(response.headers)
+        : new Headers({
+            'content-type': objectBody
+              ? (response.headers.get('content-type') ?? 'application/json')
+              : 'application/json',
+          });
+    return new Response(objectBody ? body : '{}', {
+      status: 404,
+      statusText: response instanceof Response ? response.statusText : undefined,
+      headers,
+    });
+  };
 }
 
-export function reviewReader(env: NodeJS.ProcessEnv, fetchImpl: FetchLike) {
-  return async (input: Parameters<ReviewRead>[0]) => {
-    const runtime = createSupabaseDataRuntime({
-      runtime: requireSupabaseRestRuntime(env),
-      fetchImpl,
-      timeoutMs: 10_000,
-    });
-    const { client, restBaseUrl } = createSupabaseDataClient(runtime, fetchImpl, 10_000);
-    const environment = new URL(restBaseUrl).origin;
-    const actor = await fetchCurrentUser({
-      projectBaseUrl: environment,
-      accessToken: await runtime.getAccessToken(),
-      publishableKey: runtime.publishableKey,
-      timeoutMs: 10_000,
-      fetchImpl,
-    });
+export async function reviewSession(env: NodeJS.ProcessEnv, fetchImpl: FetchLike) {
+  const runtime = createSupabaseDataRuntime({
+    runtime: requireSupabaseRestRuntime(env),
+    fetchImpl,
+    timeoutMs: 10_000,
+  });
+  const { client, restBaseUrl } = createSupabaseDataClient(runtime, reviewFetch(fetchImpl), 10_000);
+  const environment = new URL(restBaseUrl).origin;
+  const actor = await fetchCurrentUser({
+    projectBaseUrl: environment,
+    accessToken: await runtime.getAccessToken(),
+    publishableKey: runtime.publishableKey,
+    timeoutMs: 10_000,
+    fetchImpl,
+  }).catch((error: unknown) => {
+    if (error instanceof CliError && isObject(error.details) && error.details.status === 401)
+      throw new ReviewReadServiceError({
+        code: 'AUTH_REQUIRED',
+        category: 'authentication',
+        httpStatus: 401,
+        message: 'Authentication required',
+      });
+    throw error;
+  });
+  return { client, environment, actor: actor.userId };
+}
+
+export function reviewReader(
+  env: NodeJS.ProcessEnv,
+  fetchImpl: FetchLike,
+  session?: Awaited<ReturnType<typeof reviewSession>>,
+): ReviewRead {
+  return async (input) => {
+    const { client, environment, actor } = session ?? (await reviewSession(env, fetchImpl));
+    if (input.queue) {
+      const params = {
+        p_status: input.queue,
+        p_page: Math.floor(input.offset / input.limit) + 1,
+        p_page_size: input.limit,
+      };
+      const api = client.schema('api');
+      const response =
+        input.role === 'review-admin'
+          ? await api.rpc('qry_review_get_admin_queue_items_strict_v1', params)
+          : await api.rpc('qry_review_get_member_queue_items_strict_v1', params);
+      checkService(response);
+      const page = reviewWindow(response.data, response.status, input.offset, input.limit);
+      if (page.records.some((row) => typeof row.id !== 'string')) invalidResponse(response.status);
+      return { ...page, environment, actor };
+    }
     let query = client.schema('api').rpc(
       'qry_review_get_items',
       {
@@ -74,9 +125,8 @@ export function reviewReader(env: NodeJS.ProcessEnv, fetchImpl: FetchLike) {
       },
       { count: 'exact' },
     );
-    if (input.role === 'submitter') query = query.eq('json->user->>id', actor.userId);
-    if (input.role === 'reviewer')
-      query = query.contains('reviewer_id', JSON.stringify([actor.userId]));
+    if (input.role === 'submitter') query = query.eq('json->user->>id', actor);
+    if (input.role === 'reviewer') query = query.contains('reviewer_id', JSON.stringify([actor]));
     if (input.role === 'review-admin') query = query.eq('opinion_scope', 'admin');
     if (input.target) query = query.eq('target_table', datasetTables[input.target.type]);
     const response = await query.order('id').range(input.offset, input.offset + input.limit - 1);
@@ -147,7 +197,7 @@ export function reviewReader(env: NodeJS.ProcessEnv, fetchImpl: FetchLike) {
                 facts.state_code !== -1 ||
                 facts.target.type !== 'process'
               : typeof opinion.reviewer_id !== 'string' ||
-                (facts.opinion_scope === 'reviewer' && opinion.reviewer_id !== actor.userId))
+                (facts.opinion_scope === 'reviewer' && opinion.reviewer_id !== actor))
           )
             invalidResponse(page.status);
           comments.push({
@@ -164,6 +214,6 @@ export function reviewReader(env: NodeJS.ProcessEnv, fetchImpl: FetchLike) {
       } while (comments.length < total);
       records.push({ ...facts, comments });
     }
-    return { records, total: response.count, environment, actor: actor.userId };
+    return { records, total: response.count, environment, actor };
   };
 }

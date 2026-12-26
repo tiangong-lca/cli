@@ -181,7 +181,13 @@ export function actionsFor(type: DatasetType): DatasetAction[] {
   return actions;
 }
 
+export const reviewQueues = {
+  'review-admin': ['unassigned', 'in-progress', 'completed'],
+  reviewer: ['pending', 'submitted', 'completed'],
+} as const;
+export type ReviewQueue = (typeof reviewQueues)[keyof typeof reviewQueues][number];
 export type ReviewRead = (input: {
+  queue?: ReviewQueue;
   id?: string;
   role?: 'submitter' | 'reviewer' | 'review-admin';
   target?: import('./review-opinions.js').ReviewTarget;

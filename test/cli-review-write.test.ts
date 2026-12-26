@@ -4,18 +4,9 @@ import {
   type ReviewWritePorts,
 } from '../src/application/review-write.js';
 import assert from 'node:assert/strict';
-import test, { type TestContext } from 'node:test';
-import {
-  mkdtempSync,
-  rmSync,
-  writeFileSync,
-  readdirSync,
-  chmodSync,
-  readFileSync,
-  mkdirSync,
-} from 'node:fs';
+import test from 'node:test';
+import { rmSync, writeFileSync, readdirSync, chmodSync, readFileSync } from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 import { runMutationIntent } from '../src/adapters/mutation-intent.js';
 import { reviewWriter } from '../src/adapters/review-write.js';
 import { reviewMaterials } from '../src/adapters/review-materials.js';
@@ -23,127 +14,18 @@ import { runReviewCommand } from '../src/commands/review.js';
 import { result } from '../src/shared/command-result.js';
 import type { JsonObject } from '../src/application/dataset-types.js';
 import {
-  buildSupabaseTestEnv,
-  makeSupabaseAuthResponse,
-  isSupabaseAuthTokenUrl,
-} from './helpers/supabase-auth.js';
-
-const actor = '00000000-0000-4000-8000-000000000001';
-const id = '00000000-0000-4000-8000-000000000002';
-const reviewId = '00000000-0000-4000-8000-000000000003';
-const version = '00.00.001';
-const defaultScopeDigest = 'a'.repeat(64);
-const defaultScopeTargets = [
-  {
-    table: 'contacts',
-    id,
-    version,
-    is_root: true,
-    previous_state_code: 0,
-    proposed_state_code: 20,
-    owner_match: true,
-  },
-];
-const env = buildSupabaseTestEnv({ TIANGONG_LCA_AUTH_MODE: 'access-token' });
-const content = { contactDataSet: {} };
-const base = {
-  requestId: 'r1',
-  expectedActor: actor,
-  expectedEnvironment: 'https://example.supabase.co',
-};
-const submit = { ...base, targets: [{ type: 'contact', id, version }] };
-function setup(
-  t: TestContext,
-  options: {
-    payload?: unknown;
-    rawBody?: string;
-    httpStatus?: number;
-    transportFailure?: boolean;
-    breakJournal?: boolean;
-    state?: number;
-    noTarget?: boolean;
-    targetType?: string;
-    targetVersion?: string;
-    reviewMissing?: boolean;
-    recoveryResponse?: () => Response;
-    scopeResponse?: () => Response;
-  } = {},
-) {
-  const directory = mkdtempSync(path.join(os.tmpdir(), 'review-write-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const calls: Array<{ url: string; body: JsonObject; operationKey: string | null }> = [];
-  const lookups: Array<{ url: URL; method: string | undefined }> = [];
-  const fetchImpl = async (url: string, init?: RequestInit) => {
-    if (isSupabaseAuthTokenUrl(url)) return makeSupabaseAuthResponse({ userId: actor });
-    if (url.includes('/rpc/qry_review_submit_receipt')) {
-      lookups.push({ url: new URL(url), method: init?.method });
-      return options.recoveryResponse?.() ?? Response.json(null);
-    }
-    if (url.includes('/rpc/qry_review_submit_scope')) {
-      return (
-        options.scopeResponse?.() ??
-        Response.json({
-          ok: true,
-          data: {
-            submissionMode: 'root',
-            scopeDigest: defaultScopeDigest,
-            targets: defaultScopeTargets,
-          },
-        })
-      );
-    }
-    if (url.includes('/functions/v1/')) {
-      calls.push({
-        url,
-        body: JSON.parse(String(init?.body)),
-        operationKey: new Headers(init?.headers).get('X-Review-Operation-Key'),
-      });
-      if (options.transportFailure) throw new Error('Bearer hidden-secret');
-      if (options.breakJournal) {
-        const journal = path.join(
-          directory,
-          readdirSync(directory).find((file) => file.endsWith('.json'))!,
-        );
-        rmSync(journal);
-        mkdirSync(journal);
-      }
-      return new Response(
-        options.rawBody ??
-          JSON.stringify(
-            options.payload === undefined
-              ? url.endsWith('/app_review_batch_decision')
-                ? { ok: true, results: [{ reviewId, ok: true }] }
-                : { ok: true, data: { reviewId } }
-              : options.payload,
-          ),
-        { status: options.httpStatus ?? 200, headers: { 'content-type': 'application/json' } },
-      );
-    }
-    const rows = url.includes('/rpc/')
-      ? options.reviewMissing
-        ? []
-        : [
-            {
-              id: reviewId,
-              state_code: options.state ?? 1,
-              json: {
-                data: {
-                  table: options.targetType ?? 'contacts',
-                  id,
-                  version: options.targetVersion ?? version,
-                },
-              },
-            },
-          ]
-      : options.noTarget
-        ? []
-        : [{ id, version, state_code: 0, user_id: actor, json: content }];
-    return new Response(JSON.stringify(rows), {
-      headers: { 'content-type': 'application/json', 'content-range': `0-0/${rows.length}` },
-    });
-  };
-  return { directory, calls, lookups, fetchImpl, writer: reviewWriter(env, fetchImpl, directory) };
-}
+  actor,
+  id,
+  reviewId,
+  version,
+  defaultScopeDigest,
+  defaultScopeTargets,
+  env,
+  content,
+  base,
+  submit,
+  setup,
+} from './helpers/review-write.js';
 
 test('existing submission binds actor, defaults related data and journals one accepted application', async (t) => {
   const fixture = setup(t);
@@ -961,6 +843,11 @@ test('#548 scope validation and preview service failures fail closed', async (t)
       'DATA_UNDER_REVIEW',
       'conflict',
     ],
+    [
+      () => Response.json({ ok: false, code: 'Bearer hidden-secret', message: 'hidden-secret' }),
+      'REVIEW_SCOPE_PREVIEW_FAILED',
+      'service',
+    ],
     [() => Response.json({ ok: false }), 'REVIEW_SCOPE_PREVIEW_FAILED', 'service'],
     [() => new Response(null, { status: 500 }), 'REVIEW_SCOPE_PREVIEW_FAILED', 'service'],
     [
@@ -992,6 +879,7 @@ test('#548 scope validation and preview service failures fail closed', async (t)
       environment: 'https://example.supabase.co',
       actor: { userId: actor },
     }),
+    checkDraftMetadata: async () => true,
     readReview: async () => ({ environment: '', actor, total: 0, records: [] }),
     readDataset: async () => ({
       environment: '',

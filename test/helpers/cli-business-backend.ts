@@ -177,6 +177,14 @@ export function createBusinessBackend() {
         data: { submissionMode: 'root', scopeDigest, targets },
       });
     }
+    if (url.pathname === '/rest/v1/rpc/qry_review_get_member_queue_items_strict_v1') {
+      assert.equal(actor, businessReviewer);
+      assert.equal(body.p_status, 'pending');
+      const pending = [...reviews.values()].filter(
+        (row) => row.state_code === 1 && !decisions.has(String(row.id)),
+      );
+      return json(pending.map((row) => ({ ...row, total_count: pending.length })));
+    }
     if (url.pathname === '/rest/v1/rpc/qry_review_get_items') {
       assert.equal(new Headers(init?.headers).get('content-profile'), 'api');
       if (url.searchParams.has('reviewer_id'))
