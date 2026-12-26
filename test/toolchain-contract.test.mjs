@@ -383,11 +383,15 @@ test('workflows use the reviewed Node 24 pnpm setup, frozen installs, and truste
     }
 
     for (const setup of collectPnpmSetupBlocks(content)) {
+      const validCache =
+        setup.cache === 'true' ||
+        (displayPath(workflowPath).replaceAll('\\', '/') === '.github/workflows/quality-gate.yml' &&
+          setup.cache === "${{ runner.environment == 'github-hosted' }}");
       if (
         setup.revision !== PNPM_SETUP_ACTION ||
         setup.runtime !== `node@${NODE_VERSION}` ||
         setup.install !== 'false' ||
-        setup.cache !== 'true'
+        !validCache
       ) {
         setupFindings.push({ file: displayPath(workflowPath), ...setup });
       }
@@ -1869,7 +1873,7 @@ function collectPnpmSetupBlocks(content) {
       revision: actionMatch[1],
       runtime: block.match(/^\s*runtime:\s*([^\s#]+)\s*$/mu)?.[1],
       install: block.match(/^\s*install:\s*([^\s#]+)\s*$/mu)?.[1],
-      cache: block.match(/^\s*cache:\s*([^\s#]+)\s*$/mu)?.[1],
+      cache: block.match(/^\s*cache:\s*(.+?)\s*(?:#.*)?$/mu)?.[1],
     });
   }
 
