@@ -13,8 +13,8 @@ whenToUpdate:
 checkPaths:
   - README.md
   - src/commands/**
-lastReviewedAt: 2026-12-24
-lastReviewedCommit: 38a1f64c679c2c2ea1c2f65bf57dcc74bcadab4c
+lastReviewedAt: 2026-12-26
+lastReviewedCommit: e6b7d93762ec16e9463270c0f79573ea02d852b3
 lastReviewedNote: 'CLI #634 reviewed state-lock EEXIST acquisition scoping and pinned-fd stale .reclaim cleanup; remaining contracts unchanged.'
 ---
 
@@ -40,7 +40,7 @@ tiangong-lca --help --json
 | --- | --- |
 | 环境与认证 | `doctor` 提供本地诊断及显式在线健康检查；Auth 返回统一上下文，并保留原始身份/会话回执。`runtime` 保留独立运行协议。 |
 | Dataset 查询与内容处理 | 八种对象按能力表提供类型入口；包含契约、精确读取、分页、引用清单、校验及可编辑对象的本地处理。 |
-| Dataset 写入与 Review | 适配现有业务服务：七类对象（`flow`/`process`/`model`/`source`/`contact`/`flowproperty`/`unitgroup`）支持分离的 `create`/`save` 与（除 `model` 外的）草稿 `delete`；`lciamethod` 保持只读；五类可审核对象支持关联审核提交、当前审核查询、草稿意见及审核决定。服务边界见下文。 |
+| Dataset 写入与 Review | 适配现有业务服务：七类对象（`flow`/`process`/`model`/`source`/`contact`/`flowproperty`/`unitgroup`）支持分离的 `create`/`save` 与（除 `model` 外的）草稿 `delete`；`lciamethod` 保持只读；五类可审核对象支持关联审核提交、服务端能力发现（`review capabilities`）、对齐 Web `v6` 队列的只读列表（`review list --role ... --queue ...`）、审核闭包与审稿人脱敏负载查询（`review package` / `review workload`）、受修订号与待审状态保护的草稿保存（`review draft save`）以及保留兼容的 `review comment` / `review decide`。服务边界见下文。 |
 | Model 结果生成 | `build-resulting-process` 为主命令，`aggregate` 为同实现别名；显式输入生成候选，不自动写入。 |
 | Model 结果组 | `result-group` 在支持的服务上读取、计算并保存完整结果组，也可查询原保存操作。 |
 | 专项与运行支撑 | 普通维护、Study、Release、runtime/PCR、分类维护与文件包工具保留各自契约。 |

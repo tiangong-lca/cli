@@ -39,8 +39,8 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-12-24
-lastReviewedCommit: 38a1f64c679c2c2ea1c2f65bf57dcc74bcadab4c
+lastReviewedAt: 2026-12-26
+lastReviewedCommit: e6b7d93762ec16e9463270c0f79573ea02d852b3
 lastReviewedNote: 'CLI #634 reviewed state-lock EEXIST acquisition scoping and pinned-fd stale .reclaim cleanup; remaining contracts unchanged.'
 related:
   - .docpact/config.yaml
