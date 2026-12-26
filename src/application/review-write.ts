@@ -5,6 +5,7 @@ import {
 } from './service-rejection.js';
 import {
   isReviewOAuthRouteDenial,
+  reviewFailureKind,
   ReviewReadServiceError,
   reviewServiceDiagnostic,
 } from './review-service-diagnostic.js';
@@ -20,9 +21,13 @@ import {
   type ReviewRead,
 } from './dataset-types.js';
 import { result, CommandInputError, type CommandResult } from '../shared/command-result.js';
+import { prepareDraft, type DraftMetadataCheck } from './review-draft-validation.js';
+import { reviewUuid } from './review-opinions.js';
 import { contentDigest } from './dataset-content.js';
 
 export type ReviewMutationAction = 'submit' | 'resubmit' | 'comment' | 'decide';
+
+export type ReviewWriteAction = ReviewMutationAction | 'draft save';
 
 export type ReviewScopeTarget = {
   table: string;
@@ -49,18 +54,24 @@ const submissionRefusals = {
   DATA_UNDER_REVIEW: { status: 409, category: 'conflict' },
   REVIEW_SCOPE_DRIFT: { status: 409, category: 'conflict' },
 } satisfies ServiceRejectionRules;
-const reviewerRequired = { status: 403, category: 'authentication' } as const;
+const reviewerRefusals = {
+  REVIEWER_REQUIRED: { status: 403, category: 'authentication' },
+  PGRST301: { status: 401, category: 'authentication' },
+} satisfies ServiceRejectionRules;
 const reviewRefusals: Record<ReviewMutationAction, ServiceRejectionRules> = {
   submit: submissionRefusals,
   resubmit: submissionRefusals,
   comment: {
-    REVIEWER_REQUIRED: reviewerRequired,
+    ...reviewerRefusals,
+    INVALID_REVISION_CHECKSUM: { status: 400, category: 'input' },
+    REVIEW_COMMENT_ALREADY_SUBMITTED: { status: 409, category: 'conflict' },
+    REVIEW_REVISION_MISMATCH: { status: 409, category: 'conflict' },
     INVALID_COMMENT_JSON: { status: 400, category: 'input' },
     INVALID_REVIEW_STATE: { status: 409, category: 'conflict' },
     INVALID_COMMENT_STATE: { status: 409, category: 'conflict' },
   },
   decide: {
-    REVIEWER_REQUIRED: reviewerRequired,
+    ...reviewerRefusals,
     REVIEW_COMMENT_NOT_PENDING: { status: 409, category: 'conflict' },
   },
 };
@@ -164,11 +175,7 @@ function parsePreviewScope(response: {
     const httpStatus =
       isObject(payload) && typeof payload.status === 'number' ? payload.status : status;
     const { message, serviceCode } = reviewServiceDiagnostic(payload, httpStatus);
-    const code =
-      serviceCode ??
-      (isObject(payload) && typeof payload.code === 'string'
-        ? payload.code
-        : 'REVIEW_SCOPE_PREVIEW_FAILED');
+    const code = serviceCode ?? 'REVIEW_SCOPE_PREVIEW_FAILED';
     const oauthDenied = isReviewOAuthRouteDenial(message);
     throw new ReviewReadServiceError({
       code,
@@ -265,6 +272,7 @@ export type ReviewMutationIntent = {
 export type ReviewWritePorts = {
   identity(): Promise<{ environment: string; actor: { userId: string } }>;
   readReview: ReviewRead;
+  checkDraftMetadata: DraftMetadataCheck;
   readDataset: DatasetPorts['read'];
   previewSubmissionScope(
     target: ReviewSubmissionTarget,
@@ -280,11 +288,12 @@ export type ReviewWritePorts = {
 };
 
 export async function executeReviewWrite(
-  action: ReviewMutationAction,
+  operation: ReviewWriteAction,
   request: JsonObject,
   dryRun: boolean,
   ports: ReviewWritePorts,
 ): Promise<CommandResult> {
+  const action = operation === 'draft save' ? 'comment' : operation;
   const allowed = [
     'requestId',
     'expectedActor',
@@ -300,7 +309,9 @@ export async function executeReviewWrite(
       : [
           'reviewId',
           'expectedState',
-          ...(action === 'decide' ? ['decision', 'reason'] : ['json']),
+          ...(action === 'decide'
+            ? ['decision', 'reason']
+            : ['json', 'expectedCommentState', 'expectedRevisionChecksum']),
         ]),
   ];
   if (Object.keys(request).some((key) => !allowed.includes(key)))
@@ -342,10 +353,7 @@ export async function executeReviewWrite(
     );
   const id = target ? text(target.id, 'target.id') : text(request.reviewId, 'reviewId');
   const version = target ? text(target.version, 'target.version') : undefined;
-  if (
-    !/^[0-9a-f-]{36}$/iu.test(id) ||
-    (version !== undefined && !/^\d{2}\.\d{2}\.\d{3}$/u.test(version))
-  )
+  if (!reviewUuid.test(id) || (version !== undefined && !/^\d{2}\.\d{2}\.\d{3}$/u.test(version)))
     throw new CommandInputError(
       'IDENTITY_INVALID',
       'Review requires explicit UUID and exact dataset version.',
@@ -377,7 +385,10 @@ export async function executeReviewWrite(
       'DECISION_INVALID',
       'Choose approve without reason, or reject with a nonempty reason of at most 1000 characters.',
     );
-  if (action === 'comment') object(request.json, 'json');
+  const draft =
+    action === 'comment'
+      ? await prepareDraft(request, operation === 'draft save', ports.checkDraftMetadata)
+      : undefined;
   const expectedScopeDigest = submitting
     ? normalizeExpectedScopeDigest(request.expectedScopeDigest)
     : undefined;
@@ -390,7 +401,7 @@ export async function executeReviewWrite(
       'IDENTITY_BINDING_MISMATCH',
       'Current actor or environment differs from the request.',
     );
-  const value = result(`review ${action}`);
+  const value = result(`review ${operation}`);
   value.context = {
     environment,
     actor: { id: actor.userId, source: 'online' },
@@ -400,7 +411,7 @@ export async function executeReviewWrite(
       ...(submitting ? { includeRelated: true } : {}),
       ...(expectedScopeDigest ? { expectedScopeDigest } : {}),
       ...(expectedScopeTargets ? { expectedScopeTargets } : {}),
-      ...(action === 'comment' ? { draftDigest: contentDigest(request.json) } : {}),
+      ...(draft ? { draftDigest: contentDigest(request.json), ...draft.guards } : {}),
       ...(action === 'decide' ? { decision: request.decision } : {}),
     },
     defaultedInputs:
@@ -426,6 +437,7 @@ export async function executeReviewWrite(
           'REVIEW_STATE_CONFLICT',
           'Review is missing, invisible or has changed state.',
         );
+      draft?.verify(review);
       if (action === 'resubmit') {
         const data = object(object(review.json, 'review.json').data, 'review.json.data');
         if (data.table !== datasetTables[type!] || data.id !== id || data.version !== version)
@@ -461,8 +473,8 @@ export async function executeReviewWrite(
   const endpoint = ports.endpoint(action);
   const body =
     submission ??
-    (action === 'comment'
-      ? { reviewId: id, json: request.json }
+    (draft
+      ? { reviewId: id, json: request.json, ...draft.guards }
       : {
           reviewIds: [id],
           decision: request.decision,
@@ -510,7 +522,7 @@ export async function executeReviewWrite(
     value.outcome = 'preview_completed';
     value.summary = submitting
       ? 'Readable preconditions and server related scope checked without mutation. Final write-time admission and scope binding are enforced atomically by the server at dispatch.'
-      : 'Readable preconditions checked without mutation. Related submission scope and final admission are evaluated by the server at dispatch.';
+      : 'Readable review preconditions checked without mutation. The server checks authorization and final admission at dispatch.';
     return value;
   }
   return ports.executeIntent({
@@ -528,12 +540,25 @@ export async function executeReviewWrite(
             ...(expectedScopeTargets ? { expectedScopeTargets } : {}),
           }
         : body;
-      const { ok, payload, status } = await ports.dispatch(
-        action,
-        dispatchBody,
-        submission ? key : undefined,
-      );
-      value.data.serviceResponse = reviewServiceDiagnostic(payload, status);
+      const {
+        ok,
+        payload: response,
+        status,
+      } = await ports.dispatch(action, dispatchBody, submission ? key : undefined);
+      const diagnostic = reviewServiceDiagnostic(response, status);
+      value.data.serviceResponse = diagnostic;
+      // A direct PostgREST route refusal can precede the Edge envelope.
+      // Never normalize a contradictory or mixed decision acknowledgement.
+      const payload =
+        !submitting &&
+        !ok &&
+        isReviewOAuthRouteDenial(diagnostic.message) &&
+        isObject(response) &&
+        response.ok === undefined &&
+        !('results' in response) &&
+        !('data' in response)
+          ? { ...response, ok: false }
+          : response;
       if (!isObject(payload) || typeof payload.ok !== 'boolean')
         throw new Error('invalid acknowledgement');
       if (!ok && payload.ok !== false) throw new Error('contradictory acknowledgement');
@@ -552,12 +577,24 @@ export async function executeReviewWrite(
           action === 'decide' && Array.isArray(payload.results) ? payload.results[0] : payload;
         const rejection = serviceRejection(selected, status, reviewRefusals[action]);
         if (!rejection) throw new Error('Unproven rejection acknowledgement');
+        const itemStatus =
+          action === 'decide' &&
+          status === 200 &&
+          isObject(selected) &&
+          typeof selected.status === 'number'
+            ? selected.status
+            : status;
+        const itemDiagnostic = reviewServiceDiagnostic(selected, itemStatus);
+        const kind = !submitting && reviewFailureKind(itemDiagnostic);
         applyServiceRejection(value, rejection);
-        const { message, httpStatus } = reviewServiceDiagnostic(selected, status);
+        const { message, httpStatus } = kind
+          ? itemDiagnostic
+          : reviewServiceDiagnostic(selected, status);
         value.error = {
           ...(httpStatus && { httpStatus }),
           code: rejection.code,
           category: isReviewOAuthRouteDenial(message) ? 'authorization' : rejection.category,
+          ...(kind && { ...kind, serviceCode: rejection.code }),
           message: message ?? value.summary,
         };
         const driftDetails =

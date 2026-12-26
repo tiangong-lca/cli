@@ -38,7 +38,15 @@ test('consumer-zero scan inventories every active relation and api RPC without r
     'sources',
     'unitgroups',
   ]);
-  assert.equal(report.inventory.rpc_names.length, 9);
+  assert.equal(report.inventory.rpc_names.length, 14);
+  for (const rpc of [
+    'qry_review_get_capabilities_v1',
+    'qry_review_get_admin_queue_items_strict_v1',
+    'qry_review_get_member_queue_items_strict_v1',
+    'qry_root_review_reference_progress_v2',
+    'qry_review_get_member_workload_summary_v1',
+  ])
+    assert.ok(report.inventory.rpc_names.includes(rpc), rpc);
   assert.ok(report.inventory.rpc_names.includes('qry_review_submit_receipt'));
   assert.ok(report.inventory.rpc_names.includes('qry_review_submit_scope'));
   assert.ok(report.inventory.rpc_names.includes('qry_review_get_comment_items'));

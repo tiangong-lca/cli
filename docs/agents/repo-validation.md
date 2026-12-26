@@ -31,8 +31,8 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-12-24
-lastReviewedCommit: 38a1f64c679c2c2ea1c2f65bf57dcc74bcadab4c
+lastReviewedAt: 2026-12-26
+lastReviewedCommit: e6b7d93762ec16e9463270c0f79573ea02d852b3
 lastReviewedNote: 'CLI #634 reviewed state-lock EEXIST acquisition scoping and pinned-fd stale .reclaim cleanup; remaining contracts unchanged.'
 related:
   - ../../AGENTS.md
@@ -86,7 +86,7 @@ Root option tests verify leading `--json`, malformed/repeated separators and unc
 | Flow reference properties | Singleton/array and non-positional ID resolution; invalid/duplicate IDs, missing targets, nonpositive/nonfinite factors and decimal values near one; unchanged input/uncertainty, separate schema/content verdicts, zero-dispatch create/save and maintenance refusal, package and native installed-consumer checks. |
 | Dataset create/save/delete | Valid seven-type fixtures (`flow`, `process`, `model`, `source`, `contact`, `flowproperty`, `unitgroup`), create conflict/save missing refusal, actor/environment binding, content/multilingual/reference qualification, CAS `expectedContent`, stale state and role denial, `lciamethod` read-only regression, and unknown-outcome recovery without a second dispatch. |
 | Model and Source operations | Exact source identities and conservation; independent create/save after generation; attachment byte snapshots, upload/readback integrity, partial references and separate Source save. Exercise exact-version downloads, invalid references, denied and interrupted streams, output conflicts, whole-batch cleanup and installed upload/save/download byte equality. |
-| Review | One actual submission root and service-related scope, current role/RLS queries and materials, draft versus decision effects, rejected-record resubmission and same-request recovery. Administrator assignment/finalization stays separate. |
+| Review | One actual submission root and service-related scope, server capability discovery (`review capabilities`), strict fail-closed Web-v6 queue reads (`review list --role ... --queue ...`), package closure (`review package`) and PII-redacted workload (`review workload`), guarded pending draft save (`review draft save` enforcing `expectedState: 1`, `expectedCommentState: 0`, 64-hex `expectedRevisionChecksum`, and local TIDAS metadata validation), preserved legacy `review comment`, `review decide` Web sign-off guidance on `CLIENT_CAPABILITY_MISSING`, rejected-record resubmission and same-request recovery. Administrator assignment/finalization stays separate. |
 | Authentication/environment | Production/custom/headless destination separation, local versus live observations, OAuth/session and redaction tests, standalone identity-receipt parser and no replay after output failure. |
 | Protected maintenance | Exact plan/actor/state/approval bindings, complete census, no-effect preparation, one-shot admission, original-attempt recovery and independent verification. |
 | Public libraries/runtime/PCR/Study | Contract and architecture tests, exact package exports/assets, declaration and independent installed-consumer proof; preserve each specialized protocol. |

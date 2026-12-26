@@ -78,6 +78,29 @@ type RpcTarget = {
 };
 
 export const DATA_API_RPC_TARGETS = {
+  qry_review_get_capabilities_v1: {
+    targetSchema: 'api',
+    signature: 'api.qry_review_get_capabilities_v1()',
+  },
+  qry_review_get_admin_queue_items_strict_v1: {
+    targetSchema: 'api',
+    signature:
+      'api.qry_review_get_admin_queue_items_strict_v1(p_status text, p_page integer, p_page_size integer, p_sort_by text, p_sort_order text, p_display_mode text, p_target_table text, p_query text)',
+  },
+  qry_review_get_member_queue_items_strict_v1: {
+    targetSchema: 'api',
+    signature:
+      'api.qry_review_get_member_queue_items_strict_v1(p_status text, p_page integer, p_page_size integer, p_sort_by text, p_sort_order text, p_display_mode text, p_target_table text, p_query text)',
+  },
+  qry_root_review_reference_progress_v2: {
+    targetSchema: 'api',
+    signature: 'api.qry_root_review_reference_progress_v2(p_root_review_id uuid)',
+  },
+  qry_review_get_member_workload_summary_v1: {
+    targetSchema: 'api',
+    signature:
+      'api.qry_review_get_member_workload_summary_v1(p_page integer, p_page_size integer, p_sort_by text, p_sort_order text, p_role text)',
+  },
   qry_review_get_comment_items: {
     targetSchema: 'api',
     signature: 'api.qry_review_get_comment_items(p_review_id uuid, p_scope text)',

@@ -30,8 +30,8 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-12-24
-lastReviewedCommit: 38a1f64c679c2c2ea1c2f65bf57dcc74bcadab4c
+lastReviewedAt: 2026-12-26
+lastReviewedCommit: e6b7d93762ec16e9463270c0f79573ea02d852b3
 lastReviewedNote: 'CLI #634 reviewed state-lock EEXIST acquisition scoping and pinned-fd stale .reclaim cleanup; remaining contracts unchanged.'
 related:
   - ../../AGENTS.md
@@ -70,7 +70,7 @@ Create and save are separate service intents across all seven writable dataset t
 
 For Source downloads, the application validates the exact selector and all managed object references. The adapter binds the dataset reader and Storage GETs to one session, stages files under generated names and publishes the directory together. The command reports the files and read scope. Review materials and Source upload retain separate ports.
 
-Review adapts the existing business contract: one submission root with server-related data, current participant queries/materials, reviewer draft save and separate reviewer decision. Historical packages and server round links are not fabricated. See the [service comparison](../analysis/cli-interface-comparison.md#现有业务服务与本次实施基线) for the boundary against deferred target semantics.
+Review adapts the existing business contract: one submission root with server-related data, server capability discovery (`review capabilities`), strict fail-closed Web-v6 admin/reviewer queue reads (`review list --role ... --queue ...`), package closure (`review package`), PII-redacted reviewer workload (`review workload`), guarded pending draft save (`review draft save` with `expectedState: 1`, `expectedCommentState: 0`, `expectedRevisionChecksum`, and local TIDAS metadata validation), preserved legacy `review comment`, and separate reviewer decision (`review decide`, surfacing Web sign-off `nextActions` when `CLIENT_CAPABILITY_MISSING`). Historical packages and server round links are not fabricated. See the [service comparison](../analysis/cli-interface-comparison.md#现有业务服务与本次实施基线) for the boundary against deferred target semantics.
 
 Imports flow from composition to commands to application; adapters implement ports and reuse shared runtime helpers. Application may use pure shared result types and type-only domain report shapes. Presentation and filesystem modules stay out of application. Existing public library subpaths and Release/runtime/PCR protocols keep their own contracts.
 

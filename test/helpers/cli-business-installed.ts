@@ -577,7 +577,9 @@ export async function assertInstalledBusiness(installedPackageRoot: string, cons
             ]);
             assert.equal((materials.data as Json).historicalSnapshot, false);
             backend.assign(reviewId);
-            await invoke(['review', 'list', '--role', 'reviewer'], businessReviewer);
+            const queue = await invoke(['review', 'list', '--role', 'reviewer'], businessReviewer);
+            assert.equal(((queue.context as Json).effectiveInput as Json).queue, 'pending');
+            assert.ok(((queue.data as Json).items as Json[]).some((row) => row.id === reviewId));
             if (type === 'process') {
               const withoutDraft = await review(
                 'decide',
@@ -809,7 +811,7 @@ export async function assertInstalledBusiness(installedPackageRoot: string, cons
           1,
         );
         assert.deepEqual(rejectedList.error, {
-          code: 'REVIEW_READ_FAILED',
+          code: 'CLIENT_CAPABILITY_MISSING',
           serviceCode: '42501',
           httpStatus: 403,
           category: 'authorization',

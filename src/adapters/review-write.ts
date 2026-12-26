@@ -1,7 +1,13 @@
 import os from 'node:os';
 import path from 'node:path';
-import { executeReviewWrite, type ReviewMutationAction } from '../application/review-write.js';
-import { type JsonObject } from '../application/dataset-types.js';
+import { createProcess, createLifeCycleModel } from '@tiangong-lca/tidas-sdk/core';
+import {
+  executeReviewWrite,
+  type ReviewMutationAction,
+  type ReviewWriteAction,
+} from '../application/review-write.js';
+import type { DraftMetadataCheck } from '../application/review-draft-validation.js';
+import { isObject, type JsonObject } from '../application/dataset-types.js';
 import { resolveDatasetCommandTransport } from '../lib/dataset/command.js';
 import { fetchCurrentUser } from '../lib/auth/auth-identity-receipt.js';
 import {
@@ -21,12 +27,36 @@ const endpoints = {
   decide: 'app_review_batch_decision',
 } satisfies Record<ReviewMutationAction, string>;
 
+const checkDraftMetadata: DraftMetadataCheck = async (metadata, root) => {
+  const create = root === 'processDataSet' ? createProcess : createLifeCycleModel;
+  try {
+    const entity = create(
+      { [root]: { modellingAndValidation: structuredClone(metadata) } },
+      { mode: 'strict' },
+    );
+    return !entity
+      .validateEnhanced()
+      .validationIssues.some(
+        ({ path }) =>
+          path[0] === root &&
+          path[1] === 'modellingAndValidation' &&
+          (path.length === 2 ||
+            ((path[2] === 'validation' || path[2] === 'complianceDeclarations') &&
+              isObject(metadata) &&
+              Object.hasOwn(metadata, path[2]))),
+      );
+  } catch {
+    // Malformed partial envelopes can fail during SDK initialization.
+    return false;
+  }
+};
+
 export function reviewWriter(
   env: NodeJS.ProcessEnv,
   fetchImpl: FetchLike,
   directory = path.join(os.homedir(), '.local', 'state', 'tiangong-lca', 'review-operations'),
 ) {
-  return async (action: ReviewMutationAction, request: JsonObject, dryRun: boolean) => {
+  return async (action: ReviewWriteAction, request: JsonObject, dryRun: boolean) => {
     let transport: Awaited<ReturnType<typeof resolveDatasetCommandTransport>>;
     return executeReviewWrite(action, request, dryRun, {
       identity: async () => {
@@ -41,6 +71,7 @@ export function reviewWriter(
         });
         return { environment, actor };
       },
+      checkDraftMetadata,
       readReview: reviewReader(env, fetchImpl),
       readDataset: datasetReader(env, fetchImpl),
       endpoint: (action) => endpoints[action],
