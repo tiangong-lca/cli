@@ -22,9 +22,9 @@ checkPaths:
   - src/**
   - scripts/**
   - .github/workflows/**
-lastReviewedAt: "2026-12-29"
-lastReviewedCommit: "5c68bd3e61f1332f7aad4f870cae6183ca255379"
-lastReviewedNote: "Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows and added fail-closed exact-SHA release gate deduplication."
+lastReviewedAt: '2026-12-29'
+lastReviewedCommit: '5c68bd3e61f1332f7aad4f870cae6183ca255379'
+lastReviewedNote: 'Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows and added fail-closed exact-SHA release gate deduplication.'
 related:
   - AGENTS.md
   - .docpact/config.yaml
