@@ -24,9 +24,9 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-12-26
-lastReviewedCommit: 415f9a6f0355ec1150295fa2981c800a6fa30c0a
-lastReviewedNote: 'CLI #634 reviewed state-lock EEXIST acquisition scoping and pinned-fd stale .reclaim cleanup; remaining contracts unchanged.'
+lastReviewedAt: "2026-12-29"
+lastReviewedCommit: "5c68bd3e61f1332f7aad4f870cae6183ca255379"
+lastReviewedNote: "Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows and added fail-closed exact-SHA release gate deduplication."
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml
