@@ -13,7 +13,7 @@ whenToUpdate:
 checkPaths:
   - docs/interfaces/**
 lastReviewedAt: 2026-12-29
-lastReviewedCommit: 0958fcd5546fac0704ab4b6962e62d5d45a47a61
+lastReviewedCommit: 423c4538b1ca0a3916939771085adc24b2b74cdf
 lastReviewedNote: 'CLI #618 Source 接口区分附件上传和下载。'
 ---
 
