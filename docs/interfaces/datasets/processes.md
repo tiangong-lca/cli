@@ -21,7 +21,8 @@ language: zh-CN
 | `results` | 按精确 Process ID 与版本查询对应的已发布直接结果候选。 |
 | `get-result` | 读取对应结果的 overview、完整 LCI 或 LCIA；有歧义时显式选择结果 ID。 |
 | `statistics` | 在明确可见范围内按状态、分类等已声明维度汇总数量，返回范围、观察时间和扫描完整性。 |
-| `validate` | 检查结构、交换项身份、参考项、引用及适用的业务规则。 |
+| `validate` | 检查结构、交换项身份、参考项、引用及适用的业务规则；可选 `--elementary-directions`（可配 `--elementary-direction-scope` 与 `--elementary-direction-bindings`）运行离线确定性基本流角色与单方向轴校验（`tiangong.cli.elementary-flow-direction.v1`）。 |
+| `check-elementary-directions` | 严格离线只读校验多候选 Process 与冻结的 `editor` / `public_release` 范围清单中的基本流角色与跨版本 Flow UUID 单方向一致性（对齐 Worker 约束），保留原方向与符号，不声称发布引用闭包或替代调用方门禁；契约见 [elementary-flow-direction-contract.md](../../agents/elementary-flow-direction-contract.md)。 |
 | `create` / `save` / `delete` | 创建新草稿、保存或删除已有草稿，禁止隐式创建或覆盖。 |
 | `diff` / `patch` | 比较或修改明确内容，补丁定位到具体交换项或字段。 |
 | `list-references` | 列出当前内容的出向数据集引用，包含类型、ID、版本及出现位置；不逐一查询引用目标。 |

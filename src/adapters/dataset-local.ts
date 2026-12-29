@@ -8,6 +8,7 @@ import {
 } from '../application/dataset-types.js';
 import { readDatasetContract } from '../lib/dataset/contract.js';
 import { runDatasetValidate } from '../lib/dataset/validate.js';
+import type { ProcessElementaryDirectionContext } from '../lib/validation/process-semantic-validation.js';
 import {
   validateSchemaWithDeepFallback,
   type SafeParseSchema,
@@ -51,6 +52,7 @@ export const datasetValidation = async (
   checks: string[],
   referenceDocuments?: JsonObject[],
   flowDocuments?: JsonObject[],
+  elementaryDirections?: ProcessElementaryDirectionContext | boolean,
 ): Promise<JsonObject> => {
   requireContent(type, content);
   if (checks.includes('business') && type !== 'lciamethod') {
@@ -60,6 +62,7 @@ export const datasetValidation = async (
       rawInput: content,
       referenceDocuments,
       ...(flowDocuments !== undefined ? { flowDocuments } : {}),
+      ...(elementaryDirections ? { elementaryDirections } : {}),
     });
     const row = report.rows[0]!;
     const layers = row.validation_layers!;
@@ -70,20 +73,26 @@ export const datasetValidation = async (
     const unresolvedAnnualOnly =
       row.annual_volume?.status === 'unresolved' &&
       layers.authoring_evidence.issues.every((issue) => unresolvedAnnualCodes.includes(issue.code));
+    const directionReport = row.elementary_flow_directions;
     const hardFailed =
       layers.schema.status === 'failed' ||
       layers.content.status === 'failed' ||
       (layers.authoring_evidence.status === 'failed' && !unresolvedAnnualOnly) ||
       row.flow_reference_names?.status === 'failed' ||
       row.allocation_semantics?.status === 'failed' ||
-      row.allocation_semantics?.coverage.some(({ status }) => status === 'invalid') === true;
+      row.allocation_semantics?.coverage.some(({ status }) => status === 'invalid') === true ||
+      (directionReport !== undefined &&
+        (directionReport.counts.candidateSemanticDefects > 0 ||
+          directionReport.counts.backgroundConflicts > 0));
     const incomplete =
       !hardFailed &&
       (row.flow_reference_names?.status === 'unresolved' ||
         row.allocation_semantics?.status === 'unresolved' ||
-        unresolvedAnnualOnly);
+        unresolvedAnnualOnly ||
+        (directionReport !== undefined && directionReport.status !== 'ready'));
     return {
       ...row,
+      ...('ok' in row ? { ok: !hardFailed && !incomplete } : {}),
       status: hardFailed ? 'failed' : incomplete ? 'incomplete' : 'passed',
       checks,
       notChecked: [
@@ -93,6 +102,10 @@ export const datasetValidation = async (
           : []),
         ...(row.allocation_semantics?.status === 'unresolved'
           ? ['process_allocation_semantics']
+          : []),
+        ...(directionReport !== undefined ? ['publication_reference_closure'] : []),
+        ...(directionReport !== undefined && !directionReport.completeness.scopeEvaluated
+          ? ['elementary_flow_direction_scope']
           : []),
       ],
     };

@@ -16,7 +16,33 @@ export function validationSummary(report: JsonObject): JsonObject {
   if (isObject(report.local)) summary.local = validationSummary(report.local);
   if (isObject(report.flow_reference_names))
     summary.flow_reference_names = validationSummary(report.flow_reference_names);
+  if (isObject(report.elementary_flow_directions))
+    summary.elementary_flow_directions = elementaryDirectionSummary(
+      report.elementary_flow_directions,
+    );
   return summary;
+}
+export function elementaryDirectionSummary(report: JsonObject): JsonObject {
+  const findings = report.findings as JsonObject[];
+  const flows = report.flows as JsonObject[];
+  const inputHashes = report.inputHashes as JsonObject;
+  return {
+    schemaVersion: report.schemaVersion,
+    ruleVersion: report.ruleVersion,
+    workerContractVersion: report.workerContractVersion,
+    runtimeVersion: report.runtimeVersion,
+    status: report.status,
+    calculationReadiness: report.calculationReadiness,
+    scopeIdentity: report.scopeIdentity,
+    completeness: report.completeness,
+    counts: report.counts,
+    reportInputDigest: inputHashes.reportInputDigest,
+    candidates: report.candidates,
+    flowCount: flows.length,
+    findingCount: findings.length,
+    findings: findings.slice(0, 5),
+    ...(report.freshness !== undefined ? { freshness: report.freshness } : {}),
+  };
 }
 export function comparisonSummary(report: JsonObject): JsonObject {
   const comparisons = report.comparisons as JsonObject[];

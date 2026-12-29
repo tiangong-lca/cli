@@ -13,6 +13,7 @@ import { processResults } from './process-results.js';
 import { processStatistics } from './process-statistics.js';
 import { runModelResultGroup } from './model-result-group.js';
 import { runProcessAdmit } from '../lib/validation/process-admit.js';
+import { runElementaryFlowDirectionOperation } from '../lib/validation/elementary-flow-direction.js';
 import type { RunLifecyclemodelResultingProcessOptions } from '../lib/model/result/base.js';
 import type { FetchLike } from '../lib/transport/http.js';
 
@@ -33,6 +34,8 @@ export function datasetOperations(
       );
     if (type === 'source' && action === 'upload-attachments')
       return uploadSourceAttachments(request, inputPath, env, fetchImpl);
+    if (type === 'process' && action === 'check-elementary-directions')
+      return runElementaryFlowDirectionOperation(request);
     if (type === 'process' && action === 'admit')
       return runProcessAdmit({
         inputPath,

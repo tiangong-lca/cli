@@ -2,6 +2,12 @@ import {
   ProcessFlowNameAdmissionError,
   ProcessFlowNameLookupError,
 } from '../lib/validation/process-flow-reference-names.js';
+import {
+  assertNoCompetingDatasetWrapper,
+  parseElementaryDirectionBindings,
+  parseElementaryFlowDirectionScope,
+  validateEvidenceEnvelopeList,
+} from '../lib/validation/elementary-flow-direction.js';
 import { DatasetReadError } from '../adapters/dataset-read.js';
 import {
   type DatasetAction,
@@ -53,7 +59,12 @@ import {
   type CommandResult,
 } from '../shared/command-result.js';
 import { commonFor, flags, datasetHelpOutput, translationsHelp } from './dataset/help.js';
-import { validationSummary, artifactSummary, comparisonSummary } from './dataset/presentation.js';
+import {
+  validationSummary,
+  artifactSummary,
+  comparisonSummary,
+  elementaryDirectionSummary,
+} from './dataset/presentation.js';
 import { suggestionNextActions } from './command-suggestions.js';
 export { runDatasetHelp } from './dataset/help.js';
 
@@ -133,7 +144,14 @@ export async function runDatasetCommand(
           allowed.map((name) => [
             name,
             {
-              type: ['help', 'json', 'force', 'dry-run', 'allow-unknown-annual'].includes(name)
+              type: [
+                'help',
+                'json',
+                'force',
+                'dry-run',
+                'allow-unknown-annual',
+                'elementary-directions',
+              ].includes(name)
                 ? 'boolean'
                 : 'string',
               ...(name === 'help' ? { short: 'h' } : {}),
@@ -647,6 +665,33 @@ export async function runDatasetCommand(
             'CHECKS_UNSUPPORTED',
             'LCIA Method currently supports schema checks only.',
           );
+        const elementaryDirectionsFlag = values['elementary-directions'] === true;
+        const elementaryScopePath = string('elementary-direction-scope');
+        const elementaryBindingsPath = string('elementary-direction-bindings');
+        if ((elementaryScopePath || elementaryBindingsPath) && !elementaryDirectionsFlag)
+          throw new CommandInputError(
+            'ELEMENTARY_DIRECTION_INPUT_INVALID',
+            '--elementary-direction-scope and --elementary-direction-bindings require --elementary-directions.',
+          );
+        if (elementaryDirectionsFlag && type !== 'process')
+          throw new CommandInputError(
+            'CAPABILITY_UNSUPPORTED',
+            '--elementary-directions is supported only for process validation.',
+          );
+        if (elementaryDirectionsFlag && !checks.includes('business'))
+          throw new CommandInputError(
+            'CHECKS_UNSUPPORTED',
+            '--elementary-directions requires business in --checks.',
+          );
+        if (elementaryDirectionsFlag && checks.includes('references'))
+          throw new CommandInputError(
+            'CHECKS_UNSUPPORTED',
+            '--elementary-directions is strictly offline and cannot be combined with remote references checks.',
+          );
+        const canonicalContent = requireContent(type, request);
+        if (elementaryDirectionsFlag) {
+          assertNoCompetingDatasetWrapper(canonicalContent, 'candidate');
+        }
         let referenceDocuments: JsonObject[] | undefined;
         if (values['reference-documents'] !== undefined) {
           if (values.output)
@@ -668,12 +713,36 @@ export async function runDatasetCommand(
               'Process business validation accepts --reference-documents as {documents: [...]} of exact Flow, FlowProperty and UnitGroup datasets.',
             );
           referenceDocuments = supplied as JsonObject[];
+          if (elementaryDirectionsFlag) {
+            validateEvidenceEnvelopeList(referenceDocuments, 'referenceDocuments');
+          }
+        }
+        let elementaryDirectionsOption: JsonObject | boolean | undefined = elementaryDirectionsFlag
+          ? true
+          : undefined;
+        if (elementaryScopePath || elementaryBindingsPath) {
+          const context: JsonObject = { enabled: true };
+          if (elementaryScopePath) {
+            if (values.output)
+              assertSeparateCommandFiles(String(values.output), elementaryScopePath);
+            context.scope = parseElementaryFlowDirectionScope(await readInput(elementaryScopePath));
+          }
+          if (elementaryBindingsPath) {
+            if (values.output)
+              assertSeparateCommandFiles(String(values.output), elementaryBindingsPath);
+            Object.assign(
+              context,
+              parseElementaryDirectionBindings(await readInput(elementaryBindingsPath)),
+            );
+          }
+          elementaryDirectionsOption = context;
         }
         const validation = await ports.validate(
           type,
-          requireContent(type, request),
+          canonicalContent,
           checks,
           referenceDocuments,
+          ...(elementaryDirectionsOption !== undefined ? [elementaryDirectionsOption] : []),
         );
         value.data = { validation };
         artifact = validation;
@@ -814,6 +883,42 @@ export async function runDatasetCommand(
                 ? 'Some attachments failed; unsuccessful references retain their original values.'
                 : 'Selected attachments uploaded; Source content has not been saved.';
         }
+        if (action === 'check-elementary-directions') {
+          const counts = object(value.data.counts, 'direction counts');
+          const readiness = String(value.data.calculationReadiness);
+          const completeness = object(value.data.completeness, 'direction completeness');
+          const scopeIdentity = object(value.data.scopeIdentity, 'direction scope');
+          if (value.data.status === 'ready') {
+            value.outcome = 'elementary_directions_ready';
+            value.summary = `Elementary-flow direction check ready across ${String(completeness.candidateCount)} candidate(s) and ${String(completeness.backgroundProcessCount)} background process(es); publication reference closure remains separate.`;
+          } else if (
+            Number(counts.candidateSemanticDefects) > 0 ||
+            Number(counts.backgroundConflicts) > 0
+          ) {
+            value.status = 'failed';
+            value.outcome = readiness;
+            value.summary = `Elementary-flow direction check blocked (${readiness}): ${String(counts.candidateSemanticDefects)} candidate defect(s), ${String(counts.backgroundConflicts)} background conflict(s).`;
+            value.error = {
+              category: 'precondition',
+              code: 'ELEMENTARY_FLOW_DIRECTION_BLOCKED',
+              message: value.summary,
+            };
+          } else {
+            value.status = 'partial';
+            value.outcome = readiness;
+            value.summary = `Elementary-flow direction check incomplete (${readiness}): ${String(counts.unresolvedSemantics)} unresolved semantic(s), ${String(counts.scanIncompleteness)} incompleteness finding(s).`;
+          }
+          value.completeness = {
+            scope: String(scopeIdentity.scopeKind),
+            ruleVersion: String(value.data.ruleVersion),
+            workerContractVersion: String(value.data.workerContractVersion),
+            complete: completeness.complete === true,
+            scopeEvaluated: completeness.scopeEvaluated === true,
+            publicationReferenceClosureChecked: false,
+            networkUsed: false,
+            truncated: false,
+          };
+        }
         if (action === 'statistics') {
           value.context = object(value.data.context, 'statistics context');
           value.completeness = object(value.data.completeness, 'statistics completeness');
@@ -829,6 +934,7 @@ export async function runDatasetCommand(
       values.output &&
       (['completed', 'unknown', 'accepted', 'partial'].includes(value.status) ||
         action === 'admit' ||
+        action === 'check-elementary-directions' ||
         action === 'compare')
     ) {
       try {
@@ -876,6 +982,12 @@ export async function runDatasetCommand(
         if (action === 'compare') {
           value.data = comparisonSummary(value.data);
           value.completeness.stdoutProjection = 'artifact_summary';
+        }
+        if (action === 'check-elementary-directions') {
+          const full = value.data;
+          value.data = elementaryDirectionSummary(full);
+          value.completeness.stdoutProjection = 'elementary_direction_summary';
+          value.completeness.truncated = JSON.stringify(full) !== JSON.stringify(value.data);
         }
         if (
           [
@@ -926,7 +1038,9 @@ export async function runDatasetCommand(
                 : 'operation-completed'
               : value.status === 'failed'
                 ? 'command-failed'
-                : action === 'validate' || action === 'admit'
+                : action === 'validate' ||
+                    action === 'admit' ||
+                    action === 'check-elementary-directions'
                   ? 'validation-result'
                   : [
                         'diff',

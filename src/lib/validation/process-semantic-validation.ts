@@ -1,8 +1,23 @@
 import * as tidasSdk from '@tiangong-lca/tidas-sdk';
 import { sha256Json } from '../platform/canonical-json-hash.js';
 import { type SafeParseSchema, normalizeIssuePath } from './tidas-sdk-validation.js';
+import type {
+  ElementaryFlowDirectionScopeInput,
+  IntendedExchangeRoleBinding,
+  ReviewedSemanticDecision,
+} from './elementary-flow-direction.js';
 
 type JsonObject = Record<string, unknown>;
+export type ProcessElementaryDirectionContext = {
+  enabled: true;
+  scope?: ElementaryFlowDirectionScopeInput | null;
+  intended_roles?: readonly IntendedExchangeRoleBinding[];
+  reviewed_decisions?: readonly ReviewedSemanticDecision[];
+  expected_sha256?: string;
+  expected_rule_version?: string;
+  expected_worker_contract_version?: string;
+  prior_report?: JsonObject | null;
+};
 export type ProcessSemanticContext = {
   reference_documents?: readonly JsonObject[];
   /** Complete exact Flow documents; identity, type and hash are recomputed on every admission. */
@@ -11,6 +26,7 @@ export type ProcessSemanticContext = {
   candidate_sha256?: string;
   allocation_transformation?: JsonObject;
   invalid_bindings?: string[];
+  elementary_flow_direction?: ProcessElementaryDirectionContext;
 };
 type SemanticAnalysis = {
   profile: string;
