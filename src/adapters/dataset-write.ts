@@ -5,7 +5,12 @@ import { commandFailure } from '../shared/command-errors.js';
 import path from 'node:path';
 import os from 'node:os';
 import { executeDatasetWrite, type DatasetWritePorts } from '../application/dataset-write.js';
-import { datasetKinds, datasetTables, type DatasetPorts } from '../application/dataset-types.js';
+import {
+  datasetKinds,
+  datasetTables,
+  type DatasetPorts,
+  type JsonObject,
+} from '../application/dataset-types.js';
 import { withMutationJournal } from './private-mutation-journal.js';
 import { datasetIdentity } from '../lib/dataset/local.js';
 import {
@@ -34,6 +39,7 @@ export function datasetWriter(
 ): DatasetPorts['mutate'] {
   return async (type, action, request, dryRun) => {
     let transport: Awaited<ReturnType<typeof resolveDatasetCommandTransport>>;
+    let qualifiedFlowDocuments: JsonObject[] = [];
     return executeDatasetWrite(type, action, request, dryRun, {
       identity: async () => {
         transport = await resolveDatasetCommandTransport({ env, fetchImpl, timeoutMs: 10_000 });
@@ -50,7 +56,10 @@ export function datasetWriter(
       contentIdentity: (content, selectedType) =>
         datasetIdentity({}, content, datasetKinds[selectedType]),
       read: datasetReader(env, fetchImpl),
-      qualify: (selectedType, content) => qualify(selectedType, content, env, fetchImpl),
+      qualify: (selectedType, content) =>
+        qualify(selectedType, content, env, fetchImpl, (documents) => {
+          qualifiedFlowDocuments = documents;
+        }),
       failureData: (error) =>
         error instanceof ProcessFlowNameAdmissionError
           ? { validation: { flow_reference_names: error.report } }
@@ -127,6 +136,13 @@ export function datasetWriter(
                     table: datasetTables[selectedType],
                     id,
                     payload: content,
+                    ...(selectedType === 'process' && qualifiedFlowDocuments.length > 0
+                      ? {
+                          extraData: {
+                            semantic_context: { flow_documents: qualifiedFlowDocuments },
+                          },
+                        }
+                      : {}),
                     beforeDispatch,
                   })
                 : saveDraftDatasetRecord({
@@ -136,6 +152,13 @@ export function datasetWriter(
                     version,
                     payload: content,
                     expectedJsonOrdered: expected!,
+                    ...(selectedType === 'process' && qualifiedFlowDocuments.length > 0
+                      ? {
+                          extraData: {
+                            semantic_context: { flow_documents: qualifiedFlowDocuments },
+                          },
+                        }
+                      : {}),
                     beforeDispatch,
                   }));
         } catch (error) {

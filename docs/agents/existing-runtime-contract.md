@@ -13,8 +13,8 @@ whenToUpdate:
 checkPaths:
   - AGENTS.md
   - src/lib/**
-lastReviewedAt: 2026-12-26
-lastReviewedCommit: e6b7d93762ec16e9463270c0f79573ea02d852b3
+lastReviewedAt: 2026-12-29
+lastReviewedCommit: 3b18e963f0895b9d660b520090c81c996269da0a
 lastReviewedNote: 'CLI #634 scoped state-lock EEXIST retries to exclusive acquisition and hardened stale .reclaim cleanup with fd pinning and error propagation.'
 ---
 

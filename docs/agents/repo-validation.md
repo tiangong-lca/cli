@@ -31,8 +31,8 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: '2026-12-29'
-lastReviewedCommit: '5c68bd3e61f1332f7aad4f870cae6183ca255379'
+lastReviewedAt: 2026-12-29
+lastReviewedCommit: 3b18e963f0895b9d660b520090c81c996269da0a
 lastReviewedNote: 'Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows and added fail-closed exact-SHA release gate deduplication.'
 related:
   - ../../AGENTS.md
@@ -109,7 +109,7 @@ Support-dataset classification regressions (`test/dataset-classification.test.ts
 
 The positive Dataset suite uses complete synthetic Flow/Process/Model/Source/Contact/FlowProperty/UnitGroup content and default schema, business and reference admission (`test/cli-dataset-positive.test.ts` and `test/cli-support-dataset-write.test.ts`). Only HTTP responses and private intent directories are isolated; an injected passing validator is not positive-admission evidence. Preserve exact candidate bytes, identities (`flowPropertyDataSet` / `unitGroupDataSet` included), multilingual `duplicate_language_entry` and UnitGroup unit/reference checks, and readbacks through create, local patch (on five editable types), validate, save, stale-content rejection and allowed deletion, while confirming `lciamethod` remains read-only.
 
-Process allocation checks use actual pinned SDK documents and exact Flow evidence. Prove Input/Output Product/Waste eligibility, Elementary refusal, stale/forged/missing evidence denial before mutation, and exact UUID/version/body binding. Result generation validates emitted payloads unchanged, preserves source-instance/exchange provenance and weighted allocation conservation, and reports unavailable qualification explicitly. Three-decimal allocation uses deterministic largest remainder and reports its bounded rounding error.
+Process allocation checks use actual pinned SDK documents and exact Flow evidence. Prove Input/Output Product/Waste eligibility, Elementary refusal, stale/forged/missing evidence denial before mutation, and exact UUID/version/body binding across `--reference-documents`, online `--checks schema,business,references` (without local spoofing of unreadable remote Flows), and guarded `create`/`save` (`test/process-allocation-validate-routing.test.ts`), while verifying hard schema/authoring/content/allocation failures stay `validation_failed` alongside unresolved allocation evidence. Result generation validates emitted payloads unchanged, preserves source-instance/exchange provenance and weighted allocation conservation, and reports unavailable qualification explicitly. Three-decimal allocation uses deterministic largest remainder and reports its bounded rounding error.
 
 Create never becomes update, save never becomes insert, and missing exact reads never select latest implicitly. Ordinary save retains server content CAS. Model writes and deletes disclose preflight-only comparisons where the service offers no revision parameter. A dispatch with uncertain effect preserves its original request; neither command repetition, a new output path nor missing reply templates permit replay. Source uploads and Model generation never implicitly save content.
 

@@ -15,22 +15,26 @@ export async function qualifyDatasetWrite(
   content: JsonObject,
   env: NodeJS.ProcessEnv,
   fetchImpl: FetchLike,
+  onFlowEvidence?: (documents: JsonObject[]) => void,
 ) {
-  const evidence =
-    type === 'process'
-      ? distinctReferenceDocuments([
-          ...(await processAnnualEvidence(content, env, fetchImpl)),
-          ...(
-            await assertProcessFlowNameWriteAdmission(
-              [content],
-              flowNameReadContext(env, fetchImpl),
-            )
-          )
-            .map(({ document }) => document)
-            .filter(isObject),
-        ])
-      : undefined;
-  const validation = await datasetValidation(type, content, ['schema', 'business'], evidence);
+  let evidence: JsonObject[] | undefined;
+  let flowEvidence: JsonObject[] | undefined;
+  if (type === 'process') {
+    const annualEvidence = await processAnnualEvidence(content, env, fetchImpl);
+    flowEvidence = distinctReferenceDocuments(
+      (await assertProcessFlowNameWriteAdmission([content], flowNameReadContext(env, fetchImpl)))
+        .map(({ document }) => document)
+        .filter(isObject),
+    );
+    evidence = distinctReferenceDocuments([...annualEvidence, ...flowEvidence]);
+  }
+  const validation = await datasetValidation(
+    type,
+    content,
+    ['schema', 'business'],
+    evidence,
+    flowEvidence,
+  );
   if (validation.status !== 'passed')
     throw new CommandInputError(
       'VALIDATION_REQUIRED',
@@ -45,5 +49,6 @@ export async function qualifyDatasetWrite(
       ),
       { details: { references: references.blockers } },
     );
+  onFlowEvidence?.(flowEvidence ?? []);
   return references.warnings;
 }

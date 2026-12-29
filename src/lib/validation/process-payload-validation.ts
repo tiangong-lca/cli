@@ -1,4 +1,8 @@
-import { processFlowNameReport, suppliedFlowNameEvidence } from './process-flow-reference-names.js';
+import {
+  distinctReferenceDocuments,
+  processFlowNameReport,
+  suppliedFlowNameEvidence,
+} from './process-flow-reference-names.js';
 import {
   analyzeProcessAnnualVolume,
   PROCESS_UNKNOWN_ANNUAL_POLICY,
@@ -96,10 +100,12 @@ export function validateProcessPayload(
   schema: SafeParseSchema = getProcessSchema(),
   createEntity: SdkValidationFactory | null = getProcessFactory(),
   context: ProcessSemanticContext = {},
-  flowNameEvidence: readonly ExactFlowNameEvidence[] = suppliedFlowNameEvidence([
-    ...(context.reference_documents ?? []),
-    ...(context.flow_documents ?? []),
-  ]),
+  flowNameEvidence: readonly ExactFlowNameEvidence[] = suppliedFlowNameEvidence(
+    distinctReferenceDocuments([
+      ...(context.reference_documents ?? []),
+      ...(context.flow_documents ?? []),
+    ]),
+  ),
 ): ProcessPayloadValidationResult {
   const allowUnknownAnnual = context.allow_unknown_annual === true;
   const allocation_semantics = analyzeProcessPayloadSemantics(payload, context);

@@ -6,9 +6,8 @@ import {
   readExactFlowNameEvidence,
   suppliedFlowNameEvidence,
 } from '../lib/validation/process-flow-reference-names.js';
-import { isObject } from '../application/dataset-types.js';
+import { isObject, type DatasetPorts, type JsonObject } from '../application/dataset-types.js';
 import { processAnnualEvidence } from './process-annual-evidence.js';
-import type { DatasetPorts } from '../application/dataset-types.js';
 import type { FetchLike } from '../lib/transport/http.js';
 import { sourceDownloader } from './source-download.js';
 import { datasetReader } from './dataset-read.js';
@@ -53,17 +52,38 @@ export function createDatasetPorts(env: NodeJS.ProcessEnv, fetchImpl: FetchLike)
             )
           : referenceDocuments;
       const localChecks = checks.filter((check) => check !== 'references');
+      let localReferenceDocuments = evidence;
+      let localFlowDocuments: JsonObject[] | undefined;
+      if (remoteFlowEvidence !== null) {
+        const readableRemote = observedFlowEvidence.filter((entry) => isObject(entry.document));
+        const readableKeys = new Set(
+          readableRemote.map(({ uuid, version }) => JSON.stringify([uuid, version])),
+        );
+        const nonFlowEvidence = (evidence ?? []).filter(
+          (document) => !isObject(document.flowDataSet),
+        );
+        const boundSuppliedFlows = (evidence ?? [])
+          .filter((document) => isObject(document.flowDataSet))
+          .filter((document) => {
+            const [parsed] = suppliedFlowNameEvidence([document]);
+            return !parsed || readableKeys.has(JSON.stringify([parsed.uuid, parsed.version]));
+          });
+        localFlowDocuments = distinctReferenceDocuments([
+          ...readableRemote.map(({ document }) => document as JsonObject),
+          ...boundSuppliedFlows,
+        ]);
+        localReferenceDocuments = distinctReferenceDocuments([
+          ...nonFlowEvidence,
+          ...localFlowDocuments,
+        ]);
+      }
       const local = localChecks.length
         ? await datasetValidation(
             type,
             content,
             localChecks,
-            remoteFlowEvidence === null
-              ? evidence
-              : distinctReferenceDocuments([
-                  ...(evidence ?? []),
-                  ...observedFlowEvidence.map(({ document }) => document).filter(isObject),
-                ]),
+            localReferenceDocuments,
+            localFlowDocuments,
           )
         : null;
       if (!checks.includes('references')) return local!;
