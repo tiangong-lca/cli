@@ -18,6 +18,43 @@ export function validationSummary(report: JsonObject): JsonObject {
     summary.flow_reference_names = validationSummary(report.flow_reference_names);
   return summary;
 }
+export function comparisonSummary(report: JsonObject): JsonObject {
+  const comparisons = report.comparisons as JsonObject[];
+  const failedReads = report.failedReads as JsonObject[];
+  const versionGroups = report.versionGroups as JsonObject[];
+  const proposed = report.proposed as JsonObject;
+  const proposedIdentifiers = proposed.extractedIdentifiers as unknown[];
+  const proposedAttachments = proposed.attachmentUris as unknown[];
+  return {
+    schemaVersion: report.schemaVersion,
+    comparisonOutcome: report.comparisonOutcome,
+    mutatesData: report.mutatesData,
+    selectedWinner: report.selectedWinner,
+    mergePerformed: report.mergePerformed,
+    createSemanticsChanged: report.createSemanticsChanged,
+    proposed: {
+      id: proposed.id,
+      version: proposed.version,
+      contentDigest: proposed.contentDigest,
+      identifierCount: proposedIdentifiers.length,
+      attachmentCount: proposedAttachments.length,
+    },
+    coverage: report.coverage,
+    counts: report.counts,
+    comparisonCount: comparisons.length,
+    comparisons: comparisons.slice(0, 5).map((item) => ({
+      candidate: item.candidate,
+      relation: item.relation,
+      matchedIdentifierCount: (item.matchedIdentifiers as unknown[]).length,
+      fieldConflictCount: (item.fieldConflicts as unknown[]).length,
+      attachmentDiffers: (item.attachmentDiff as JsonObject).differs === true,
+    })),
+    failedReadCount: failedReads.length,
+    failedReads: failedReads.slice(0, 5),
+    versionGroupCount: versionGroups.length,
+    versionGroups: versionGroups.slice(0, 5),
+  };
+}
 export function artifactSummary(data: JsonObject): JsonObject {
   const summary = { ...data };
   for (const name of ['content', 'bundle', 'projection', 'graphs']) {

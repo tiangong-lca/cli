@@ -25,6 +25,7 @@ import {
 import { queryCursor } from '../application/dataset-discovery.js';
 import { discoverDatasets } from './dataset-discovery.js';
 import { sourceDownloadRequest } from '../application/source-download.js';
+import { compareSourceCandidates } from '../application/source-comparison.js';
 import { processResultRequest } from '../application/process-results.js';
 import { statisticsRequest } from './dataset-statistics.js';
 import {
@@ -52,7 +53,7 @@ import {
   type CommandResult,
 } from '../shared/command-result.js';
 import { commonFor, flags, datasetHelpOutput, translationsHelp } from './dataset/help.js';
-import { validationSummary, artifactSummary } from './dataset/presentation.js';
+import { validationSummary, artifactSummary, comparisonSummary } from './dataset/presentation.js';
 import { suggestionNextActions } from './command-suggestions.js';
 export { runDatasetHelp } from './dataset/help.js';
 
@@ -687,6 +688,49 @@ export async function runDatasetCommand(
           notChecked: validation.notChecked,
           truncated: false,
         };
+      } else if (action === 'compare') {
+        const { outcome, report } = compareSourceCandidates(request);
+        value.data = report;
+        artifact = report;
+        value.outcome = outcome;
+        const counts = object(report.counts, 'comparison counts');
+        const coverage = object(report.coverage, 'comparison coverage');
+        value.context.effectiveInput = {
+          inputPath,
+          suppliedCandidateCount: coverage.suppliedCandidateCount,
+        };
+        value.completeness = {
+          scope: String(coverage.scope),
+          source: String(coverage.source),
+          suppliedCandidateCount: coverage.suppliedCandidateCount,
+          checkedCandidateCount: coverage.checkedCandidateCount,
+          failedReadCount: coverage.failedReadCount,
+          truncated: coverage.truncated,
+          globalAbsenceProven: false,
+          notChecked: coverage.notChecked,
+        };
+        if (outcome === 'comparison_read_failed') {
+          value.status = 'failed';
+          value.summary = `Source comparison read failed (${String(counts.failedReads)} failed read(s), ${String(coverage.checkedCandidateCount)} candidate(s) compared); absence outside checked inputs is not proven.`;
+          value.error = {
+            category: 'precondition',
+            code: 'SOURCE_COMPARISON_READ_FAILED',
+            message: value.summary,
+          };
+        } else if (outcome === 'empty_bounded_candidates') {
+          value.summary =
+            'Source comparison checked 0 supplied candidates (empty bounded set); absence outside checked scope is not proven.';
+        } else if (outcome === 'no_match_in_checked_scope') {
+          value.summary = `Source comparison checked ${String(coverage.checkedCandidateCount)} candidate(s) with no exact identifier match in the supplied scope (editionMismatch: ${String(counts.editionMismatch)}, roleAmbiguous: ${String(counts.roleAmbiguous)}, citedOnly: ${String(counts.citedOnlyNotSameWork)}); absence outside checked scope is not proven.`;
+        } else {
+          value.summary = `Source comparison checked ${String(coverage.checkedCandidateCount)} candidate(s): ${String(counts.exactIdentifierMatch)} exact identifier match(es), ${String(counts.conflictingIdentifierSignals)} conflicting signal(s); no winner selected and no dataset mutated.`;
+        }
+        value.nextActions = [
+          {
+            description:
+              'Review exact candidate UUID/version, matchBasis, fieldConflicts, and attachmentDiff before deciding reuse; comparison never selects a winner or mutates datasets.',
+          },
+        ];
       } else if (action === 'diff') {
         requireContent(type, request.before);
         requireContent(type, request.after);
@@ -783,7 +827,9 @@ export async function runDatasetCommand(
     }
     if (
       values.output &&
-      (['completed', 'unknown', 'accepted', 'partial'].includes(value.status) || action === 'admit')
+      (['completed', 'unknown', 'accepted', 'partial'].includes(value.status) ||
+        action === 'admit' ||
+        action === 'compare')
     ) {
       try {
         value.artifacts.push(
@@ -827,6 +873,10 @@ export async function runDatasetCommand(
           };
         }
         if (action === 'get') delete value.data.content;
+        if (action === 'compare') {
+          value.data = comparisonSummary(value.data);
+          value.completeness.stdoutProjection = 'artifact_summary';
+        }
         if (
           [
             'get-result',
