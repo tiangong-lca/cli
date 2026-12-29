@@ -298,6 +298,7 @@ async function performFetch(
 export type SupabaseFetchOptions = {
   onAuthError?: (error: unknown) => void;
   abortOnTimeout?: boolean;
+  refreshOnStatuses?: readonly number[];
 };
 
 function propagateAuthError(error: unknown, options?: SupabaseFetchOptions): never {
@@ -318,6 +319,7 @@ export function createSupabaseFetch(
   options?: SupabaseFetchOptions,
 ): typeof fetch {
   const abortOnTimeout = options?.abortOnTimeout === true;
+  const refreshOnStatuses = options?.refreshOnStatuses ?? [401, 403];
   return async (input, init) => {
     if (!runtime) {
       const responseLike = await performFetch(input, init, fetchImpl, timeoutMs, abortOnTimeout);
@@ -350,7 +352,7 @@ export function createSupabaseFetch(
 
     if (
       replaySafe &&
-      [401, 403].includes(responseLike.status) &&
+      refreshOnStatuses.includes(responseLike.status) &&
       typeof runtime.refreshAccessToken === 'function'
     ) {
       await responseLike.body?.cancel();

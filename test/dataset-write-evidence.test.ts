@@ -172,6 +172,7 @@ test('response loss retains dispatch diagnostics, HTTP status and readback facts
     const result = await f.writer('contact', 'create', request, false);
     assert.equal(result.error?.code, 'WRITE_OUTCOME_UNKNOWN');
     assert.equal(result.data.stage, 'dispatch');
+    assert.equal(result.data.dispatched, true);
     assert.equal(result.data.acknowledged, false);
     const diagnostic = result.data.diagnostic as JsonObject;
     assert.equal(
@@ -482,13 +483,21 @@ test('legacy journals and minimal custom ports retain readback-only recovery and
   const original = record as unknown as JsonObject;
   for (const available of [true, false]) {
     const legacy: JsonObject = { ...original, state: 'dispatched', response: null };
-    for (const field of ['stage', 'acknowledged', 'acknowledgement', 'diagnostic', 'readback'])
+    for (const field of [
+      'stage',
+      'dispatched',
+      'acknowledged',
+      'acknowledgement',
+      'diagnostic',
+      'readback',
+    ])
       delete legacy[field];
     record = legacy;
     readable = available;
     const recovered = await executeDatasetWrite('contact', 'create', request, false, ports);
     assert.equal(recovered.status, 'unknown');
     assert.equal(recovered.data.stage, 'dispatch');
+    assert.equal(recovered.data.dispatched, true);
     assert.equal(recovered.data.acknowledged, false);
     assert.equal(recovered.data.diagnostic, undefined);
     assert.deepEqual(recovered.data.readback, {
@@ -545,5 +554,7 @@ test('legacy journals and minimal custom ports retain readback-only recovery and
   });
   assert.equal(failure.error?.code, 'VALIDATION_REQUIRED');
   assert.equal(failure.data.stage, 'preflight');
+  assert.equal(failure.data.dispatched, false);
+  assert.equal(failure.data.acknowledged, false);
   assert.equal(failure.completeness.dryRun, true);
 });
