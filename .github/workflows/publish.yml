@@ -27,6 +27,7 @@ jobs:
       should_release: ${{ steps.release.outputs.should_release }}
       tag_name: ${{ steps.release.outputs.tag_name }}
       exact_sha_gate_passed: ${{ steps.exact_gate.outputs.exact_sha_gate_passed }}
+      exact_sha_gate_status: ${{ steps.exact_gate.outputs.exact_sha_gate_status }}
 
     steps:
       - name: Check out repository
@@ -70,8 +71,13 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --workflow quality-gate.yml \
             --sha "${{ steps.release.outputs.release_head }}" \
-            --wait-seconds 300 \
+            --event push \
+            --branch main \
+            --wait-seconds 480 \
             --poll-interval 15 \
+            --fail-on-failed-gate \
+            --fail-on-api-error \
+            --fail-on-timeout \
             --require-job "quality-gate (ubuntu-latest / x64)" \
             --require-job "quality-gate (windows-latest / x64)" \
             --require-job "quality-gate (macos-latest / arm64)" \
