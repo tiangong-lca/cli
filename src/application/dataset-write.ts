@@ -2,6 +2,7 @@ import { applyServiceRejection, ServiceRejectedError } from './service-rejection
 import { isDeepStrictEqual } from 'node:util';
 import { contentDigest } from './dataset-content.js';
 import {
+  assertIdentityAdmissionFresh,
   parseIdentityAdmissionRequest,
   verifyIdentityAdmissionForCreate,
 } from './identity-verdict.js';
@@ -191,6 +192,7 @@ export async function executeDatasetWrite(
       value.data.details = error.details;
     return value;
   };
+  const currentNow = () => (options?.now ? options.now() : new Date().toISOString());
   const preflight = async () => {
     if (parsedIdentityAdmission !== null) {
       value.data.identityAdmission = verifyIdentityAdmissionForCreate(parsedIdentityAdmission, {
@@ -198,7 +200,7 @@ export async function executeDatasetWrite(
         version,
         actorId: actor.userId,
         environment,
-        nowIso: options?.now ? options.now() : new Date().toISOString(),
+        nowIso: currentNow(),
       });
     }
     if (action !== 'delete') {
@@ -223,6 +225,9 @@ export async function executeDatasetWrite(
         action === 'delete' ? 'DELETE_CONFLICT' : 'SAVE_CONFLICT',
         'Existing owner draft and complete expectedContent must match current content.',
       );
+    if (parsedIdentityAdmission !== null) {
+      assertIdentityAdmissionFresh(parsedIdentityAdmission, currentNow());
+    }
   };
   if (dryRun) {
     value.completeness.dryRun = true;
@@ -272,6 +277,9 @@ export async function executeDatasetWrite(
           contentDigest: contentDigest(content),
           intent: request,
           response: response ?? evidence.acknowledgement ?? null,
+          ...(value.data.identityAdmission !== undefined
+            ? { identityAdmission: value.data.identityAdmission }
+            : {}),
           ...evidence,
         });
       const unknown = async (original = { path: journal, requestId }) => {
@@ -299,6 +307,9 @@ export async function executeDatasetWrite(
             'REQUEST_CONFLICT',
             'requestId is already bound to different content, intent, actor or environment.',
           );
+        if (previous.identityAdmission !== undefined) {
+          value.data.identityAdmission = previous.identityAdmission;
+        }
         if (previous.state === 'rejected') {
           const original = object(previous.response, 'original rejection') as CommandResult;
           return { ...original, outcome: 'service_rejected' };
@@ -328,6 +339,9 @@ export async function executeDatasetWrite(
       const unresolved = store.findTargetRecord?.(['unknown', 'dispatched']);
       if (unresolved) {
         const record = unresolved.record;
+        if (record.identityAdmission !== undefined) {
+          value.data.identityAdmission = record.identityAdmission;
+        }
         evidence = {
           stage: (record.stage as MutationEvidence['stage'] | undefined) ?? 'dispatch',
           dispatched: true,
@@ -347,6 +361,9 @@ export async function executeDatasetWrite(
       let dispatched = false;
       let readbackAttempted = false;
       const beforeDispatch = () => {
+        if (parsedIdentityAdmission !== null) {
+          assertIdentityAdmissionFresh(parsedIdentityAdmission, currentNow());
+        }
         evidence.stage = 'dispatch';
         evidence.dispatched = true;
         persist('dispatched');

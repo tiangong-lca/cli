@@ -137,12 +137,6 @@ export const requestShapes: Partial<Record<CanonicalDatasetAction, unknown>> = {
     requestId: 'stable caller request identity',
     expectedActor: 'online user UUID',
     expectedEnvironment: 'exact project origin',
-    identityPreflight:
-      'optional tiangong-lca.identity-preflight.v1 artifact (Product/Waste Flow and Process create only)',
-    identityVerdict:
-      'optional tiangong-lca.identity-verdict.v1 receipt (Product/Waste Flow and Process create only; required for manual_review or --require-identity-verdict)',
-    allowPreauthorizedAgentProfile:
-      'optional boolean opt-in for preauthorized_agent reviewer provenance on Product/Waste Flow create only; default false',
   },
   'identity-preflight': {
     target:
@@ -309,6 +303,21 @@ function actionExample(type: DatasetType, action: CanonicalDatasetAction): strin
       return `${command} --input request.json --json`;
   }
 }
+export function requestShapeFor(type: DatasetType, action: CanonicalDatasetAction): unknown {
+  if (action === 'create' && (type === 'flow' || type === 'process')) {
+    return {
+      ...(requestShapes.create as Record<string, unknown>),
+      identityPreflight:
+        'optional tiangong-lca.identity-preflight.v1 artifact (Product/Waste Flow and Process create only)',
+      identityVerdict:
+        'optional tiangong-lca.identity-verdict.v1 receipt (Product/Waste Flow and Process create only; required for manual_review or --require-identity-verdict)',
+      allowPreauthorizedAgentProfile:
+        'optional boolean opt-in for preauthorized_agent reviewer provenance on Product/Waste Flow create only; default false',
+    };
+  }
+  return requestShapes[action] ?? null;
+}
+
 export function help(type: DatasetType, action?: CanonicalDatasetAction) {
   return {
     schemaVersion: 1,
@@ -321,7 +330,7 @@ export function help(type: DatasetType, action?: CanonicalDatasetAction) {
     ),
     aliases: type === 'model' ? { aggregate: 'build-resulting-process' } : {},
     options: [...commonFor(action), ...(action ? actionFlags(type, action) : [])],
-    request: action ? (requestShapes[action] ?? null) : null,
+    request: action ? requestShapeFor(type, action) : null,
     result: {
       schemaVersion: 1,
       fields: [

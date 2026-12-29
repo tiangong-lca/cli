@@ -144,12 +144,30 @@ function normalizeOperations(
       'Batch manifest must contain at least one operation.',
     );
   }
+  const unsupportedIdentityFields = [
+    'identityPreflight',
+    'identityVerdict',
+    'allowPreauthorizedAgentProfile',
+    'requireIdentityVerdict',
+    'create_new',
+  ];
   const seenIds = new Set<string>();
   return rawOperations.map((raw, index) => {
     if (!isObject(raw)) {
       throw new CommandInputError(
         'BATCH_MANIFEST_INVALID',
         `Manifest entry ${index} must be a JSON object.`,
+      );
+    }
+    const rawRecord = raw as JsonObject;
+    const unsupportedIdentityField = unsupportedIdentityFields.find(
+      (field) => rawRecord[field] !== undefined,
+    );
+    if (unsupportedIdentityField !== undefined) {
+      throw new CommandInputError(
+        'CAPABILITY_UNSUPPORTED',
+        `Manifest entry ${index}: ${unsupportedIdentityField} is not supported in dataset batch-apply; use single-dataset dataset flow|process create for content-bound identity admission.`,
+        'capability_unsupported',
       );
     }
     const type = raw.type;

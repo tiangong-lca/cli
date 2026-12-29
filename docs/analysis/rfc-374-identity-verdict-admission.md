@@ -41,6 +41,7 @@ Putting `"create_new"` in a local build plan or omitting identity preflight from
   - **Elementary Flow is explicitly excluded** from new-identity verdict admission (fail-closed `IDENTITY_ADMISSION_TYPE_EXCLUDED` rejection if an Elementary Flow attempts verdict-backed preflight, verdict issuance, or creation).
   - Strictly orthogonal to purpose/evidence admission (`database#728`): identity admission answers _"should this new identity be created rather than reusing an existing exact identity?"_; purpose admission answers _"why was this candidate authored and what evidence backs it?"_. Neither substitutes for the other.
   - Strictly orthogonal to `save` (editing an existing draft version) and `delete`, and introduces **no alternate write path, database bypass, or publication shortcut**.
+  - **Batch scope boundary**: `dataset batch-apply` does not support content-bound identity verdict admission; manifest entries carrying `identityPreflight`, `identityVerdict`, `allowPreauthorizedAgentProfile`, `requireIdentityVerdict`, or `create_new` fail closed with `CAPABILITY_UNSUPPORTED`. Verdict-governed new drafts must use single-dataset `dataset flow|process create`.
 - **Out of scope**:
   - Scientific adjudication of specific datasets, platform UI (`platform#431`), or Foundry-internal task orchestration.
 
@@ -86,7 +87,7 @@ tiangong-lca dataset <flow|process> identity-verdict --input <verdict-request.js
     - When `decision === 'distinct'`: `reusedTarget` must be omitted/null, zero candidate dispositions may be `'reuse'`, and admission applies **only** to the exact `(targetId, targetVersion, targetContentDigest)` bound in `preflight`.
   - `reviewer`: explicit provenance record separating human reviewers from future pre-authorized Agent profiles:
     - `kind`: `'human'` (default required policy for `dataset flow|process create`) | `'preauthorized_agent'` (rejected by default with `IDENTITY_VERDICT_HUMAN_REQUIRED`; enabled ONLY on Product/Waste Flow — NEVER Process — when explicit `allowPreauthorizedAgentProfile: true` is declared alongside non-empty `agentId`, `authorizationRef`, and `hostContractPin`, and always disclosed as `provenanceDisclosure: 'preauthorized_agent_not_human'`).
-    - `reviewerId` (non-empty string), `reviewedAt` (ISO-8601 UTC timestamp within `[preflight.issuedAt, preflight.expiresAt]`).
+    - `reviewerId` (non-empty string), `reviewedAt` (ISO-8601 UTC timestamp satisfying `preflight.issuedAt <= reviewedAt <= now <= preflight.expiresAt`).
   - `candidateDispositions[]`: **exhaustive 1-to-1 bijection** covering every candidate in `preflight.candidates[]`, each carrying `{ id, version, disposition: 'distinct' | 'reuse', reason: '<non-empty rationale>', evidenceRefs?: string[] }`.
   - `partialSearchAcknowledgment`: required non-empty acknowledgment disclosing partial-search bounds.
 
@@ -105,13 +106,13 @@ tiangong-lca dataset <flow|process> identity-verdict --input <verdict-request.js
    - Dataset type / flowType drift -> `IDENTITY_VERDICT_TYPE_DRIFT`.
    - Candidate set / preflight drift -> `IDENTITY_VERDICT_CANDIDATE_DRIFT`.
    - Actor / environment drift -> `IDENTITY_VERDICT_CONTEXT_DRIFT`.
-   - Outside `[issuedAt, expiresAt]` or `reviewedAt` outside window -> `IDENTITY_VERDICT_EXPIRED`.
+   - Outside `[issuedAt, expiresAt]` or `reviewedAt` outside `[issuedAt, now]` (rechecked after asynchronous qualification and immediately before dispatch) -> `IDENTITY_VERDICT_EXPIRED`.
    - Tampered digests -> `IDENTITY_PREFLIGHT_DIGEST_MISMATCH` / `IDENTITY_VERDICT_DIGEST_MISMATCH`.
    - Insufficient search -> `IDENTITY_SEARCH_INSUFFICIENT`.
    - Missing human provenance -> `IDENTITY_VERDICT_HUMAN_REQUIRED`.
 3. **Inspectable admission output & original-attempt recovery**:
-   - Both `--dry-run` and real `create` attach `data.identityAdmission` with exact digests, provenance disclosure, `partialSearchDisclosed: true`, `globalAbsenceProven: false`, and `checkedInputsOnly: true`.
-   - `identityPreflight`, `identityVerdict`, `allowPreauthorizedAgentProfile`, and `requireIdentityVerdict` are folded into the mutation journal `binding` hash. Original-attempt recovery runs before preflight freshness checks so recovering an `unknown` write after verdict expiry remains safe and never replays a second create.
+   - Both `--dry-run` and real `create` attach `data.identityAdmission` with exact digests, provenance disclosure, `partialSearchDisclosed: true`, `globalAbsenceProven: false`, and `checkedInputsOnly: true`, and surface reviewer provenance, exact `reusedTarget` on reuse blocks, and bounded-search disclosure in both JSON and human-readable output.
+   - `identityPreflight`, `identityVerdict`, `allowPreauthorizedAgentProfile`, and `requireIdentityVerdict` are folded into the mutation journal `binding` hash, and the verified `identityAdmission` summary is persisted with mutation evidence so original-attempt recovery restores admission evidence on both `original_result_returned` and `write_outcome_unknown` without re-evaluating freshness or replaying a second create.
 
 ## 4. Compatibility & Non-Breaking Guarantees
 

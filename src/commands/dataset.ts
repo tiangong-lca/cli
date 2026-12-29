@@ -26,11 +26,8 @@ import { queryCursor } from '../application/dataset-discovery.js';
 import { discoverDatasets } from './dataset-discovery.js';
 import { sourceDownloadRequest } from '../application/source-download.js';
 import { compareSourceCandidates } from '../application/source-comparison.js';
-import {
-  buildIdentityPreflight,
-  buildIdentityVerdict,
-  type IdentityAdmissionDatasetType,
-} from '../application/identity-verdict.js';
+import type { IdentityAdmissionDatasetType } from '../application/identity-verdict.js';
+import { applyIdentityPreflightAction, applyIdentityVerdictAction } from './dataset/identity.js';
 import { processResultRequest } from '../application/process-results.js';
 import { statisticsRequest } from './dataset-statistics.js';
 import {
@@ -130,9 +127,8 @@ export async function runDatasetCommand(
         `This type does not support ${action}.`,
       );
     if (
-      action === 'create' &&
-      type !== 'flow' &&
-      type !== 'process' &&
+      !group &&
+      !(action === 'create' && (type === 'flow' || type === 'process')) &&
       args.includes('--require-identity-verdict')
     )
       throw new CommandInputError(
@@ -760,104 +756,21 @@ export async function runDatasetCommand(
           },
         ];
       } else if (action === 'identity-preflight') {
-        const preflight = buildIdentityPreflight(
+        artifact = applyIdentityPreflightAction(
           type as IdentityAdmissionDatasetType,
           request,
-          ports.now(),
-        );
-        value.data = preflight;
-        artifact = preflight;
-        value.outcome = `identity_preflight_${preflight.decisionStatus}`;
-        value.context.effectiveInput = {
           inputPath,
-          targetId: preflight.targetId,
-          targetVersion: preflight.targetVersion,
-          candidateCount: preflight.candidates.length,
-        };
-        value.completeness = {
-          scope: preflight.searchCoverage.scope,
-          returned: preflight.searchCoverage.returned,
-          total: preflight.searchCoverage.total,
-          truncated: preflight.searchCoverage.truncated,
-          sufficientForAdmission: preflight.searchCoverage.sufficientForAdmission,
-          completeCatalogueSearched: false,
-          globalAbsenceProven: false,
-          checkedInputsOnly: true,
-        };
-        if (preflight.decisionStatus === 'insufficient_search') {
-          value.status = 'failed';
-          value.summary = `${type} identity preflight failed closed: bounded search coverage is insufficient for identity admission (absence outside checked scope is not proven).`;
-          value.error = {
-            category: 'precondition',
-            code: 'IDENTITY_SEARCH_INSUFFICIENT',
-            message: value.summary,
-          };
-          value.nextActions = [
-            {
-              description:
-                'Broaden bounded search coverage until sufficientForAdmission is true, then run identity-preflight again.',
-            },
-          ];
-        } else if (preflight.decisionStatus === 'manual_review') {
-          value.summary = `${type} identity preflight requires manual review (${preflight.candidates.length} candidate(s), truncated=${String(preflight.searchCoverage.truncated)}); supply a content-bound identity-verdict before create.`;
-          value.nextActions = [
-            {
-              description:
-                'Review every candidate and issue a content-bound distinct or reuse verdict receipt with identity-verdict before dataset create.',
-              command: `tiangong-lca dataset ${type} identity-verdict --input verdict-request.json --output verdict.json --json`,
-            },
-          ];
-        } else {
-          value.summary = `${type} identity preflight found 0 candidates in checked scope (completeCatalogueSearched=false, globalAbsenceProven=false); no dataset was mutated.`;
-          value.nextActions = [
-            {
-              description:
-                'Attach this preflight artifact (or an explicit identity-verdict receipt when --require-identity-verdict is used) to dataset create --dry-run.',
-            },
-          ];
-        }
+          ports.now(),
+          value,
+        );
       } else if (action === 'identity-verdict') {
-        const verdict = buildIdentityVerdict(
+        artifact = applyIdentityVerdictAction(
           type as IdentityAdmissionDatasetType,
           request,
-          ports.now(),
-        );
-        value.data = verdict;
-        artifact = verdict;
-        value.outcome =
-          verdict.decision === 'distinct' ? 'identity_verdict_distinct' : 'identity_verdict_reuse';
-        value.context.effectiveInput = {
           inputPath,
-          preflightDigest: verdict.preflight.preflightDigest,
-          decision: verdict.decision,
-          reviewerKind: verdict.reviewer.kind,
-        };
-        value.completeness = {
-          scope: verdict.preflight.searchCoverage.scope,
-          candidateCount: verdict.preflight.candidates.length,
-          completeCatalogueSearched: false,
-          globalAbsenceProven: false,
-          checkedInputsOnly: true,
-          mutatesData: false,
-        };
-        if (verdict.decision === 'distinct') {
-          value.summary = `${type} identity verdict recorded distinct (${verdict.provenanceDisclosure}) for ${verdict.preflight.targetId}@${verdict.preflight.targetVersion}; no dataset was mutated.`;
-          value.nextActions = [
-            {
-              description:
-                'Pass this content-bound verdict receipt to dataset create --dry-run and then create.',
-            },
-          ];
-        } else {
-          const reused = verdict.reusedTarget!;
-          value.summary = `${type} identity verdict selected reuse of ${reused.id}@${reused.version}; create is blocked and no dataset was mutated.`;
-          value.nextActions = [
-            {
-              description: 'Inspect and reuse the selected existing dataset identity.',
-              command: `tiangong-lca dataset ${type} get --id ${shellArgument(reused.id)} --version ${shellArgument(reused.version)} --json`,
-            },
-          ];
-        }
+          ports.now(),
+          value,
+        );
       } else if (action === 'diff') {
         requireContent(type, request.before);
         requireContent(type, request.after);
