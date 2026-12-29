@@ -18,6 +18,7 @@ export type CommandResult = {
     message: string;
     httpStatus?: number;
     serviceCode?: string;
+    timedOut?: boolean;
   };
   nextActions: NextAction[];
   replyTemplate: string | null;

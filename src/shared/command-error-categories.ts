@@ -144,6 +144,7 @@ export const commandErrorCategories: ReadonlyMap<string, CommandErrorCategory> =
     STUDY_OPERATION_MISMATCH: 'conflict',
     STUDY_RECOVERY_BINDING_MISMATCH: 'conflict',
     STUDY_SESSION_BINDING_INVALID: 'authentication',
+    SUPABASE_ACCESS_TOKEN_INVALID: 'authentication',
     SUPABASE_AUTH_MODE_INVALID: 'authentication',
     SUPABASE_AUTH_SESSION_INVALID: 'authentication',
     SUPABASE_OAUTH_CLIENT_ID_REQUIRED: 'authentication',

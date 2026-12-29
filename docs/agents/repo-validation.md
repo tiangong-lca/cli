@@ -32,7 +32,7 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-29
-lastReviewedCommit: 3b18e963f0895b9d660b520090c81c996269da0a
+lastReviewedCommit: 50f65a5cdfc4d4bec16cf10e652e66755f0c49a0
 lastReviewedNote: 'Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows and added fail-closed exact-SHA release gate deduplication.'
 related:
   - ../../AGENTS.md
@@ -82,7 +82,7 @@ Root option tests verify leading `--json`, malformed/repeated separators and unc
 | Change | Required proof |
 | --- | --- |
 | Launcher, command parsing, help or results | Valid and invalid invocations, stdout/stderr and exit semantics, bounded JSON, artifacts and no-effect help; independent entrypoint tests. |
-| Dataset query/content/validation | Eight-type capability differences, explicit version selection without fallback, pagination/filter binding, exact references, pure patches/translations and real SDK findings. |
+| Dataset query/content/validation | Eight-type capability differences, explicit version selection without fallback, pagination/filter binding (`limit + 1` `hasMore` probing with server-cap `id` existence probe and omitted `json`/`json_tg` projection on `list`/`versions` without `--fields content`), OAuth/access-token error propagation across `get`/`list`/`versions` (including single-attempt `401`-triggered refresh failures and `SUPABASE_ACCESS_TOKEN_VERIFICATION_UNAVAILABLE` service separation), fail-closed HTTP `404` array handling, single-attempt `TimeoutError`/`AbortError` handling, sanitized `DATASET_READ_FAILED` `httpStatus`/allowlisted `serviceCode`/`timedOut`/action-specific timeout guidance without raw upstream leakage, exact references, pure patches/translations and real SDK findings. |
 | Flow reference properties | Singleton/array and non-positional ID resolution; invalid/duplicate IDs, missing targets, nonpositive/nonfinite factors and decimal values near one; unchanged input/uncertainty, separate schema/content verdicts, zero-dispatch create/save and maintenance refusal, package and native installed-consumer checks. |
 | Dataset create/save/delete | Valid seven-type fixtures (`flow`, `process`, `model`, `source`, `contact`, `flowproperty`, `unitgroup`), create conflict/save missing refusal, actor/environment binding, content/multilingual/reference qualification, CAS `expectedContent`, stale state and role denial, `lciamethod` read-only regression, and unknown-outcome recovery without a second dispatch. |
 | Model and Source operations | Exact source identities and conservation; independent create/save after generation; attachment byte snapshots, upload/readback integrity, partial references and separate Source save. Exercise exact-version downloads, invalid references, denied and interrupted streams, output conflicts, whole-batch cleanup and installed upload/save/download byte equality. |

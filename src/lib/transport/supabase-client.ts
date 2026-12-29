@@ -274,6 +274,7 @@ async function performFetch(
   init: RequestInit | undefined,
   fetchImpl: FetchLike,
   timeoutMs: number,
+  abortOnTimeout: boolean,
 ): Promise<ResponseLike> {
   const url =
     typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url;
@@ -284,22 +285,51 @@ async function performFetch(
       signal: mergeSignals(init?.signal, timeoutMs),
     });
   } catch (error) {
+    if (abortOnTimeout && error instanceof Error && error.name === 'TimeoutError') {
+      // Convert TimeoutError to AbortError so PostgREST stops retrying timed-out reads.
+      const abort = new Error('TimeoutError: request timed out.');
+      abort.name = 'AbortError';
+      throw abort;
+    }
     throw error instanceof Error ? error : new Error(String(error));
   }
+}
+
+export type SupabaseFetchOptions = {
+  onAuthError?: (error: unknown) => void;
+  abortOnTimeout?: boolean;
+};
+
+function propagateAuthError(error: unknown, options?: SupabaseFetchOptions): never {
+  if (options?.onAuthError) {
+    options.onAuthError(error);
+    // Abort PostgREST's internal GET retry loop immediately instead of retrying auth failures.
+    const abort = new Error('Authentication failed.');
+    abort.name = 'AbortError';
+    throw abort;
+  }
+  throw error;
 }
 
 export function createSupabaseFetch(
   fetchImpl: FetchLike,
   timeoutMs: number,
   runtime?: SupabaseDataRuntime,
+  options?: SupabaseFetchOptions,
 ): typeof fetch {
+  const abortOnTimeout = options?.abortOnTimeout === true;
   return async (input, init) => {
     if (!runtime) {
-      const responseLike = await performFetch(input, init, fetchImpl, timeoutMs);
+      const responseLike = await performFetch(input, init, fetchImpl, timeoutMs, abortOnTimeout);
       return toResponse(responseLike, init?.method);
     }
 
-    const accessToken = await runtime.getAccessToken();
+    let accessToken: string;
+    try {
+      accessToken = await runtime.getAccessToken();
+    } catch (error) {
+      propagateAuthError(error, options);
+    }
     const method = (
       init?.method ?? (input instanceof Request ? input.method : 'GET')
     ).toUpperCase();
@@ -315,6 +345,7 @@ export function createSupabaseFetch(
       },
       fetchImpl,
       timeoutMs,
+      abortOnTimeout,
     );
 
     if (
@@ -323,7 +354,12 @@ export function createSupabaseFetch(
       typeof runtime.refreshAccessToken === 'function'
     ) {
       await responseLike.body?.cancel();
-      const refreshedAccessToken = await runtime.refreshAccessToken(accessToken);
+      let refreshedAccessToken: string;
+      try {
+        refreshedAccessToken = await runtime.refreshAccessToken(accessToken);
+      } catch (error) {
+        propagateAuthError(error, options);
+      }
       responseLike = await performFetch(
         input,
         {
@@ -336,6 +372,7 @@ export function createSupabaseFetch(
         },
         fetchImpl,
         timeoutMs,
+        abortOnTimeout,
       );
     }
 
@@ -481,6 +518,7 @@ export function createSupabaseDataClient(
   runtime: SupabaseDataRuntime,
   fetchImpl: FetchLike,
   timeoutMs: number,
+  options?: SupabaseFetchOptions,
 ) {
   const projectBaseUrl = deriveSupabaseProjectBaseUrl(runtime.apiBaseUrl);
 
@@ -497,7 +535,7 @@ export function createSupabaseDataClient(
         detectSessionInUrl: false,
       },
       global: {
-        fetch: createSupabaseFetch(fetchImpl, timeoutMs, runtime),
+        fetch: createSupabaseFetch(fetchImpl, timeoutMs, runtime, options),
       },
     }),
     restBaseUrl: deriveSupabaseRestBaseUrl(projectBaseUrl),
