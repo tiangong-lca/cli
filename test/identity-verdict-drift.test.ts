@@ -580,11 +580,11 @@ test('production datasetWriter preserves IDENTITY_VERDICT_EXPIRED through transp
   assert.equal(postCount, 0);
 
   // B) Concurrent OAuth account switch during async qualification is blocked BEFORE dispatch (both verdict & non-verdict creates), while same-actor refresh succeeds
-  const oauthEnv = buildSupabaseTestEnv({
+  const cliSessionEnv = buildSupabaseTestEnv({
     TIANGONG_LCA_AUTH_MODE: 'oauth',
     TIANGONG_LCA_ACCESS_TOKEN: 'token-alice',
   });
-  const sessionFile = oauthEnv.TIANGONG_LCA_SESSION_FILE!;
+  const sessionFile = cliSessionEnv.TIANGONG_LCA_SESSION_FILE!;
   const baseSession = JSON.parse(readFileSync(sessionFile, 'utf8')) as JsonObject;
   const writeSession = (accessToken: string) => {
     writeFileSync(
@@ -593,16 +593,16 @@ test('production datasetWriter preserves IDENTITY_VERDICT_EXPIRED through transp
       { encoding: 'utf8', mode: 0o600 },
     );
   };
-  let oauthPosts = 0;
+  let sessionPosts = 0;
   let storedFlow: JsonObject | null = null;
-  const oauthFetch: FetchLike = async (url, init) => {
+  const sessionFetch: FetchLike = async (url, init) => {
     const authHeader = new Headers(init?.headers).get('authorization') ?? '';
     if (isSupabaseAuthTokenUrl(url)) {
       const uid = authHeader.includes('token-bob') ? otherActor : actor;
       return makeSupabaseAuthResponse({ userId: uid });
     }
     if (init?.method === 'POST') {
-      oauthPosts++;
+      sessionPosts++;
       storedFlow = flow;
       return new Response(JSON.stringify({ ok: true, data: { id: productFlowId, version } }), {
         headers: { 'content-type': 'application/json' },
@@ -621,8 +621,8 @@ test('production datasetWriter preserves IDENTITY_VERDICT_EXPIRED through transp
   // B1: Verdict-backed create + concurrent switch to bob -> IDENTITY_VERDICT_CONTEXT_DRIFT, 0 writes
   writeSession('token-alice');
   const switchedVerdictWriter = datasetWriter(
-    oauthEnv,
-    oauthFetch,
+    cliSessionEnv,
+    sessionFetch,
     path.join(dir, 'state-switch-verdict'),
     async () => {
       writeSession('token-bob');
@@ -646,13 +646,13 @@ test('production datasetWriter preserves IDENTITY_VERDICT_EXPIRED through transp
   assert.equal(switchedVerdictResult.status, 'failed');
   assert.equal(switchedVerdictResult.error?.code, 'IDENTITY_VERDICT_CONTEXT_DRIFT');
   assert.equal(switchedVerdictResult.data.dispatched, false);
-  assert.equal(oauthPosts, 0);
+  assert.equal(sessionPosts, 0);
 
   // B2: Ordinary non-verdict create + concurrent switch to bob -> IDENTITY_BINDING_MISMATCH, 0 writes
   writeSession('token-alice');
   const switchedPlainWriter = datasetWriter(
-    oauthEnv,
-    oauthFetch,
+    cliSessionEnv,
+    sessionFetch,
     path.join(dir, 'state-switch-plain'),
     async () => {
       writeSession('token-bob');
@@ -674,13 +674,13 @@ test('production datasetWriter preserves IDENTITY_VERDICT_EXPIRED through transp
   assert.equal(switchedPlainResult.status, 'failed');
   assert.equal(switchedPlainResult.error?.code, 'IDENTITY_BINDING_MISMATCH');
   assert.equal(switchedPlainResult.data.dispatched, false);
-  assert.equal(oauthPosts, 0);
+  assert.equal(sessionPosts, 0);
 
   // B3: Same-actor token refresh during qualification re-verifies actor and succeeds cleanly!
   writeSession('token-alice');
   const refreshedSameActorWriter = datasetWriter(
-    oauthEnv,
-    oauthFetch,
+    cliSessionEnv,
+    sessionFetch,
     path.join(dir, 'state-refresh-same'),
     async () => {
       writeSession('token-alice-refreshed');
@@ -703,5 +703,5 @@ test('production datasetWriter preserves IDENTITY_VERDICT_EXPIRED through transp
   );
   assert.equal(refreshedResult.status, 'completed');
   assert.equal(refreshedResult.outcome, 'dataset_written');
-  assert.equal(oauthPosts, 1);
+  assert.equal(sessionPosts, 1);
 });
