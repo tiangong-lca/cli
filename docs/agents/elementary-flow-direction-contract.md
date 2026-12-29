@@ -20,7 +20,7 @@ checkPaths:
   - src/commands/dataset.ts
   - test/elementary-flow-direction.test.ts
 lastReviewedAt: 2026-12-29
-lastReviewedCommit: a7c4f019bac141bc771d5e337938ad3897f96b6c
+lastReviewedCommit: c3f19dfb03f1a685fdbe3f816e6c516a70f490d2
 lastReviewedNote: 'Initial CLI #307 contract defining canonical elementary-flow direction validation, Worker observation alignment, frozen scope manifests, and Foundry/Skills integration boundaries.'
 related:
   - ../../AGENTS.md
