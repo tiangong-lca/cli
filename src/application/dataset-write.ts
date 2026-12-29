@@ -2,6 +2,13 @@ import { applyServiceRejection, ServiceRejectedError } from './service-rejection
 import { isDeepStrictEqual } from 'node:util';
 import { contentDigest } from './dataset-content.js';
 import {
+  assertIdentityAdmissionFresh,
+  parseIdentityAdmissionRequest,
+  verifyIdentityAdmissionForCreate,
+  type IdentityAdmissionSummary,
+} from './identity-verdict.js';
+import {
+  isObject,
   requireContent,
   text,
   object,
@@ -58,12 +65,18 @@ export type DatasetWritePorts = {
 const createIdPattern =
   /^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/u;
 
+export type DatasetWriteOptions = {
+  requireIdentityVerdict?: boolean;
+  now?: () => string;
+};
+
 export async function executeDatasetWrite(
   type: DatasetType,
   action: DatasetMutationAction,
   request: JsonObject,
   dryRun: boolean,
   ports: DatasetWritePorts,
+  options?: DatasetWriteOptions,
 ): Promise<CommandResult> {
   const allowed = [
     'id',
@@ -73,6 +86,9 @@ export async function executeDatasetWrite(
     'requestId',
     'expectedActor',
     'expectedEnvironment',
+    ...(action === 'create' && (type === 'flow' || type === 'process')
+      ? ['identityPreflight', 'identityVerdict', 'allowPreauthorizedAgentProfile']
+      : []),
   ];
   if (Object.keys(request).some((key) => !allowed.includes(key)))
     throw new CommandInputError(
@@ -111,6 +127,14 @@ export async function executeDatasetWrite(
       'IDENTITY_INVALID',
       'id must be a UUID accepted by the create service. Generate a standard UUID for a new dataset.',
     );
+  const requireIdentityVerdict = options?.requireIdentityVerdict === true;
+  const parsedIdentityAdmission = parseIdentityAdmissionRequest({
+    type,
+    action,
+    content,
+    request,
+    requireIdentityVerdict,
+  });
   const expected = action !== 'create' ? object(request.expectedContent, 'expectedContent') : null;
   const { environment, actor } = await ports.identity();
   if (environment !== expectedEnvironment || actor.userId !== expectedActor)
@@ -139,6 +163,7 @@ export async function executeDatasetWrite(
   const lookup = async () =>
     (await read(type, { id, version, limit: 1, offset: 0 })).records[0] ?? null;
   let previousGraph: Record<string, unknown> | undefined;
+  let provisionalAdmission: IdentityAdmissionSummary | undefined;
   let evidence: MutationEvidence = {
     stage: 'preflight',
     dispatched: false,
@@ -165,12 +190,56 @@ export async function executeDatasetWrite(
     value.error = evidence.diagnostic;
     value.outcome = evidence.diagnostic.category;
     value.summary = evidence.diagnostic.message;
+    delete value.data.identityAdmission;
     value.data = { ...value.data, ...evidence, ...ports.failureData?.(error) };
-    if (error instanceof CommandInputError && 'details' in error)
+    if (provisionalAdmission !== undefined) {
+      value.data.provisionalIdentityAdmission = {
+        ...provisionalAdmission,
+        status: 'invalidated_before_dispatch',
+      };
+      value.completeness = {
+        ...value.completeness,
+        completeCatalogueSearched: false,
+        globalAbsenceProven: false,
+        checkedInputsOnly: true,
+      };
+    }
+    if (error instanceof CommandInputError && 'details' in error) {
       value.data.details = error.details;
+      if (isObject(error.details) && error.details.partialSearchDisclosed === true) {
+        const coverage = isObject(error.details.searchCoverage)
+          ? error.details.searchCoverage
+          : null;
+        value.completeness = {
+          ...value.completeness,
+          ...(coverage
+            ? {
+                scope: coverage.scope,
+                returned: coverage.returned,
+                total: coverage.total,
+                truncated: coverage.truncated,
+                sufficientForAdmission: coverage.sufficientForAdmission,
+              }
+            : {}),
+          completeCatalogueSearched: false,
+          globalAbsenceProven: false,
+          checkedInputsOnly: true,
+        };
+      }
+    }
     return value;
   };
+  const currentNow = () => (options?.now ? options.now() : new Date().toISOString());
   const preflight = async () => {
+    if (parsedIdentityAdmission !== null) {
+      provisionalAdmission = verifyIdentityAdmissionForCreate(parsedIdentityAdmission, {
+        id,
+        version,
+        actorId: actor.userId,
+        environment,
+        nowIso: currentNow(),
+      });
+    }
     if (action !== 'delete') {
       const warnings = await ports.qualify(type, content);
       if (warnings) value.warnings.push(...warnings);
@@ -193,6 +262,10 @@ export async function executeDatasetWrite(
         action === 'delete' ? 'DELETE_CONFLICT' : 'SAVE_CONFLICT',
         'Existing owner draft and complete expectedContent must match current content.',
       );
+    if (parsedIdentityAdmission !== null) {
+      assertIdentityAdmissionFresh(parsedIdentityAdmission, currentNow());
+      value.data.identityAdmission = provisionalAdmission;
+    }
   };
   if (dryRun) {
     value.completeness.dryRun = true;
@@ -214,7 +287,23 @@ export async function executeDatasetWrite(
     };
     return value;
   }
-  const binding = contentDigest({ action, type, request, actor: actor.userId, environment });
+  const binding = contentDigest({
+    action,
+    type,
+    request,
+    actor: actor.userId,
+    environment,
+    ...(requireIdentityVerdict ? { requireIdentityVerdict: true } : {}),
+  });
+  const { requestId: _omittedRequestId, ...intentWithoutRequestId } = request;
+  const intentBinding = contentDigest({
+    action,
+    type,
+    request: intentWithoutRequestId,
+    actor: actor.userId,
+    environment,
+    ...(requireIdentityVerdict ? { requireIdentityVerdict: true } : {}),
+  });
   return ports.withJournal(
     requestId,
     { type, id, version, environment, actor: actor.userId },
@@ -224,6 +313,7 @@ export async function executeDatasetWrite(
         store.write({
           schemaVersion: 1,
           binding,
+          intentBinding,
           action,
           type,
           requestId,
@@ -235,6 +325,9 @@ export async function executeDatasetWrite(
           contentDigest: contentDigest(content),
           intent: request,
           response: response ?? evidence.acknowledgement ?? null,
+          ...(value.data.identityAdmission !== undefined
+            ? { identityAdmission: value.data.identityAdmission }
+            : {}),
           ...evidence,
         });
       const unknown = async (original = { path: journal, requestId }) => {
@@ -262,6 +355,9 @@ export async function executeDatasetWrite(
             'REQUEST_CONFLICT',
             'requestId is already bound to different content, intent, actor or environment.',
           );
+        if (previous.identityAdmission !== undefined) {
+          value.data.identityAdmission = previous.identityAdmission;
+        }
         if (previous.state === 'rejected') {
           const original = object(previous.response, 'original rejection') as CommandResult;
           return { ...original, outcome: 'service_rejected' };
@@ -291,6 +387,19 @@ export async function executeDatasetWrite(
       const unresolved = store.findTargetRecord?.(['unknown', 'dispatched']);
       if (unresolved) {
         const record = unresolved.record;
+        if (record.identityAdmission !== undefined) {
+          const sameIntent = record.intentBinding === intentBinding;
+          value.data.originalAttempt = {
+            requestId: record.requestId,
+            action: record.action,
+            contentDigest: record.contentDigest,
+            matchesCurrentIntent: sameIntent,
+            identityAdmission: record.identityAdmission,
+          };
+          if (sameIntent) {
+            value.data.identityAdmission = record.identityAdmission;
+          }
+        }
         evidence = {
           stage: (record.stage as MutationEvidence['stage'] | undefined) ?? 'dispatch',
           dispatched: true,
@@ -310,6 +419,9 @@ export async function executeDatasetWrite(
       let dispatched = false;
       let readbackAttempted = false;
       const beforeDispatch = () => {
+        if (parsedIdentityAdmission !== null) {
+          assertIdentityAdmissionFresh(parsedIdentityAdmission, currentNow());
+        }
         evidence.stage = 'dispatch';
         evidence.dispatched = true;
         persist('dispatched');

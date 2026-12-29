@@ -93,7 +93,13 @@ export const flags: Record<CanonicalDatasetAction, string[]> = {
   'download-attachments': ['id', 'version', 'output'],
   'upload-attachments': ['input', 'dry-run'],
   compare: ['input'],
+  'identity-preflight': ['input'],
+  'identity-verdict': ['input'],
 };
+export const actionFlags = (type: DatasetType, action: CanonicalDatasetAction): string[] =>
+  action === 'create' && (type === 'flow' || type === 'process')
+    ? [...flags.create, 'require-identity-verdict']
+    : flags[action];
 export const requestShapes: Partial<Record<CanonicalDatasetAction, unknown>> = {
   'download-attachments': {
     id: 'Source UUID',
@@ -156,6 +162,34 @@ export const requestShapes: Partial<Record<CanonicalDatasetAction, unknown>> = {
     requestId: 'stable caller request identity',
     expectedActor: 'online user UUID',
     expectedEnvironment: 'exact project origin',
+  },
+  'identity-preflight': {
+    target:
+      'canonical Product flow, Waste flow, or Process dataset ({ flowDataSet } or { processDataSet }); Elementary flow is excluded',
+    expectedActor: 'exact actor UUID',
+    expectedEnvironment: 'exact https: or loopback http: project origin',
+    candidates:
+      'array of candidate entries ({ id, version, stateCode, summary, contentDigest or content })',
+    searchCoverage:
+      '{ scope: "current-user"|"public"|"combined", queries: [...], returned, total, truncated, candidateBudget, sufficientForAdmission, unsearchedNote }',
+    issuedAt: 'optional ISO-8601 UTC timestamp (default now, not future)',
+    expiresAt:
+      'optional ISO-8601 UTC expiry (max 86400s after issuedAt; mutually exclusive with freshnessWindowSeconds)',
+    freshnessWindowSeconds: 'optional integer 1..86400 (default 3600)',
+  },
+  'identity-verdict': {
+    preflight: 'verified tiangong-lca.identity-preflight.v1 artifact',
+    decision: 'distinct | reuse',
+    reusedTarget:
+      'required { id, version, contentDigest } matching a preflight candidate when decision is reuse; omitted/null when distinct',
+    reviewer:
+      '{ kind: "human", reviewerId, reviewedAt } (default) or { kind: "preauthorized_agent", reviewerId, reviewedAt, agentId, authorizationRef, hostContractPin } (Product/Waste Flow explicit opt-in only)',
+    candidateDispositions:
+      'exhaustive 1-to-1 array [{ id, version, disposition: "distinct"|"reuse", reason, evidenceRefs? }] covering every preflight candidate',
+    partialSearchAcknowledgment:
+      'required non-empty acknowledgment disclosing that bounded search is not a full-catalogue proof of absence',
+    allowPreauthorizedAgentProfile:
+      'optional boolean opt-in enabling preauthorized_agent provenance on Product/Waste Flow only; default false',
   },
   save: {
     id: 'UUID',
@@ -283,6 +317,10 @@ function actionExample(type: DatasetType, action: CanonicalDatasetAction): strin
       return `${command} --input direction-check-request.json --json`;
     case 'compare':
       return `${command} --input comparison-request.json --json`;
+    case 'identity-preflight':
+      return `${command} --input preflight-request.json --output preflight.json --json`;
+    case 'identity-verdict':
+      return `${command} --input verdict-request.json --output verdict.json --json`;
     case 'create':
     case 'save':
     case 'delete':
@@ -292,6 +330,21 @@ function actionExample(type: DatasetType, action: CanonicalDatasetAction): strin
       return `${command} --input request.json --json`;
   }
 }
+export function requestShapeFor(type: DatasetType, action: CanonicalDatasetAction): unknown {
+  if (action === 'create' && (type === 'flow' || type === 'process')) {
+    return {
+      ...(requestShapes.create as Record<string, unknown>),
+      identityPreflight:
+        'optional tiangong-lca.identity-preflight.v1 artifact (Product/Waste Flow and Process create only)',
+      identityVerdict:
+        'optional tiangong-lca.identity-verdict.v1 receipt (Product/Waste Flow and Process create only; required for manual_review or --require-identity-verdict)',
+      allowPreauthorizedAgentProfile:
+        'optional boolean opt-in for preauthorized_agent reviewer provenance on Product/Waste Flow create only; default false',
+    };
+  }
+  return requestShapes[action] ?? null;
+}
+
 export function help(type: DatasetType, action?: CanonicalDatasetAction) {
   return {
     schemaVersion: 1,
@@ -303,8 +356,8 @@ export function help(type: DatasetType, action?: CanonicalDatasetAction) {
         .map((name) => [name, 'Not exposed for this type by the current service interface.']),
     ),
     aliases: type === 'model' ? { aggregate: 'build-resulting-process' } : {},
-    options: [...commonFor(action), ...(action ? flags[action] : [])],
-    request: action ? (requestShapes[action] ?? null) : null,
+    options: [...commonFor(action), ...(action ? actionFlags(type, action) : [])],
+    request: action ? requestShapeFor(type, action) : null,
     result: {
       schemaVersion: 1,
       fields: [
@@ -329,9 +382,13 @@ export function help(type: DatasetType, action?: CanonicalDatasetAction) {
           ? 'Strictly offline and read-only. Compares a proposed canonical Source against supplied candidate versions, reporting normalized identifier equivalence, own vs cited vs ambiguous roles, edition differences, bibliographic conflicts, attachment diffs, and bounded coverage without selecting a winner or mutating datasets.'
           : action === 'check-elementary-directions'
             ? 'Strictly offline and read-only. Validates elementary-flow canonical roles, Worker-aligned single-direction consistency across exact Flow UUIDs, and frozen editor/public scope manifests without mutating payloads or reversing signs/directions.'
-            : action === 'result-group'
-              ? 'Inspect and recover are read-only. Save computes and persists one exact Model and its complete result group using the guarded service.'
-              : 'Reads and local processing do not save, review or publish datasets. Mutations are explicit.',
+            : action === 'identity-preflight'
+              ? 'Strictly read-only. Emits a deterministic content-bound tiangong-lca.identity-preflight.v1 snapshot binding target content, actor, environment, canonical candidate set, bounded search coverage, and freshness window without mutating datasets.'
+              : action === 'identity-verdict'
+                ? 'Strictly read-only. Emits a deterministic content-bound tiangong-lca.identity-verdict.v1 receipt binding reviewer provenance, exhaustive per-candidate dispositions, partial-search acknowledgment, and distinct/reuse decision without mutating datasets.'
+                : action === 'result-group'
+                  ? 'Inspect and recover are read-only. Save computes and persists one exact Model and its complete result group using the guarded service.'
+                  : 'Reads and local processing do not save, review or publish datasets. Mutations are explicit.',
     defaults:
       action === 'validate'
         ? { checks: type === 'lciamethod' ? ['schema'] : ['schema', 'business'] }
@@ -343,9 +400,11 @@ export function help(type: DatasetType, action?: CanonicalDatasetAction) {
               ? { limit: 20 }
               : action === 'statistics'
                 ? { scope: 'visible', groupBy: ['state'], maxRows: 10000 }
-                : action && ['create', 'save', 'delete', 'upload-attachments'].includes(action)
-                  ? { dryRun: false }
-                  : {},
+                : action === 'create' && (type === 'flow' || type === 'process')
+                  ? { dryRun: false, requireIdentityVerdict: false }
+                  : action && ['create', 'save', 'delete', 'upload-attachments'].includes(action)
+                    ? { dryRun: false }
+                    : {},
     limitations:
       action === 'calculate'
         ? [
@@ -383,9 +442,17 @@ export function help(type: DatasetType, action?: CanonicalDatasetAction) {
                         ? [
                             'Requires explicit exact Flow evidence and a frozen editor or public_release scope manifest to certify readiness; never defaults to newest/public-only rows, reads foreign drafts, or flips directions/signs. Direction QA passing never proves publication reference closure.',
                           ]
-                        : action && ['create', 'save', 'delete'].includes(action)
-                          ? ['Unavailable server protections fail explicitly before mutation.']
-                          : [],
+                        : action === 'identity-preflight'
+                          ? [
+                              'Supports Product flow, Waste flow, and Process only; Elementary flow is explicitly excluded. Bounded search coverage always declares completeCatalogueSearched: false and globalAbsenceProven: false. Validity windows are capped at 86400 seconds.',
+                            ]
+                          : action === 'identity-verdict'
+                            ? [
+                                'Supports Product flow, Waste flow, and Process only; Elementary flow is explicitly excluded. Fails closed on insufficient search coverage. Requires human provenance by default; preauthorized_agent requires explicit Product/Waste Flow opt-in with authorizationRef, agentId, and hostContractPin and never masquerades as human. reuse verdicts never authorize create.',
+                              ]
+                            : action && ['create', 'save', 'delete'].includes(action)
+                              ? ['Unavailable server protections fail explicitly before mutation.']
+                              : [],
     errors: {
       0: 'completed or accepted',
       1: 'business failure, partial/incomplete or unknown result',

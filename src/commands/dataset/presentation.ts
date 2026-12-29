@@ -1,5 +1,7 @@
-import { isObject, type JsonObject } from '../../application/dataset-types.js';
+import { isObject, object, type JsonObject } from '../../application/dataset-types.js';
 import { contentDigest } from '../../application/dataset-content.js';
+import { compareSourceCandidates } from '../../application/source-comparison.js';
+import type { CommandResult } from '../../shared/command-result.js';
 
 export function validationSummary(report: JsonObject): JsonObject {
   const summary = { ...report };
@@ -81,6 +83,45 @@ export function comparisonSummary(report: JsonObject): JsonObject {
     versionGroups: versionGroups.slice(0, 5),
   };
 }
+export function identityPreflightSummary(report: JsonObject): JsonObject {
+  const candidates = report.candidates as JsonObject[];
+  return {
+    schemaVersion: report.schemaVersion,
+    type: report.type,
+    flowType: report.flowType,
+    targetId: report.targetId,
+    targetVersion: report.targetVersion,
+    targetContentDigest: report.targetContentDigest,
+    decisionStatus: report.decisionStatus,
+    preflightDigest: report.preflightDigest,
+    candidateSetDigest: report.candidateSetDigest,
+    candidateCount: candidates.length,
+    issuedAt: report.issuedAt,
+    expiresAt: report.expiresAt,
+    searchCoverage: report.searchCoverage,
+    checkedInputsOnly: report.checkedInputsOnly,
+    mutatesData: report.mutatesData,
+  };
+}
+export function identityVerdictSummary(report: JsonObject): JsonObject {
+  const preflight = report.preflight as JsonObject;
+  const dispositions = report.candidateDispositions as JsonObject[];
+  return {
+    schemaVersion: report.schemaVersion,
+    type: report.type,
+    flowType: report.flowType,
+    decision: report.decision,
+    reusedTarget: report.reusedTarget,
+    preflightDigest: preflight.preflightDigest,
+    verdictDigest: report.verdictDigest,
+    candidateSetDigest: preflight.candidateSetDigest,
+    candidateDispositionCount: dispositions.length,
+    reviewer: report.reviewer,
+    provenanceDisclosure: report.provenanceDisclosure,
+    authorizesCreate: report.authorizesCreate,
+    mutatesData: report.mutatesData,
+  };
+}
 export function artifactSummary(data: JsonObject): JsonObject {
   const summary = { ...data };
   for (const name of ['content', 'bundle', 'projection', 'graphs']) {
@@ -105,4 +146,145 @@ export function artifactSummary(data: JsonObject): JsonObject {
     }
   }
   return summary;
+}
+export function projectDatasetOutputData(action: string | undefined, value: CommandResult): void {
+  if (action === 'prepare') {
+    value.data = {
+      schemaVersion: value.data.schemaVersion,
+      datasetCount: (value.data.datasets as unknown[]).length,
+      backgroundCount: (value.data.backgrounds as unknown[]).length,
+      methods: value.data.methods,
+      amount: value.data.amount,
+    };
+  }
+  if (action === 'get-result') {
+    const details = object(value.data.data, 'result data');
+    value.data = {
+      ...value.data,
+      data: {
+        result: details.result,
+        ...(Array.isArray(details.items) ? { itemCount: details.items.length } : {}),
+        ...(Array.isArray(details.impacts) ? { impactCount: details.impacts.length } : {}),
+        ...(details.lciAvailable === undefined
+          ? {}
+          : { lciAvailable: details.lciAvailable, lciaAvailable: details.lciaAvailable }),
+      },
+    };
+  }
+  if (action === 'get') delete value.data.content;
+  if (action === 'compare') {
+    value.data = comparisonSummary(value.data);
+    value.completeness.stdoutProjection = 'artifact_summary';
+  }
+  if (action === 'check-elementary-directions') {
+    const full = value.data;
+    value.data = elementaryDirectionSummary(full);
+    value.completeness.stdoutProjection = 'elementary_direction_summary';
+    value.completeness.truncated = JSON.stringify(full) !== JSON.stringify(value.data);
+  }
+  if (action === 'identity-preflight') {
+    value.data = identityPreflightSummary(value.data);
+    value.completeness.stdoutProjection = 'artifact_summary';
+  }
+  if (action === 'identity-verdict') {
+    value.data = identityVerdictSummary(value.data);
+    value.completeness.stdoutProjection = 'artifact_summary';
+  }
+  if (
+    [
+      'get-result',
+      'diff',
+      'patch',
+      'translations extract',
+      'translations apply',
+      'graph',
+      'build-resulting-process',
+      'upload-attachments',
+    ].includes(action!)
+  ) {
+    value.data = artifactSummary(value.data);
+    value.completeness.stdoutProjection = 'artifact_summary';
+  }
+}
+export function selectDatasetReplyTemplate(
+  action: string | undefined,
+  value: CommandResult,
+  dryRun: boolean,
+) {
+  if (value.status === 'unknown') return 'outcome-unknown' as const;
+  if (value.status === 'partial') return 'partial-result' as const;
+  if (value.outcome === 'preview_completed') return 'preview-result' as const;
+  if (['create', 'save', 'delete'].includes(action!) && value.status === 'completed')
+    return dryRun ? ('preview-result' as const) : ('operation-completed' as const);
+  if (value.status === 'failed') return 'command-failed' as const;
+  if (action === 'validate' || action === 'admit' || action === 'check-elementary-directions')
+    return 'validation-result' as const;
+  if (
+    [
+      'diff',
+      'patch',
+      'translations extract',
+      'translations apply',
+      'graph',
+      'build-resulting-process',
+      'upload-attachments',
+      'identity-verdict',
+    ].includes(action!)
+  )
+    return 'operation-completed' as const;
+  if (
+    (action === 'search' && (value.data.candidates as unknown[]).length > 1) ||
+    (action === 'identity-preflight' && value.outcome === 'identity_preflight_manual_review')
+  )
+    return 'decision-required' as const;
+  return 'query-result' as const;
+}
+
+export function applySourceCompareAction(
+  request: JsonObject,
+  inputPath: string,
+  value: CommandResult,
+): JsonObject {
+  const { outcome, report } = compareSourceCandidates(request);
+  value.data = report;
+  value.outcome = outcome;
+  const counts = object(report.counts, 'comparison counts');
+  const coverage = object(report.coverage, 'comparison coverage');
+  value.context.effectiveInput = {
+    inputPath,
+    suppliedCandidateCount: coverage.suppliedCandidateCount,
+  };
+  value.completeness = {
+    scope: String(coverage.scope),
+    source: String(coverage.source),
+    suppliedCandidateCount: coverage.suppliedCandidateCount,
+    checkedCandidateCount: coverage.checkedCandidateCount,
+    failedReadCount: coverage.failedReadCount,
+    truncated: coverage.truncated,
+    globalAbsenceProven: false,
+    notChecked: coverage.notChecked,
+  };
+  if (outcome === 'comparison_read_failed') {
+    value.status = 'failed';
+    value.summary = `Source comparison read failed (${String(counts.failedReads)} failed read(s), ${String(coverage.checkedCandidateCount)} candidate(s) compared); absence outside checked inputs is not proven.`;
+    value.error = {
+      category: 'precondition',
+      code: 'SOURCE_COMPARISON_READ_FAILED',
+      message: value.summary,
+    };
+  } else if (outcome === 'empty_bounded_candidates') {
+    value.summary =
+      'Source comparison checked 0 supplied candidates (empty bounded set); absence outside checked scope is not proven.';
+  } else if (outcome === 'no_match_in_checked_scope') {
+    value.summary = `Source comparison checked ${String(coverage.checkedCandidateCount)} candidate(s) with no exact identifier match in the supplied scope (editionMismatch: ${String(counts.editionMismatch)}, roleAmbiguous: ${String(counts.roleAmbiguous)}, citedOnly: ${String(counts.citedOnlyNotSameWork)}); absence outside checked scope is not proven.`;
+  } else {
+    value.summary = `Source comparison checked ${String(coverage.checkedCandidateCount)} candidate(s): ${String(counts.exactIdentifierMatch)} exact identifier match(es), ${String(counts.conflictingIdentifierSignals)} conflicting signal(s); no winner selected and no dataset mutated.`;
+  }
+  value.nextActions = [
+    {
+      description:
+        'Review exact candidate UUID/version, matchBasis, fieldConflicts, and attachmentDiff before deciding reuse; comparison never selects a winner or mutates datasets.',
+    },
+  ];
+  return report;
 }

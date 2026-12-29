@@ -136,6 +136,8 @@ export type DatasetAction =
   | 'get-result'
   | 'admit'
   | 'check-elementary-directions'
+  | 'identity-preflight'
+  | 'identity-verdict'
   | 'compare'
   | 'download-attachments'
   | 'upload-attachments';
@@ -177,6 +179,7 @@ export type DatasetPorts = {
     action: 'create' | 'save' | 'delete',
     request: JsonObject,
     dryRun: boolean,
+    options?: { requireIdentityVerdict?: boolean; now?: () => string },
   ): Promise<CommandResult>;
   now(): string;
 };
@@ -203,6 +206,7 @@ export function actionsFor(type: DatasetType): DatasetAction[] {
       'prepare',
       'calculate',
     );
+  if (type === 'flow' || type === 'process') actions.push('identity-preflight', 'identity-verdict');
   if (type === 'process')
     actions.push('admit', 'check-elementary-directions', 'statistics', 'results', 'get-result');
   if (type === 'source') actions.push('compare', 'upload-attachments', 'download-attachments');
