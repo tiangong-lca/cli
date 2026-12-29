@@ -16,6 +16,43 @@ export function validationSummary(report: JsonObject): JsonObject {
   if (isObject(report.local)) summary.local = validationSummary(report.local);
   if (isObject(report.flow_reference_names))
     summary.flow_reference_names = validationSummary(report.flow_reference_names);
+  if (isObject(report.inventory_triage))
+    summary.inventory_triage = triageReportSummary(report.inventory_triage);
+  return summary;
+}
+export function triageReportSummary(report: JsonObject): JsonObject {
+  const findings = report.findings as JsonObject[];
+  const countsByState = {
+    review_required: 0,
+    deterministic_fix_hint: 0,
+    advisory_log: 0,
+  };
+  for (const finding of findings) {
+    countsByState[finding.state as keyof typeof countsByState] += 1;
+  }
+  return {
+    contract: report.contract,
+    subject: report.subject,
+    state: report.state,
+    findingCount: findings.length,
+    countsByState,
+    findings: findings.slice(0, 5).map((finding) => {
+      const evidence = finding.evidence as JsonObject;
+      const operations = finding.operations as unknown[];
+      return {
+        rule: finding.rule,
+        state: finding.state,
+        subject: finding.subject,
+        exchangeIds: evidence.exchange_ids,
+        detail: evidence.detail,
+        operationCount: operations.length,
+      };
+    }),
+  };
+}
+export function triageCommandSummary(data: JsonObject): JsonObject {
+  const summary = artifactSummary(data);
+  summary.triage = triageReportSummary(summary.triage as JsonObject);
   return summary;
 }
 export function comparisonSummary(report: JsonObject): JsonObject {

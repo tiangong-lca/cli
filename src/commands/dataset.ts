@@ -2,7 +2,12 @@ import {
   ProcessFlowNameAdmissionError,
   ProcessFlowNameLookupError,
 } from '../lib/validation/process-flow-reference-names.js';
-import { extractTidasTriageRunOptions } from '../lib/validation/inventory-triage.js';
+import {
+  TRIAGE_RUN_OPTION_KEYS,
+  canonicalTriageSubjectIdentity,
+  extractTidasTriageRunOptions,
+  validateNormalizedTriageInput,
+} from '../lib/validation/inventory-triage.js';
 import { DatasetReadError } from '../adapters/dataset-read.js';
 import {
   type DatasetAction,
@@ -54,7 +59,12 @@ import {
   type CommandResult,
 } from '../shared/command-result.js';
 import { commonFor, flags, datasetHelpOutput, translationsHelp } from './dataset/help.js';
-import { validationSummary, artifactSummary, comparisonSummary } from './dataset/presentation.js';
+import {
+  validationSummary,
+  artifactSummary,
+  comparisonSummary,
+  triageCommandSummary,
+} from './dataset/presentation.js';
 import { suggestionNextActions } from './command-suggestions.js';
 export { runDatasetHelp } from './dataset/help.js';
 
@@ -657,15 +667,54 @@ export async function runDatasetCommand(
             'LCIA Method currently supports schema checks only.',
           );
         const inventoryTriageFlag = values['inventory-triage'] === true;
+        const triageInputPath = string('inventory-triage-input');
+        if (triageInputPath && !inventoryTriageFlag)
+          throw new CommandInputError(
+            'TRIAGE_INPUT_INVALID',
+            '--inventory-triage-input requires --inventory-triage.',
+          );
         if (inventoryTriageFlag && type !== 'process' && type !== 'flow')
           throw new CommandInputError(
             'CAPABILITY_UNSUPPORTED',
             '--inventory-triage is supported only for process and flow validation.',
           );
+        if (inventoryTriageFlag && !checks.includes('schema') && !checks.includes('business'))
+          throw new CommandInputError(
+            'CHECKS_UNSUPPORTED',
+            '--inventory-triage requires local schema or business checks.',
+          );
+        const canonicalContent = requireContent(type, request);
         let referenceDocuments: JsonObject[] | undefined;
         let inventoryTriageOption: JsonObject | boolean | undefined = inventoryTriageFlag
           ? true
           : undefined;
+        if (triageInputPath) {
+          if (values.output) assertSeparateCommandFiles(String(values.output), triageInputPath);
+          const triagePayload = await readInput(triageInputPath);
+          const triageKeys = Object.keys(triagePayload);
+          if (triageKeys.length !== 1 || triagePayload.normalized === undefined)
+            throw new CommandInputError(
+              'TRIAGE_INPUT_INVALID',
+              '--inventory-triage-input must be a JSON object with only a "normalized" InventoryTriageInput field.',
+            );
+          const normalized = validateNormalizedTriageInput(
+            type as 'process' | 'flow',
+            triagePayload.normalized,
+          );
+          const canonicalIdentity = canonicalTriageSubjectIdentity(
+            type as 'process' | 'flow',
+            canonicalContent,
+          );
+          if (
+            normalized.subject.id !== canonicalIdentity.id ||
+            normalized.subject.version !== canonicalIdentity.version
+          )
+            throw new CommandInputError(
+              'TRIAGE_INPUT_INVALID',
+              'Normalized inventory triage subject id and version must match the canonical candidate dataset.',
+            );
+          inventoryTriageOption = { normalized };
+        }
         if (values['reference-documents'] !== undefined) {
           if (values.output)
             assertSeparateCommandFiles(
@@ -685,13 +734,28 @@ export async function runDatasetCommand(
             );
           referenceDocuments = supplied as JsonObject[];
           if (inventoryTriageFlag) {
+            for (const key of Object.keys(refPayload)) {
+              if (key !== 'documents' && !TRIAGE_RUN_OPTION_KEYS.has(key)) {
+                throw new CommandInputError(
+                  'TRIAGE_INPUT_INVALID',
+                  `Unsupported triage option "${key}" in --reference-documents. Use --inventory-triage-input for normalized evidence.`,
+                );
+              }
+            }
             const extra = extractTidasTriageRunOptions(refPayload);
-            if (Object.keys(extra).length > 0) inventoryTriageOption = extra as JsonObject;
+            if (Object.keys(extra).length > 0) {
+              if (triageInputPath)
+                throw new CommandInputError(
+                  'TRIAGE_INPUT_INVALID',
+                  'Raw triage options in --reference-documents cannot be combined with --inventory-triage-input.',
+                );
+              inventoryTriageOption = extra as JsonObject;
+            }
           }
         }
         const validation = await ports.validate(
           type,
-          requireContent(type, request),
+          canonicalContent,
           checks,
           referenceDocuments,
           ...(inventoryTriageOption !== undefined ? [inventoryTriageOption] : []),
@@ -928,10 +992,15 @@ export async function runDatasetCommand(
           value.data = comparisonSummary(value.data);
           value.completeness.stdoutProjection = 'artifact_summary';
         }
+        if (action === 'triage') {
+          const full = value.data;
+          value.data = triageCommandSummary(full);
+          value.completeness.stdoutProjection = 'triage_summary';
+          value.completeness.truncated = JSON.stringify(full) !== JSON.stringify(value.data);
+        }
         if (
           [
             'get-result',
-            'triage',
             'diff',
             'patch',
             'translations extract',

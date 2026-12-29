@@ -14,7 +14,10 @@ import {
   type SdkValidationFactory,
 } from '../lib/validation/tidas-sdk-validation.js';
 import {
+  analyzeInventoryTriage,
   analyzeTidasInventoryTriage,
+  isNormalizedTriageSelection,
+  type NormalizedTriageSelection,
   type TidasInventoryTriageRunOptions,
 } from '../lib/validation/inventory-triage.js';
 
@@ -55,7 +58,7 @@ export const datasetValidation = async (
   checks: string[],
   referenceDocuments?: JsonObject[],
   flowDocuments?: JsonObject[],
-  inventoryTriage?: TidasInventoryTriageRunOptions | boolean,
+  inventoryTriage?: NormalizedTriageSelection | TidasInventoryTriageRunOptions | boolean,
 ): Promise<JsonObject> => {
   requireContent(type, content);
   if (checks.includes('business') && type !== 'lciamethod') {
@@ -111,11 +114,13 @@ export const datasetValidation = async (
   );
   const triage =
     inventoryTriage && (type === 'process' || type === 'flow')
-      ? analyzeTidasInventoryTriage({
-          document: content,
-          referenceDocuments,
-          ...(typeof inventoryTriage === 'object' ? inventoryTriage : {}),
-        })
+      ? isNormalizedTriageSelection(inventoryTriage)
+        ? analyzeInventoryTriage(inventoryTriage.normalized)
+        : analyzeTidasInventoryTriage({
+            document: content,
+            referenceDocuments,
+            ...(typeof inventoryTriage === 'object' ? inventoryTriage : {}),
+          })
       : undefined;
   return {
     status: parsed.success ? 'passed' : 'failed',

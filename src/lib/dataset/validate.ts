@@ -11,6 +11,7 @@ import { CliError } from '../../shared/errors.js';
 import { collectFlowReferencePropertyIssues } from '../validation/flow-reference-properties.js';
 import { collectUnitGroupContentIssues } from '../validation/unitgroup-content-validation.js';
 import {
+  datasetIdentity,
   isRecord,
   materializeDatasetRows,
   type DatasetKind,
@@ -25,10 +26,12 @@ import {
 import { withOptionalReviewReportReference } from '../validation/tidas-review-report-optionality.js';
 import { buildDatasetValidationLayers, type DatasetValidationLayers } from './validation-layers.js';
 import {
-  analyzeInventoryTriage,
   analyzeTidasInventoryTriage,
+  evaluateBoundNormalizedTriage,
+  isNormalizedTriageSelection,
   type InventoryTriageInput,
   type InventoryTriageReport,
+  type NormalizedTriageSelection,
   type TidasInventoryTriageRunOptions,
 } from '../validation/inventory-triage.js';
 
@@ -77,9 +80,12 @@ export type DatasetValidateReport = {
 };
 
 export type RunDatasetValidateOptions = {
-  /** Optional opt-in `inventory_triage.v1`: exact row-keyed normalized evidence or TIDAS adapter options. */
+  /** Optional opt-in `inventory_triage.v1`: row-keyed normalized evidence, single normalized selection, or TIDAS adapter options. */
   inventoryTriage?:
-    ReadonlyMap<number, InventoryTriageInput> | TidasInventoryTriageRunOptions | boolean;
+    | ReadonlyMap<number, InventoryTriageInput>
+    | NormalizedTriageSelection
+    | TidasInventoryTriageRunOptions
+    | boolean;
   referenceDocuments?: readonly Record<string, unknown>[];
   flowDocuments?: readonly Record<string, unknown>[];
   inputPath: string;
@@ -421,23 +427,32 @@ export async function runDatasetValidate(
         ? { flow_documents: flowDocuments }
         : {}),
     });
-    if (options.inventoryTriage instanceof Map) {
-      const evidence = options.inventoryTriage.get(report.index);
-      if (
-        evidence &&
-        evidence.subject.kind === report.type &&
-        evidence.subject.id === report.id &&
-        evidence.subject.version === report.version
-      ) {
-        report.inventory_triage = analyzeInventoryTriage(evidence);
+    if (report.type === 'process' || report.type === 'flow') {
+      if (options.inventoryTriage instanceof Map) {
+        const evidence = options.inventoryTriage.get(report.index);
+        if (evidence) {
+          report.inventory_triage = evaluateBoundNormalizedTriage({
+            type: report.type,
+            payloadIdentity: datasetIdentity({}, row.payload, report.type),
+            outerIdentity: { id: row.id, version: row.version },
+            evidence,
+          });
+        }
+      } else if (isNormalizedTriageSelection(options.inventoryTriage)) {
+        report.inventory_triage = evaluateBoundNormalizedTriage({
+          type: report.type,
+          payloadIdentity: datasetIdentity({}, row.payload, report.type),
+          outerIdentity: { id: row.id, version: row.version },
+          evidence: options.inventoryTriage.normalized,
+        });
+      } else if (options.inventoryTriage) {
+        const extraOptions = isRecord(options.inventoryTriage) ? options.inventoryTriage : {};
+        report.inventory_triage = analyzeTidasInventoryTriage({
+          document: row.payload,
+          referenceDocuments: options.referenceDocuments,
+          ...extraOptions,
+        });
       }
-    } else if (options.inventoryTriage && (report.type === 'process' || report.type === 'flow')) {
-      const extraOptions = isRecord(options.inventoryTriage) ? options.inventoryTriage : {};
-      report.inventory_triage = analyzeTidasInventoryTriage({
-        document: row.payload,
-        referenceDocuments: options.referenceDocuments,
-        ...extraOptions,
-      });
     }
     return report;
   });

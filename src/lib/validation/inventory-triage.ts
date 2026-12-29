@@ -1,3 +1,4 @@
+import { isDeepStrictEqual } from 'node:util';
 import {
   INVENTORY_TRIAGE_CONTRACT,
   analyzeInventoryTriage,
@@ -28,6 +29,7 @@ import {
   type TidasInventoryTriageOptions,
 } from '@tiangong-lca/tidas-sdk';
 import { CliError } from '../../shared/errors.js';
+import { datasetIdentity } from '../dataset/local.js';
 
 export {
   INVENTORY_TRIAGE_CONTRACT,
@@ -64,6 +66,74 @@ export type TidasInventoryTriageRunOptions = Omit<
   'document' | 'referenceDocuments'
 >;
 
+export type NormalizedTriageSelection = {
+  normalized: InventoryTriageInput;
+};
+
+export function isNormalizedTriageSelection(value: unknown): value is NormalizedTriageSelection {
+  return isPlainRecord(value) && value.normalized !== undefined;
+}
+
+export function canonicalTriageSubjectIdentity(
+  type: 'process' | 'flow',
+  content: Record<string, unknown>,
+): { id: string | null; version: string | null } {
+  return datasetIdentity({}, content, type);
+}
+
+export function evaluateBoundNormalizedTriage(params: {
+  type: 'process' | 'flow';
+  payloadIdentity: { id: string | null; version: string | null };
+  outerIdentity: { id: string | null; version: string | null };
+  evidence: InventoryTriageInput;
+}): InventoryTriageReport {
+  const { type, payloadIdentity, outerIdentity, evidence } = params;
+  const outerConflict =
+    (outerIdentity.id !== null &&
+      payloadIdentity.id !== null &&
+      outerIdentity.id !== payloadIdentity.id) ||
+    (outerIdentity.version !== null &&
+      payloadIdentity.version !== null &&
+      outerIdentity.version !== payloadIdentity.version);
+  const subjectMatches =
+    !outerConflict &&
+    evidence.subject.kind === type &&
+    evidence.subject.id === payloadIdentity.id &&
+    evidence.subject.version === payloadIdentity.version;
+  if (subjectMatches) {
+    return analyzeInventoryTriage(evidence);
+  }
+  const subject: InventoryTriageSubject = {
+    kind: type,
+    id: payloadIdentity.id ?? 'unknown',
+    version: payloadIdentity.version ?? 'unknown',
+  };
+  return {
+    contract: INVENTORY_TRIAGE_CONTRACT,
+    subject,
+    state: 'review_required',
+    findings: [
+      {
+        rule: 'reference_evidence_unresolved',
+        state: 'review_required',
+        subject,
+        evidence: {
+          exchange_ids: [],
+          detail: outerConflict
+            ? 'Outer row metadata conflicts with canonical payload identity; normalized inventory triage evidence was rejected.'
+            : 'Normalized inventory triage subject identity does not match canonical payload type, UUID, and version.',
+          structured: {
+            expected_subject: subject,
+            supplied_subject: evidence.subject,
+            outer_identity_conflict: outerConflict,
+          },
+        },
+        operations: [],
+      },
+    ],
+  };
+}
+
 export type ApplyInventoryTriageHintsResult<T extends Record<string, unknown>> =
   | {
       applied: true;
@@ -75,6 +145,7 @@ export type ApplyInventoryTriageHintsResult<T extends Record<string, unknown>> =
       applied: false;
       reason:
         | 'no_deterministic_hints'
+        | 'duplicate_target'
         | 'empty_operations'
         | 'invalid_pointer'
         | 'path_missing'
@@ -89,13 +160,167 @@ export type ApplyInventoryTriageHintsResult<T extends Record<string, unknown>> =
       path?: string;
     };
 
+const ALLOWED_WATER_BOUNDARIES = new Set<InventoryTriageBoundary>([
+  'seawater',
+  'biological_growth',
+  'brine',
+  'concentration',
+  'refining',
+  'high_purity',
+  'high_energy',
+]);
+
+const ALLOWED_FLOW_TYPES = new Set<InventoryTriageFlowType>([
+  'Product',
+  'Waste',
+  'Elementary',
+  'Other',
+]);
+
+const ALLOWED_FINDING_STATES = new Set<InventoryTriageFindingState>([
+  'deterministic_fix_hint',
+  'review_required',
+  'advisory_log',
+]);
+
+const ALLOWED_REPORT_STATES = new Set<InventoryTriageState>([
+  'pass',
+  'deterministic_fix_hint',
+  'review_required',
+  'advisory_log',
+]);
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+function failInput(message: string): never {
+  throw new CliError(message, {
+    code: 'TRIAGE_INPUT_INVALID',
+    exitCode: 2,
+  });
+}
+
+function isNonEmptyString(value: unknown): value is string {
+  return typeof value === 'string' && value.trim() !== '';
+}
+
+function pathsOverlap(left: string, right: string): boolean {
+  return left === right || left.startsWith(`${right}/`) || right.startsWith(`${left}/`);
+}
+
+function validateSubject(value: unknown, expectedKind: 'process' | 'flow', label: string): void {
+  if (
+    !isPlainRecord(value) ||
+    value.kind !== expectedKind ||
+    !isNonEmptyString(value.id) ||
+    !isNonEmptyString(value.version)
+  ) {
+    failInput(`${label} must declare kind "${expectedKind}" with non-empty id and version.`);
+  }
+}
+
+function validateFlowEvidence(value: unknown, label: string): void {
+  if (!isPlainRecord(value)) failInput(`${label} must be a JSON object.`);
+  validateSubject(value.subject, 'flow', `${label}.subject`);
+  if (
+    typeof value.type !== 'string' ||
+    !ALLOWED_FLOW_TYPES.has(value.type as InventoryTriageFlowType)
+  ) {
+    failInput(`${label}.type must be Product, Waste, Elementary, or Other.`);
+  }
+  if (typeof value.unit !== 'string') {
+    failInput(`${label}.unit must be a string.`);
+  }
+}
+
+function validateExchangeEvidence(value: unknown, label: string): void {
+  if (!isPlainRecord(value)) failInput(`${label} must be a JSON object.`);
+  if (!isNonEmptyString(value.id)) failInput(`${label}.id must be a non-empty string.`);
+  if (typeof value.pointer !== 'string' || !value.pointer.startsWith('/')) {
+    failInput(`${label}.pointer must be a JSON Pointer starting with "/".`);
+  }
+  if (value.direction !== 'Input' && value.direction !== 'Output') {
+    failInput(`${label}.direction must be "Input" or "Output".`);
+  }
+  if (!isPlainRecord(value.flowReference)) {
+    failInput(`${label}.flowReference must be a JSON object.`);
+  }
+  validateFlowEvidence(value.flow, `${label}.flow`);
+}
+
+export function validateNormalizedTriageInput(
+  type: 'process' | 'flow',
+  value: unknown,
+): InventoryTriageInput {
+  if (!isPlainRecord(value)) {
+    failInput('normalized must be an InventoryTriageInput JSON object.');
+  }
+  validateSubject(value.subject, type, 'normalized.subject');
+  if (value.otherFlowUses !== undefined) {
+    if (!Array.isArray(value.otherFlowUses)) {
+      failInput('normalized.otherFlowUses must be an array of exchange evidence objects.');
+    }
+    value.otherFlowUses.forEach((entry, idx) =>
+      validateExchangeEvidence(entry, `normalized.otherFlowUses[${idx}]`),
+    );
+  }
+  if (type === 'flow') {
+    validateFlowEvidence(value.flow, 'normalized.flow');
+    return value as unknown as InventoryFlowTriageInput;
+  }
+  if (value.referenceId !== null && typeof value.referenceId !== 'string') {
+    failInput('normalized.referenceId must be a string or null.');
+  }
+  if (!Array.isArray(value.exchanges)) {
+    failInput('normalized.exchanges must be an array of exchange evidence objects.');
+  }
+  value.exchanges.forEach((entry, idx) =>
+    validateExchangeEvidence(entry, `normalized.exchanges[${idx}]`),
+  );
+  return value as unknown as InventoryProcessTriageInput;
+}
+
+function validatePriorTriageReport(
+  type: 'process' | 'flow',
+  value: unknown,
+): InventoryTriageReport {
+  if (
+    !isPlainRecord(value) ||
+    value.contract !== INVENTORY_TRIAGE_CONTRACT ||
+    typeof value.state !== 'string' ||
+    !ALLOWED_REPORT_STATES.has(value.state as InventoryTriageState) ||
+    !Array.isArray(value.findings)
+  ) {
+    failInput('report must be a valid inventory_triage.v1 report object.');
+  }
+  validateSubject(value.subject, type, 'report.subject');
+  for (const [idx, entry] of value.findings.entries()) {
+    if (
+      !isPlainRecord(entry) ||
+      !isNonEmptyString(entry.rule) ||
+      typeof entry.state !== 'string' ||
+      !ALLOWED_FINDING_STATES.has(entry.state as InventoryTriageFindingState) ||
+      !isPlainRecord(entry.subject) ||
+      !isPlainRecord(entry.evidence) ||
+      !Array.isArray(entry.operations) ||
+      entry.operations.some(
+        (op) =>
+          !isPlainRecord(op) ||
+          (op.op !== 'test' && op.op !== 'replace') ||
+          typeof op.path !== 'string',
+      )
+    ) {
+      failInput(`report.findings[${idx}] is not a valid inventory_triage.v1 finding.`);
+    }
+  }
+  return value as unknown as InventoryTriageReport;
+}
+
 /**
  * Explicitly applies deterministic fix hints from an `inventory_triage.v1` report
- * to a cloned document only after every preimage verifies atomically.
+ * to a cloned document only after every preimage verifies atomically against the
+ * original snapshot with zero duplicate or overlapping replacement targets.
  */
 export function applyInventoryTriageHints<T extends Record<string, unknown>>(
   document: T,
@@ -115,6 +340,42 @@ export function applyInventoryTriageHints<T extends Record<string, unknown>>(
     };
   }
 
+  // Phase 1: preflight every finding against the exact unmodified original snapshot
+  // and reject duplicate or overlapping replace targets across the complete report.
+  const seenReplacePaths: string[] = [];
+  for (const finding of actionable) {
+    const check = applyInventoryTriageOperations(document, finding.operations);
+    if (!check.applied) {
+      return {
+        applied: false,
+        reason: check.reason,
+        document: originalClone,
+        appliedFindingCount: 0,
+        appliedOperations: 0,
+        failedRule: finding.rule,
+        failedOperationIndex: check.failedOperationIndex,
+        path: check.path,
+      };
+    }
+    for (const [opIndex, op] of finding.operations.entries()) {
+      if (op.op !== 'replace') continue;
+      if (seenReplacePaths.some((existing) => pathsOverlap(existing, op.path))) {
+        return {
+          applied: false,
+          reason: 'duplicate_target',
+          document: originalClone,
+          appliedFindingCount: 0,
+          appliedOperations: 0,
+          failedRule: finding.rule,
+          failedOperationIndex: opIndex,
+          path: op.path,
+        };
+      }
+      seenReplacePaths.push(op.path);
+    }
+  }
+
+  // Phase 2: commit all verified non-overlapping replacements atomically onto a clone.
   let current = structuredClone(document);
   let totalOperations = 0;
   for (const finding of actionable) {
@@ -143,15 +404,41 @@ export function applyInventoryTriageHints<T extends Record<string, unknown>>(
   };
 }
 
-const ALLOWED_WATER_BOUNDARIES = new Set<InventoryTriageBoundary>([
-  'seawater',
-  'biological_growth',
-  'brine',
-  'concentration',
-  'refining',
-  'high_purity',
-  'high_energy',
+export const TRIAGE_RUN_OPTION_KEYS = new Set([
+  'activity',
+  'boundary',
+  'numberOfItemsReference',
+  'standardAirFlowDocuments',
+  'characterizedDirections',
+  'otherFlowUses',
 ]);
+
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const EXACT_VERSION_RE = /^\d{2}\.\d{2}\.\d{3}$/u;
+
+function isValidShortDescriptionItem(value: unknown): boolean {
+  return (
+    isPlainRecord(value) && isNonEmptyString(value['@xml:lang']) && isNonEmptyString(value['#text'])
+  );
+}
+
+function isCompleteFlowPropertyGlobalReference(value: unknown): boolean {
+  if (!isPlainRecord(value)) return false;
+  if (
+    value['@type'] !== 'flow property data set' ||
+    !isNonEmptyString(value['@refObjectId']) ||
+    !UUID_RE.test(value['@refObjectId'].trim()) ||
+    !isNonEmptyString(value['@version']) ||
+    !EXACT_VERSION_RE.test(value['@version'].trim()) ||
+    !isNonEmptyString(value['@uri'])
+  ) {
+    return false;
+  }
+  const desc = value['common:shortDescription'];
+  return Array.isArray(desc)
+    ? desc.length > 0 && desc.every(isValidShortDescriptionItem)
+    : isValidShortDescriptionItem(desc);
+}
 
 export function extractTidasTriageRunOptions(
   source: Record<string, unknown>,
@@ -159,10 +446,7 @@ export function extractTidasTriageRunOptions(
   const options: TidasInventoryTriageRunOptions = {};
   if (source.activity !== undefined) {
     if (source.activity !== 'ground' && source.activity !== 'aviation') {
-      throw new CliError('activity must be "ground" or "aviation".', {
-        code: 'TRIAGE_INPUT_INVALID',
-        exitCode: 2,
-      });
+      failInput('activity must be "ground" or "aviation".');
     }
     options.activity = source.activity;
   }
@@ -171,51 +455,36 @@ export function extractTidasTriageRunOptions(
       typeof source.boundary !== 'string' ||
       !ALLOWED_WATER_BOUNDARIES.has(source.boundary as InventoryTriageBoundary)
     ) {
-      throw new CliError(
+      failInput(
         'boundary must be one of seawater, biological_growth, brine, concentration, refining, high_purity, high_energy.',
-        {
-          code: 'TRIAGE_INPUT_INVALID',
-          exitCode: 2,
-        },
       );
     }
     options.boundary = source.boundary as InventoryTriageBoundary;
   }
   if (source.numberOfItemsReference !== undefined) {
-    if (!isPlainRecord(source.numberOfItemsReference)) {
-      throw new CliError('numberOfItemsReference must be a JSON object.', {
-        code: 'TRIAGE_INPUT_INVALID',
-        exitCode: 2,
-      });
+    if (!isCompleteFlowPropertyGlobalReference(source.numberOfItemsReference)) {
+      failInput(
+        'numberOfItemsReference must be a complete schema-valid flow property data set GlobalReference.',
+      );
     }
-    options.numberOfItemsReference = source.numberOfItemsReference;
+    options.numberOfItemsReference = source.numberOfItemsReference as InventoryTriageReference;
   }
   if (source.standardAirFlowDocuments !== undefined) {
     if (
       !Array.isArray(source.standardAirFlowDocuments) ||
       source.standardAirFlowDocuments.some((entry) => !isPlainRecord(entry))
     ) {
-      throw new CliError('standardAirFlowDocuments must be an array of Flow objects.', {
-        code: 'TRIAGE_INPUT_INVALID',
-        exitCode: 2,
-      });
+      failInput('standardAirFlowDocuments must be an array of Flow objects.');
     }
     options.standardAirFlowDocuments = source.standardAirFlowDocuments;
   }
   if (source.characterizedDirections !== undefined) {
     if (!isPlainRecord(source.characterizedDirections)) {
-      throw new CliError('characterizedDirections must be a map of uuid@version to direction.', {
-        code: 'TRIAGE_INPUT_INVALID',
-        exitCode: 2,
-      });
+      failInput('characterizedDirections must be a map of uuid@version to direction.');
     }
-    const entries = Object.entries(source.characterizedDirections);
-    for (const [, direction] of entries) {
+    for (const [, direction] of Object.entries(source.characterizedDirections)) {
       if (direction !== 'Input' && direction !== 'Output') {
-        throw new CliError('characterizedDirections values must be "Input" or "Output".', {
-          code: 'TRIAGE_INPUT_INVALID',
-          exitCode: 2,
-        });
+        failInput('characterizedDirections values must be "Input" or "Output".');
       }
     }
     options.characterizedDirections = source.characterizedDirections as Record<
@@ -224,15 +493,12 @@ export function extractTidasTriageRunOptions(
     >;
   }
   if (source.otherFlowUses !== undefined) {
-    if (
-      !Array.isArray(source.otherFlowUses) ||
-      source.otherFlowUses.some((entry) => !isPlainRecord(entry))
-    ) {
-      throw new CliError('otherFlowUses must be an array of exchange evidence objects.', {
-        code: 'TRIAGE_INPUT_INVALID',
-        exitCode: 2,
-      });
+    if (!Array.isArray(source.otherFlowUses)) {
+      failInput('otherFlowUses must be an array of exchange evidence objects.');
     }
+    source.otherFlowUses.forEach((entry, idx) =>
+      validateExchangeEvidence(entry, `otherFlowUses[${idx}]`),
+    );
     options.otherFlowUses = source.otherFlowUses as unknown as InventoryExchangeEvidence[];
   }
   return options;
@@ -269,20 +535,14 @@ export function runInventoryTriageOperation(
 ): Record<string, unknown> {
   for (const key of Object.keys(request)) {
     if (!TRIAGE_REQUEST_KEYS.has(key)) {
-      throw new CliError(`Unsupported triage request field "${key}".`, {
-        code: 'TRIAGE_INPUT_INVALID',
-        exitCode: 2,
-      });
+      failInput(`Unsupported triage request field "${key}".`);
     }
   }
   const apply = request.apply === true;
   const hasNormalized = request.normalized !== undefined;
   const hasDocument = request.document !== undefined;
   if (hasNormalized === hasDocument) {
-    throw new CliError('Specify exactly one of "normalized" or "document" in the triage request.', {
-      code: 'TRIAGE_INPUT_INVALID',
-      exitCode: 2,
-    });
+    failInput('Specify exactly one of "normalized" or "document" in the triage request.');
   }
 
   if (hasNormalized) {
@@ -294,25 +554,11 @@ export function runInventoryTriageOperation(
     }
     for (const key of DOCUMENT_ONLY_TRIAGE_KEYS) {
       if (request[key] !== undefined) {
-        throw new CliError(`"${key}" cannot be combined with "normalized" triage input.`, {
-          code: 'TRIAGE_INPUT_INVALID',
-          exitCode: 2,
-        });
+        failInput(`"${key}" cannot be combined with "normalized" triage input.`);
       }
     }
-    if (!isPlainRecord(request.normalized) || !isPlainRecord(request.normalized.subject)) {
-      throw new CliError('normalized must be an InventoryTriageInput object with a subject.', {
-        code: 'TRIAGE_INPUT_INVALID',
-        exitCode: 2,
-      });
-    }
-    if (request.normalized.subject.kind !== type) {
-      throw new CliError(`normalized.subject.kind must match dataset type "${type}".`, {
-        code: 'TRIAGE_INPUT_INVALID',
-        exitCode: 2,
-      });
-    }
-    const triage = analyzeInventoryTriage(request.normalized as unknown as InventoryTriageInput);
+    const normalized = validateNormalizedTriageInput(type, request.normalized);
+    const triage = analyzeInventoryTriage(normalized);
     return {
       triage,
       mutatesData: false,
@@ -322,17 +568,12 @@ export function runInventoryTriageOperation(
   }
 
   if (!isPlainRecord(request.document)) {
-    throw new CliError('document must be a canonical TIDAS JSON object.', {
-      code: 'TRIAGE_INPUT_INVALID',
-      exitCode: 2,
-    });
+    failInput('document must be a canonical TIDAS JSON object.');
   }
   const wrapper = type === 'process' ? 'processDataSet' : 'flowDataSet';
-  if (!isPlainRecord(request.document[wrapper])) {
-    throw new CliError(`document must contain a ${wrapper} object.`, {
-      code: 'TRIAGE_INPUT_INVALID',
-      exitCode: 2,
-    });
+  const otherWrapper = type === 'process' ? 'flowDataSet' : 'processDataSet';
+  if (!isPlainRecord(request.document[wrapper]) || request.document[otherWrapper] !== undefined) {
+    failInput(`document must contain only a ${wrapper} object.`);
   }
   let referenceDocuments: Record<string, unknown>[] | undefined;
   if (request.referenceDocuments !== undefined) {
@@ -340,74 +581,70 @@ export function runInventoryTriageOperation(
       !Array.isArray(request.referenceDocuments) ||
       request.referenceDocuments.some((entry) => !isPlainRecord(entry))
     ) {
-      throw new CliError('referenceDocuments must be an array of dataset objects.', {
-        code: 'TRIAGE_INPUT_INVALID',
-        exitCode: 2,
-      });
+      failInput('referenceDocuments must be an array of dataset objects.');
     }
     referenceDocuments = request.referenceDocuments;
   }
 
   const runOptions = extractTidasTriageRunOptions(request);
-  let triage: InventoryTriageReport;
-  if (request.report !== undefined) {
-    if (!apply) {
-      throw new CliError(
-        '"report" is accepted only with --apply to verify and apply prior hints.',
-        {
-          code: 'TRIAGE_INPUT_INVALID',
-          exitCode: 2,
-        },
-      );
-    }
-    if (
-      !isPlainRecord(request.report) ||
-      request.report.contract !== INVENTORY_TRIAGE_CONTRACT ||
-      !isPlainRecord(request.report.subject) ||
-      request.report.subject.kind !== type ||
-      !Array.isArray(request.report.findings) ||
-      request.report.findings.some(
-        (entry) => !isPlainRecord(entry) || !Array.isArray(entry.operations),
-      )
-    ) {
-      throw new CliError('report must be a valid inventory_triage.v1 report object.', {
-        code: 'TRIAGE_INPUT_INVALID',
-        exitCode: 2,
-      });
-    }
-    triage = request.report as unknown as InventoryTriageReport;
-  } else {
-    triage = analyzeTidasInventoryTriage({
-      document: request.document,
-      ...(referenceDocuments !== undefined ? { referenceDocuments } : {}),
-      ...runOptions,
-    });
-  }
+  const freshReport = analyzeTidasInventoryTriage({
+    document: request.document,
+    ...(referenceDocuments !== undefined ? { referenceDocuments } : {}),
+    ...runOptions,
+  });
 
   if (!apply) {
+    if (request.report !== undefined) {
+      failInput('"report" is accepted only with --apply to verify and apply prior hints.');
+    }
     return {
-      triage,
+      triage: freshReport,
       mutatesData: false,
       hintsApplied: false,
       savedRemotely: false,
     };
   }
 
-  const applied = applyInventoryTriageHints(request.document, triage);
-  if (applied.applied) {
+  const targetReport =
+    request.report !== undefined ? validatePriorTriageReport(type, request.report) : freshReport;
+  const applied = applyInventoryTriageHints(request.document, targetReport);
+  if (!applied.applied && applied.reason !== 'no_deterministic_hints') {
     return {
-      triage,
+      triage: freshReport,
       mutatesData: false,
-      hintsApplied: true,
-      appliedFindingCount: applied.appliedFindingCount,
-      appliedOperations: applied.appliedOperations,
-      document: applied.document,
+      hintsApplied: false,
+      applyRejected: true,
+      reason: applied.reason,
+      failedRule: applied.failedRule,
+      failedOperationIndex: applied.failedOperationIndex,
+      path: applied.path,
       savedRemotely: false,
     };
   }
-  if (applied.reason === 'no_deterministic_hints') {
+  if (request.report !== undefined) {
+    const suppliedActionable = targetReport.findings.filter(
+      (finding) => finding.state === 'deterministic_fix_hint' && finding.operations.length > 0,
+    );
+    const freshActionable = freshReport.findings.filter(
+      (finding) => finding.state === 'deterministic_fix_hint' && finding.operations.length > 0,
+    );
+    if (
+      !isDeepStrictEqual(targetReport.subject, freshReport.subject) ||
+      !isDeepStrictEqual(suppliedActionable, freshActionable)
+    ) {
+      return {
+        triage: freshReport,
+        mutatesData: false,
+        hintsApplied: false,
+        applyRejected: true,
+        reason: 'report_stale',
+        savedRemotely: false,
+      };
+    }
+  }
+  if (!applied.applied) {
     return {
-      triage,
+      triage: freshReport,
       mutatesData: false,
       hintsApplied: false,
       reason: applied.reason,
@@ -416,14 +653,12 @@ export function runInventoryTriageOperation(
     };
   }
   return {
-    triage,
+    triage: freshReport,
     mutatesData: false,
-    hintsApplied: false,
-    applyRejected: true,
-    reason: applied.reason,
-    failedRule: applied.failedRule,
-    failedOperationIndex: applied.failedOperationIndex,
-    path: applied.path,
+    hintsApplied: true,
+    appliedFindingCount: applied.appliedFindingCount,
+    appliedOperations: applied.appliedOperations,
+    document: applied.document,
     savedRemotely: false,
   };
 }

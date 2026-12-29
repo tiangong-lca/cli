@@ -278,7 +278,7 @@ test('AC1: same normalized Process and Flow inputs yield identical inventory_tri
   assert.deepEqual(mapValidate.rows[0]!.issues, baseValidate.rows[0]!.issues);
   assert.deepEqual(mapValidate.rows[0]!.inventory_triage, sdkReport);
 
-  // runDatasetValidate with mismatched Map subject or non-process/flow row leaves inventory_triage omitted
+  // runDatasetValidate with mismatched Map subject or outer metadata conflict reports explicit review_required without changing validation status
   const mismatchMap = await runDatasetValidate({
     inputPath: '<mem>',
     type: 'process',
@@ -297,23 +297,79 @@ test('AC1: same normalized Process and Flow inputs yield identical inventory_tri
       ],
     ]),
   });
-  assert.equal(mismatchMap.rows[0]!.inventory_triage, undefined);
+  assert.equal(mismatchMap.rows[0]!.status, baseValidate.rows[0]!.status);
+  assert.equal(mismatchMap.rows[0]!.inventory_triage?.state, 'review_required');
+  assert.equal(
+    mismatchMap.rows[0]!.inventory_triage?.findings[0]!.rule,
+    'reference_evidence_unresolved',
+  );
 
-  const mismatchVersionMap = await runDatasetValidate({
+  // Outer row metadata conflicting with canonical payload UUID must NOT bind normalized evidence
+  const outerConflictValidate = await runDatasetValidate({
     inputPath: '<mem>',
     type: 'process',
-    rawInput: processDoc,
+    rawInput: {
+      id: '99999999-9999-4999-8999-999999999999',
+      version: '01.00.000',
+      json_ordered: processDoc,
+    },
     inventoryTriage: new Map([
       [
         0,
         {
           ...normalizedProcess,
-          subject: { kind: 'process', id: UUID_PROC, version: '99.99.999' },
+          subject: {
+            kind: 'process',
+            id: '99999999-9999-4999-8999-999999999999',
+            version: '01.00.000',
+          },
         },
       ],
     ]),
   });
-  assert.equal(mismatchVersionMap.rows[0]!.inventory_triage, undefined);
+  assert.equal(outerConflictValidate.rows[0]!.status, baseValidate.rows[0]!.status);
+  assert.equal(outerConflictValidate.rows[0]!.inventory_triage?.state, 'review_required');
+  assert.equal(
+    outerConflictValidate.rows[0]!.inventory_triage?.findings[0]!.evidence.structured
+      ?.outer_identity_conflict,
+    true,
+  );
+
+  // Outer row metadata version conflicting with canonical payload version also fails closed
+  const outerVersionConflict = await runDatasetValidate({
+    inputPath: '<mem>',
+    type: 'process',
+    rawInput: {
+      id: UUID_PROC,
+      version: '99.99.999',
+      json_ordered: processDoc,
+    },
+    inventoryTriage: { normalized: normalizedProcess },
+  });
+  assert.equal(outerVersionConflict.rows[0]!.inventory_triage?.state, 'review_required');
+  assert.equal(
+    outerVersionConflict.rows[0]!.inventory_triage?.findings[0]!.evidence.structured
+      ?.outer_identity_conflict,
+    true,
+  );
+
+  // Missing Map entry for row index leaves inventory_triage omitted; payload lacking identity produces unknown fallback
+  const emptyMapValidate = await runDatasetValidate({
+    inputPath: '<mem>',
+    type: 'process',
+    rawInput: processDoc,
+    inventoryTriage: new Map(),
+  });
+  assert.equal(emptyMapValidate.rows[0]!.inventory_triage, undefined);
+
+  const missingIdentityValidate = await runDatasetValidate({
+    inputPath: '<mem>',
+    type: 'process',
+    rawInput: { processDataSet: {} },
+    inventoryTriage: { normalized: normalizedProcess },
+  });
+  assert.equal(missingIdentityValidate.rows[0]!.inventory_triage?.subject.id, 'unknown');
+  assert.equal(missingIdentityValidate.rows[0]!.inventory_triage?.subject.version, 'unknown');
 
   const nonTriageRow = await runDatasetValidate({
     inputPath: '<mem>',
@@ -331,6 +387,66 @@ test('AC1: same normalized Process and Flow inputs yield identical inventory_tri
     inventoryTriage: { activity: 'ground' },
   });
   assert.equal(objectOptionsValidate.rows[0]!.inventory_triage?.state, 'deterministic_fix_hint');
+
+  // CLI validate --inventory-triage --inventory-triage-input yields exact normalized SDK parity on BOTH schema and business checks
+  const procValidateFile = path.join(dir, 'norm-validate-proc.json');
+  writeFileSync(procValidateFile, JSON.stringify(processDoc));
+  const normSchemaIo = await executeCli(
+    [
+      'dataset',
+      'process',
+      'validate',
+      '--input',
+      procValidateFile,
+      '--checks',
+      'schema',
+      '--inventory-triage',
+      '--inventory-triage-input',
+      reqFile,
+      '--output',
+      path.join(dir, 'norm-schema-out.json'),
+      '--json',
+    ],
+    {
+      env: {},
+      dotEnvStatus: { loaded: false, count: 0, path: '/unused' },
+      fetchImpl: async () => {
+        throw new Error('offline validate must not call fetch');
+      },
+    },
+  );
+  assert.deepEqual(
+    JSON.parse(readFileSync(path.join(dir, 'norm-schema-out.json'), 'utf8')).inventory_triage,
+    sdkReport,
+  );
+  assert.equal(JSON.parse(normSchemaIo.stdout).data.validation.inventory_triage.findingCount, 1);
+
+  const normBusinessOut = path.join(dir, 'norm-business-out.json');
+  await executeCli(
+    [
+      'dataset',
+      'process',
+      'validate',
+      '--input',
+      procValidateFile,
+      '--checks',
+      'schema,business',
+      '--inventory-triage',
+      '--inventory-triage-input',
+      reqFile,
+      '--output',
+      normBusinessOut,
+      '--json',
+    ],
+    {
+      env: {},
+      dotEnvStatus: { loaded: false, count: 0, path: '/unused' },
+      fetchImpl: async () => {
+        throw new Error('offline validate must not call fetch');
+      },
+    },
+  );
+  assert.deepEqual(JSON.parse(readFileSync(normBusinessOut, 'utf8')).inventory_triage, sdkReport);
 
   // Raw Flow triage without referenceDocuments executes cleanly with advisory unresolved evidence
   const rawFlowNoRefs = runInventoryTriageOperation('flow', {
@@ -556,7 +672,17 @@ test('AC2 & AC3: covers water closure/controls, impact properties, reference sig
         value: { '@type': 'Reference flow(s)', referenceToReferenceFlow: '0' },
       },
     ],
-    waterClosurePreimages: [{ op: 'test', path: '/processDataSet/exchanges/exchange', value: [] }],
+    waterClosurePreimages: [
+      {
+        op: 'test',
+        path: '/processDataSet/exchanges/exchange',
+        value: [
+          { '@dataSetInternalID': '0', exchangeDirection: 'Output', resultingAmount: '1' },
+          { '@dataSetInternalID': '1', exchangeDirection: 'Input', resultingAmount: '1.5' },
+          { '@dataSetInternalID': '2', exchangeDirection: 'Output', resultingAmount: '0.5' },
+        ],
+      },
+    ],
     exchanges: [
       {
         id: '0',
@@ -851,7 +977,10 @@ test('AC4: explicit --apply mutates cloned candidate only when all preimages mat
   staleDoc.processDataSet.exchanges.exchange[0]!.resultingAmount = '2';
   const staleReqFile = path.join(dir, 'triage-stale.json');
   const staleOutFile = path.join(dir, 'triage-stale-out.json');
-  writeFileSync(staleReqFile, JSON.stringify({ document: staleDoc, report: dryBody.data.triage }));
+  writeFileSync(
+    staleReqFile,
+    JSON.stringify({ document: staleDoc, referenceDocuments, report: dryBody.data.triage }),
+  );
   const staleIo = await executeCli(
     [
       'dataset',
@@ -862,6 +991,7 @@ test('AC4: explicit --apply mutates cloned candidate only when all preimages mat
       '--apply',
       '--output',
       staleOutFile,
+      '--force',
       '--json',
     ],
     deps,
@@ -872,6 +1002,56 @@ test('AC4: explicit --apply mutates cloned candidate only when all preimages mat
   assert.equal(staleBody.error.code, 'TRIAGE_PREIMAGE_FAILED');
   assert.equal(staleBody.data.reason, 'preimage_mismatch');
   assert.equal(existsSync(staleOutFile), false);
+
+  // 3b. Stale external reference evidence (freight Flow unit changed kg*km -> t*km) rejects prior report!
+  const changedUnitRefs = structuredClone(referenceDocuments);
+  (
+    changedUnitRefs[0] as {
+      unitGroupDataSet: { units: { unit: Array<{ name: string }> } };
+    }
+  ).unitGroupDataSet.units.unit[0]!.name = 't*km';
+  const staleRefReqFile = path.join(dir, 'triage-stale-ref.json');
+  const staleRefOutFile = path.join(dir, 'triage-stale-ref-out.json');
+  writeFileSync(
+    staleRefReqFile,
+    JSON.stringify({
+      document: processDoc,
+      referenceDocuments: changedUnitRefs,
+      report: dryBody.data.triage,
+    }),
+  );
+  const staleRefIo = await executeCli(
+    [
+      'dataset',
+      'process',
+      'triage',
+      '--input',
+      staleRefReqFile,
+      '--apply',
+      '--output',
+      staleRefOutFile,
+      '--json',
+    ],
+    deps,
+  );
+  assert.equal(staleRefIo.exitCode, 1);
+  const staleRefBody = JSON.parse(staleRefIo.stdout);
+  assert.equal(staleRefBody.outcome, 'triage_apply_rejected');
+  assert.equal(staleRefBody.data.reason, 'report_stale');
+  assert.equal(existsSync(staleRefOutFile), false);
+
+  // 3c. Fresh matching prior report succeeds cleanly (both with hints and with zero hints)
+  const freshPriorFile = path.join(dir, 'triage-fresh-prior.json');
+  writeFileSync(
+    freshPriorFile,
+    JSON.stringify({ document: processDoc, referenceDocuments, report: dryBody.data.triage }),
+  );
+  const freshPriorIo = await executeCli(
+    ['dataset', 'process', 'triage', '--input', freshPriorFile, '--apply', '--json'],
+    deps,
+  );
+  assert.equal(freshPriorIo.exitCode, 0);
+  assert.equal(JSON.parse(freshPriorIo.stdout).outcome, 'triage_hints_applied');
 
   // 4. --apply on document with no deterministic hints returns triage_no_deterministic_hints
   const cleanDoc = structuredClone(processDoc);
@@ -885,18 +1065,219 @@ test('AC4: explicit --apply mutates cloned candidate only when all preimages mat
   assert.equal(cleanIo.exitCode, 0);
   assert.equal(JSON.parse(cleanIo.stdout).outcome, 'triage_no_deterministic_hints');
 
-  // 5. Direct library applyInventoryTriageHints preserves original on failure & succeeds on clean match
+  // 4b. Waste flow carrying toxicity CTUe property repaired safely with complete schema-valid Number of items GlobalReference
+  const wasteToxFlow = makeFlowDoc({
+    id: UUID_FLOW_EQUIP,
+    baseName: 'Used filter cartridge',
+    typeOfDataSet: 'Waste flow',
+    flowPropertyId: UUID_FP_TOX,
+    flowPropertyName: 'Freshwater ecotoxicity (CTUe)',
+  });
+  const countUgId = '40000000-0000-4000-8000-000000000099';
+  const validNumberOfItemsRef = {
+    '@type': 'flow property data set',
+    '@refObjectId': UUID_FP_COUNT,
+    '@version': '01.00.000',
+    '@uri': `../flowproperties/${UUID_FP_COUNT}_01.00.000.xml`,
+    'common:shortDescription': [{ '@xml:lang': 'en', '#text': 'Number of items' }],
+  };
+  const wasteRefs = [
+    makeUnitGroupDoc(countUgId, 'Item(s)'),
+    makeFlowPropertyDoc(UUID_FP_TOX, 'Freshwater ecotoxicity (CTUe)', countUgId),
+  ];
+  const wasteRepair = runInventoryTriageOperation('flow', {
+    document: wasteToxFlow,
+    referenceDocuments: wasteRefs,
+    numberOfItemsReference: validNumberOfItemsRef,
+    apply: true,
+  });
+  assert.equal(wasteRepair.hintsApplied, true);
+
+  // 5. Report-wide atomic preimage & duplicate/overlapping target guards
   const directFail = applyInventoryTriageHints(staleDoc, dryBody.data.triage);
   assert.equal(directFail.applied, false);
   assert.equal(directFail.document.processDataSet.exchanges.exchange[0]!.resultingAmount, '2');
 
-  // 6. Help surface for dataset process triage
+  // Chained second finding testing mutated value 1000 against original doc (value 1) fails Phase 1 preimage
+  const chainedReport = {
+    contract: INVENTORY_TRIAGE_CONTRACT,
+    subject: { kind: 'process' as const, id: UUID_PROC, version: '01.00.000' },
+    state: 'deterministic_fix_hint' as const,
+    findings: [
+      {
+        rule: 'freight_reference_scale' as const,
+        state: 'deterministic_fix_hint' as const,
+        subject: { kind: 'process' as const, id: UUID_PROC, version: '01.00.000' },
+        evidence: { exchange_ids: ['0'], detail: 'first' },
+        operations: [
+          {
+            op: 'test' as const,
+            path: '/processDataSet/exchanges/exchange/0/resultingAmount',
+            value: '1',
+          },
+          {
+            op: 'replace' as const,
+            path: '/processDataSet/exchanges/exchange/0/resultingAmount',
+            value: '1000',
+          },
+        ],
+      },
+      {
+        rule: 'freight_reference_scale' as const,
+        state: 'deterministic_fix_hint' as const,
+        subject: { kind: 'process' as const, id: UUID_PROC, version: '01.00.000' },
+        evidence: { exchange_ids: ['0'], detail: 'chained' },
+        operations: [
+          {
+            op: 'test' as const,
+            path: '/processDataSet/exchanges/exchange/0/resultingAmount',
+            value: '1000',
+          },
+          {
+            op: 'replace' as const,
+            path: '/processDataSet/exchanges/exchange/0/resultingAmount',
+            value: '1000000',
+          },
+        ],
+      },
+    ],
+  };
+  const chainedRes = applyInventoryTriageHints(processDoc, chainedReport);
+  assert.equal(chainedRes.applied, false);
+  assert.equal(chainedRes.reason, 'preimage_mismatch');
+
+  // Duplicate replace target within a finding and across findings -> duplicate_target
+  const dupTargetRes = applyInventoryTriageHints(
+    { a: { b: '1', c: '2' } },
+    {
+      contract: INVENTORY_TRIAGE_CONTRACT,
+      subject: { kind: 'process', id: UUID_PROC, version: '01.00.000' },
+      state: 'deterministic_fix_hint',
+      findings: [
+        {
+          rule: 'freight_reference_scale',
+          state: 'deterministic_fix_hint',
+          subject: { kind: 'process', id: UUID_PROC, version: '01.00.000' },
+          evidence: { exchange_ids: ['0'], detail: 'dup' },
+          operations: [
+            { op: 'test', path: '/a/b', value: '1' },
+            { op: 'replace', path: '/a/b', value: '2' },
+            { op: 'replace', path: '/a/b', value: '3' },
+          ],
+        },
+      ],
+    },
+  );
+  assert.equal(dupTargetRes.applied, false);
+  assert.equal(dupTargetRes.reason, 'duplicate_target');
+
+  // Overlapping ancestor/descendant replace targets -> duplicate_target
+  const overlapRes = applyInventoryTriageHints(
+    { a: { b: '1' } },
+    {
+      contract: INVENTORY_TRIAGE_CONTRACT,
+      subject: { kind: 'process', id: UUID_PROC, version: '01.00.000' },
+      state: 'deterministic_fix_hint',
+      findings: [
+        {
+          rule: 'freight_reference_scale',
+          state: 'deterministic_fix_hint',
+          subject: { kind: 'process', id: UUID_PROC, version: '01.00.000' },
+          evidence: { exchange_ids: ['0'], detail: 'child' },
+          operations: [
+            { op: 'test', path: '/a/b', value: '1' },
+            { op: 'replace', path: '/a/b', value: '2' },
+          ],
+        },
+        {
+          rule: 'freight_reference_scale',
+          state: 'deterministic_fix_hint',
+          subject: { kind: 'process', id: UUID_PROC, version: '01.00.000' },
+          evidence: { exchange_ids: ['0'], detail: 'parent' },
+          operations: [
+            { op: 'test', path: '/a', value: { b: '1' } },
+            { op: 'replace', path: '/a', value: { b: '3' } },
+          ],
+        },
+      ],
+    },
+  );
+  assert.equal(overlapRes.applied, false);
+  assert.equal(overlapRes.reason, 'duplicate_target');
+
+  // Cross-finding Phase 2 container preimage conflict rolls back atomically to original snapshot
+  const phase2Conflict = applyInventoryTriageHints(
+    { a: { x: '1', y: '1' } },
+    {
+      contract: INVENTORY_TRIAGE_CONTRACT,
+      subject: { kind: 'process', id: UUID_PROC, version: '01.00.000' },
+      state: 'deterministic_fix_hint',
+      findings: [
+        {
+          rule: 'freight_reference_scale',
+          state: 'deterministic_fix_hint',
+          subject: { kind: 'process', id: UUID_PROC, version: '01.00.000' },
+          evidence: { exchange_ids: ['0'], detail: 'mutate x' },
+          operations: [
+            { op: 'test', path: '/a/x', value: '1' },
+            { op: 'replace', path: '/a/x', value: '2' },
+          ],
+        },
+        {
+          rule: 'ground_particulate_compartment',
+          state: 'deterministic_fix_hint',
+          subject: { kind: 'process', id: UUID_PROC, version: '01.00.000' },
+          evidence: { exchange_ids: ['1'], detail: 'guard whole /a and mutate y' },
+          operations: [
+            { op: 'test', path: '/a', value: { x: '1', y: '1' } },
+            { op: 'replace', path: '/a/y', value: '2' },
+          ],
+        },
+      ],
+    },
+  );
+  assert.equal(phase2Conflict.applied, false);
+  assert.equal(phase2Conflict.reason, 'preimage_mismatch');
+  assert.deepEqual(phase2Conflict.document, { a: { x: '1', y: '1' } });
+
+  // 6. Bounded triage_summary stdout projection vs complete --output artifact (10 unresolved exchanges)
+  const manyUnresolvedDoc = structuredClone(processDoc);
+  manyUnresolvedDoc.processDataSet.exchanges.exchange = Array.from({ length: 10 }, (_, idx) => ({
+    '@dataSetInternalID': String(idx),
+    exchangeDirection: 'Output',
+    resultingAmount: '1',
+    referenceToFlowDataSet: {
+      '@type': 'flow data set',
+      '@refObjectId': `20000000-0000-4000-8000-0000000000${String(10 + idx)}`,
+      '@version': '01.00.000',
+      '@uri': `../flows/missing-${idx}.xml`,
+      'common:shortDescription': [{ '@xml:lang': 'en', '#text': `Missing ${idx}` }],
+    },
+  }));
+  const manyReqFile = path.join(dir, 'many-triage.json');
+  const manyOutFile = path.join(dir, 'many-triage-out.json');
+  writeFileSync(manyReqFile, JSON.stringify({ document: manyUnresolvedDoc }));
+  const manyIo = await executeCli(
+    ['dataset', 'process', 'triage', '--input', manyReqFile, '--output', manyOutFile, '--json'],
+    deps,
+  );
+  assert.equal(manyIo.exitCode, 0);
+  const manyStdout = JSON.parse(manyIo.stdout);
+  assert.equal(manyStdout.completeness.stdoutProjection, 'triage_summary');
+  assert.equal(manyStdout.completeness.truncated, true);
+  assert.equal(manyStdout.data.triage.findings.length, 5);
+  assert.ok(manyStdout.data.triage.findingCount >= 10);
+  const manyArtifact = JSON.parse(readFileSync(manyOutFile, 'utf8'));
+  assert.equal(manyArtifact.triage.findings.length, manyStdout.data.triage.findingCount);
+
+  // 7. Help surface for dataset process triage
   const helpIo = await executeCli(['dataset', 'process', 'triage', '--help', '--json'], deps);
   assert.equal(helpIo.exitCode, 0);
   assert.equal(JSON.parse(helpIo.stdout).command, 'dataset process triage');
 });
 
-test('rejects invalid triage inputs and run options fail-closed', () => {
+test('rejects invalid triage inputs, references-only validate, and run options fail-closed with safe exit-2 messages', async (t) => {
+  const dir = makeTempDir(t);
   const { processDoc } = makeFreightProcessFixture();
   const validFlow = makeFlowDoc({
     id: UUID_FLOW_EQUIP,
@@ -905,28 +1286,68 @@ test('rejects invalid triage inputs and run options fail-closed', () => {
     flowPropertyId: UUID_FP_COUNT,
     flowPropertyName: 'Number of items',
   });
+  const validNumberOfItemsRef = {
+    '@type': 'flow property data set',
+    '@refObjectId': UUID_FP_COUNT,
+    '@version': '01.00.000',
+    '@uri': `../flowproperties/${UUID_FP_COUNT}_01.00.000.xml`,
+    'common:shortDescription': [{ '@xml:lang': 'en', '#text': 'Number of items' }],
+  };
+  const validExchangeUse = {
+    id: '9',
+    pointer: '/processDataSet/exchanges/exchange/9',
+    direction: 'Input' as const,
+    flowReference: { '@refObjectId': UUID_FLOW_EQUIP, '@version': '01.00.000' },
+    flow: {
+      subject: { kind: 'flow' as const, id: UUID_FLOW_EQUIP, version: '01.00.000' },
+      type: 'Product' as const,
+      unit: 'Item(s)',
+    },
+  };
 
-  // Valid extractTidasTriageRunOptions with all fields
+  // Valid extractTidasTriageRunOptions with complete schema-valid GlobalReference & valid exchange uses
   const parsedOpts = extractTidasTriageRunOptions({
     activity: 'aviation',
     boundary: 'high_purity',
-    numberOfItemsReference: { '@refObjectId': UUID_FP_COUNT },
+    numberOfItemsReference: validNumberOfItemsRef,
     standardAirFlowDocuments: [validFlow],
     characterizedDirections: { [`${UUID_FLOW_PM_STD}@01.00.000`]: 'Output' },
-    otherFlowUses: [{ id: '9' }],
+    otherFlowUses: [validExchangeUse],
   });
   assert.equal(parsedOpts.activity, 'aviation');
   assert.equal(parsedOpts.boundary, 'high_purity');
+
+  const parsedOptsSingletonDesc = extractTidasTriageRunOptions({
+    numberOfItemsReference: {
+      ...validNumberOfItemsRef,
+      'common:shortDescription': { '@xml:lang': 'en', '#text': 'Number of items' },
+    },
+  });
+  assert.ok(parsedOptsSingletonDesc.numberOfItemsReference);
 
   const invalidOptionInputs: Record<string, unknown>[] = [
     { activity: 'sea' },
     { boundary: 'unknown_boundary' },
     { boundary: 123 },
     { numberOfItemsReference: 'bad' },
+    { numberOfItemsReference: {} },
+    { numberOfItemsReference: { ...validNumberOfItemsRef, '@type': 'flow data set' } },
+    { numberOfItemsReference: { ...validNumberOfItemsRef, '@version': 'latest' } },
+    { numberOfItemsReference: { ...validNumberOfItemsRef, 'common:shortDescription': [] } },
+    { numberOfItemsReference: { ...validNumberOfItemsRef, 'common:shortDescription': {} } },
     { standardAirFlowDocuments: ['bad'] },
     { characterizedDirections: 'bad' },
     { characterizedDirections: { a: 'Sideways' } },
+    { otherFlowUses: 'bad' },
     { otherFlowUses: ['bad'] },
+    { otherFlowUses: [{ id: '9' }] },
+    { otherFlowUses: [{ ...validExchangeUse, id: '' }] },
+    { otherFlowUses: [{ ...validExchangeUse, pointer: 'relative' }] },
+    { otherFlowUses: [{ ...validExchangeUse, direction: 'Sideways' }] },
+    { otherFlowUses: [{ ...validExchangeUse, flowReference: 'bad' }] },
+    { otherFlowUses: [{ ...validExchangeUse, flow: 'bad' }] },
+    { otherFlowUses: [{ ...validExchangeUse, flow: { ...validExchangeUse.flow, type: 'Bogus' } }] },
+    { otherFlowUses: [{ ...validExchangeUse, flow: { ...validExchangeUse.flow, unit: 42 } }] },
   ];
   for (const input of invalidOptionInputs) {
     assert.throws(
@@ -947,8 +1368,52 @@ test('rejects invalid triage inputs and run options fail-closed', () => {
       { normalized: { subject: { kind: 'flow', id: 'a', version: '01.00.000' } } },
       'TRIAGE_INPUT_INVALID',
     ],
+    [
+      'process',
+      {
+        normalized: {
+          subject: { kind: 'process', id: 'a', version: '01.00.000' },
+          otherFlowUses: 'bad',
+        },
+      },
+      'TRIAGE_INPUT_INVALID',
+    ],
+    [
+      'process',
+      {
+        normalized: {
+          subject: { kind: 'process', id: 'a', version: '01.00.000' },
+          referenceId: 123,
+          exchanges: [],
+        },
+      },
+      'TRIAGE_INPUT_INVALID',
+    ],
+    [
+      'process',
+      {
+        normalized: {
+          subject: { kind: 'process', id: 'a', version: '01.00.000' },
+          referenceId: null,
+        },
+      },
+      'TRIAGE_INPUT_INVALID',
+    ],
+    [
+      'process',
+      {
+        normalized: {
+          subject: { kind: 'process', id: 'a', version: '01.00.000' },
+          referenceId: '0',
+          otherFlowUses: [validExchangeUse],
+          exchanges: [{ ...validExchangeUse, direction: 'Sideways' }],
+        },
+      },
+      'TRIAGE_INPUT_INVALID',
+    ],
     ['process', { document: 'bad' }, 'TRIAGE_INPUT_INVALID'],
     ['process', { document: validFlow }, 'TRIAGE_INPUT_INVALID'],
+    ['process', { document: { ...processDoc, ...validFlow } }, 'TRIAGE_INPUT_INVALID'],
     ['flow', { document: processDoc }, 'TRIAGE_INPUT_INVALID'],
     ['process', { document: processDoc, referenceDocuments: ['bad'] }, 'TRIAGE_INPUT_INVALID'],
     ['process', { document: processDoc, report: {} }, 'TRIAGE_INPUT_INVALID'],
@@ -963,6 +1428,7 @@ test('rejects invalid triage inputs and run options fail-closed', () => {
         document: processDoc,
         report: {
           contract: INVENTORY_TRIAGE_CONTRACT,
+          state: 'pass',
           subject: { kind: 'flow', id: 'a', version: '01.00.000' },
           findings: [],
         },
@@ -976,8 +1442,9 @@ test('rejects invalid triage inputs and run options fail-closed', () => {
         document: processDoc,
         report: {
           contract: INVENTORY_TRIAGE_CONTRACT,
+          state: 'review_required',
           subject: { kind: 'process', id: 'a', version: '01.00.000' },
-          findings: [{ rule: 'freight_reference_scale' }],
+          findings: [{ rule: 'freight_reference_scale', state: 'bogus' }],
         },
         apply: true,
       },
@@ -993,6 +1460,173 @@ test('rejects invalid triage inputs and run options fail-closed', () => {
     );
   }
 
-  // runDatasetValidate boolean inventoryTriage on Flow row exercises Flow TIDAS adapter path
+  // CLI command-level exit-2 validation guards preserve field-specific messages
+  const deps = {
+    env: {},
+    dotEnvStatus: { loaded: false, count: 0, path: '/unused' },
+    fetchImpl: async () => {
+      throw new Error('offline guard must reject before network');
+    },
+  };
+  const procFile = path.join(dir, 'guard-proc.json');
+  const badInputFile = path.join(dir, 'guard-bad-triage.json');
+  const badRefsFile = path.join(dir, 'guard-bad-refs.json');
+  const goodRefsWithOptFile = path.join(dir, 'guard-opt-refs.json');
+  const mismatchedNormFile = path.join(dir, 'guard-mismatch-norm.json');
+  const validNormFile = path.join(dir, 'guard-valid-norm.json');
+  writeFileSync(procFile, JSON.stringify(processDoc));
+  writeFileSync(badInputFile, JSON.stringify({ extra: 1 }));
+  writeFileSync(badRefsFile, JSON.stringify({ documents: [], unknownOption: true }));
+  writeFileSync(goodRefsWithOptFile, JSON.stringify({ documents: [], activity: 'ground' }));
+  writeFileSync(
+    mismatchedNormFile,
+    JSON.stringify({
+      normalized: {
+        subject: {
+          kind: 'process',
+          id: '00000000-0000-4000-8000-000000000000',
+          version: '01.00.000',
+        },
+        referenceId: null,
+        exchanges: [],
+      },
+    }),
+  );
+  writeFileSync(
+    validNormFile,
+    JSON.stringify({
+      normalized: {
+        subject: { kind: 'process', id: UUID_PROC, version: '01.00.000' },
+        referenceId: null,
+        exchanges: [],
+      },
+    }),
+  );
+
+  // --checks references --inventory-triage rejected fail-closed before remote dispatch
+  const refsOnlyIo = await executeCli(
+    [
+      'dataset',
+      'process',
+      'validate',
+      '--input',
+      procFile,
+      '--checks',
+      'references',
+      '--inventory-triage',
+      '--json',
+    ],
+    deps,
+  );
+  assert.equal(refsOnlyIo.exitCode, 2);
+  assert.equal(JSON.parse(refsOnlyIo.stdout).error.code, 'CHECKS_UNSUPPORTED');
+
+  // --inventory-triage-input without --inventory-triage
+  const noFlagIo = await executeCli(
+    [
+      'dataset',
+      'process',
+      'validate',
+      '--input',
+      procFile,
+      '--checks',
+      'schema',
+      '--inventory-triage-input',
+      validNormFile,
+      '--json',
+    ],
+    deps,
+  );
+  assert.equal(noFlagIo.exitCode, 2);
+  assert.equal(JSON.parse(noFlagIo.stdout).error.code, 'TRIAGE_INPUT_INVALID');
+
+  // Bad --inventory-triage-input shape & mismatched subject identity
+  const badShapeIo = await executeCli(
+    [
+      'dataset',
+      'process',
+      'validate',
+      '--input',
+      procFile,
+      '--checks',
+      'schema',
+      '--inventory-triage',
+      '--inventory-triage-input',
+      badInputFile,
+      '--json',
+    ],
+    deps,
+  );
+  assert.equal(badShapeIo.exitCode, 2);
+  assert.equal(JSON.parse(badShapeIo.stdout).error.code, 'TRIAGE_INPUT_INVALID');
+
+  const mismatchIo = await executeCli(
+    [
+      'dataset',
+      'process',
+      'validate',
+      '--input',
+      procFile,
+      '--checks',
+      'schema',
+      '--inventory-triage',
+      '--inventory-triage-input',
+      mismatchedNormFile,
+      '--json',
+    ],
+    deps,
+  );
+  assert.equal(mismatchIo.exitCode, 2);
+  assert.match(JSON.parse(mismatchIo.stdout).error.message, /canonical candidate dataset/u);
+
+  // Unknown key in --reference-documents under --inventory-triage & combining raw options with --inventory-triage-input
+  const unknownRefOptIo = await executeCli(
+    [
+      'dataset',
+      'process',
+      'validate',
+      '--input',
+      procFile,
+      '--checks',
+      'schema',
+      '--inventory-triage',
+      '--reference-documents',
+      badRefsFile,
+      '--json',
+    ],
+    deps,
+  );
+  assert.equal(unknownRefOptIo.exitCode, 2);
+  assert.match(JSON.parse(unknownRefOptIo.stdout).error.message, /unknownOption/u);
+
+  const conflictOptIo = await executeCli(
+    [
+      'dataset',
+      'process',
+      'validate',
+      '--input',
+      procFile,
+      '--checks',
+      'schema',
+      '--inventory-triage',
+      '--inventory-triage-input',
+      validNormFile,
+      '--reference-documents',
+      goodRefsWithOptFile,
+      '--json',
+    ],
+    deps,
+  );
+  assert.equal(conflictOptIo.exitCode, 2);
+  assert.match(JSON.parse(conflictOptIo.stdout).error.message, /cannot be combined/u);
+
+  // Safe field-specific exit-2 message preserved on standalone triage failure
+  const badStandaloneIo = await executeCli(
+    ['dataset', 'process', 'triage', '--input', badInputFile, '--json'],
+    deps,
+  );
+  assert.equal(badStandaloneIo.exitCode, 2);
+  assert.match(JSON.parse(badStandaloneIo.stdout).error.message, /Unsupported triage request/u);
+
   assert.equal(typeof analyzeInventoryTriage, 'function');
 });

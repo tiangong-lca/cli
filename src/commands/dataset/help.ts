@@ -56,7 +56,13 @@ export const flags: Record<CanonicalDatasetAction, string[]> = {
   search: ['query', 'state', 'scope', 'limit'],
   contract: ['include'],
   'list-references': ['id', 'version', 'input', 'limit', 'cursor'],
-  validate: ['input', 'checks', 'reference-documents', 'inventory-triage'],
+  validate: [
+    'input',
+    'checks',
+    'reference-documents',
+    'inventory-triage',
+    'inventory-triage-input',
+  ],
   admit: ['input', 'reference-documents', 'allow-unknown-annual'],
   triage: ['input', 'apply'],
   diff: ['input'],
@@ -118,7 +124,9 @@ export const requestShapes: Partial<Record<CanonicalDatasetAction, unknown>> = {
     referenceDocuments:
       'optional --reference-documents JSON object {documents: [...]} of exact Flow documents for exchange-name and allocation semantic checks, FlowProperty/UnitGroup documents for annual evidence, and optional inventory-triage context when --inventory-triage is set',
     inventoryTriage:
-      'optional --inventory-triage flag (process/flow) attaching read-only inventory_triage.v1 from @tiangong-lca/tidas-sdk without altering schema/business status',
+      'optional --inventory-triage flag (process/flow; requires schema or business in --checks) attaching read-only inventory_triage.v1 from @tiangong-lca/tidas-sdk without altering schema/business status',
+    inventoryTriageInput:
+      'optional --inventory-triage-input JSON file ({ normalized: InventoryTriageInput }) binding normalized SDK triage evidence to the canonical candidate type, UUID, and version (requires --inventory-triage)',
   },
   admit: {
     input: 'single Process JSON/JSONL file or directory of Process JSON/JSONL files',
@@ -132,8 +140,10 @@ export const requestShapes: Partial<Record<CanonicalDatasetAction, unknown>> = {
       'normalized InventoryTriageInput matching @tiangong-lca/tidas-sdk analyzeInventoryTriage (read-only; mutually exclusive with document)',
     document:
       'raw canonical TIDAS Process or Flow JSON document with optional referenceDocuments, activity, boundary, numberOfItemsReference, standardAirFlowDocuments, characterizedDirections, and otherFlowUses',
+    report:
+      'optional prior inventory_triage.v1 report (accepted only with --apply and document); reverified against fresh SDK analysis of current document and reference evidence before applying',
     apply:
-      'optional --apply flag (requires document) to apply deterministic_fix_hint operations locally after verifying every JSON-Pointer preimage atomically; never saves remotely',
+      'optional --apply flag (requires document) to apply deterministic_fix_hint operations locally after atomic report-wide preimage and duplicate-target verification; never saves remotely',
   },
   create: {
     id: 'UUID',
