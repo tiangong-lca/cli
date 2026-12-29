@@ -174,6 +174,7 @@ test('all drift dimensions, tampered digests, future reviewedAt, backward clock,
   // 5. Candidate set & preflight drift
   const fresherPreflight = makePreflight('flow', flow, {
     candidates: [makeCandidates('flow')[0]!],
+    searchCoverage: makeCoverage({ returned: 1 }),
   });
   const candidateDrift = await run('flow', {
     id: productFlowId,
@@ -389,6 +390,12 @@ test('all drift dimensions, tampered digests, future reviewedAt, backward clock,
   );
   assert.equal(dryRunQualExpiry.status, 'failed');
   assert.equal(dryRunQualExpiry.error?.code, 'IDENTITY_VERDICT_EXPIRED');
+  assert.equal('identityAdmission' in dryRunQualExpiry.data, false);
+  assert.equal(
+    (dryRunQualExpiry.data.provisionalIdentityAdmission as JsonObject).status,
+    'invalidated_before_dispatch',
+  );
+  assert.equal(dryRunQualExpiry.completeness.globalAbsenceProven, false);
 
   clock = '2026-12-29T10:00:00.000Z';
   const realQualExpiry = await executeDatasetWrite(
@@ -565,6 +572,11 @@ test('production datasetWriter preserves IDENTITY_VERDICT_EXPIRED through transp
   assert.equal(expiryResult.error?.category, 'conflict');
   assert.equal(expiryResult.data.stage, 'preflight');
   assert.equal(expiryResult.data.dispatched, false);
+  assert.equal('identityAdmission' in expiryResult.data, false);
+  assert.equal(
+    (expiryResult.data.provisionalIdentityAdmission as JsonObject).status,
+    'invalidated_before_dispatch',
+  );
   assert.equal(postCount, 0);
 
   // B) Concurrent OAuth account switch during async qualification is blocked BEFORE dispatch (both verdict & non-verdict creates), while same-actor refresh succeeds

@@ -304,10 +304,10 @@ export function parseSearchCoverage(
       `${label}.returned must be a non-negative safe integer.`,
     );
   }
-  if (coverage.returned < candidateCount) {
+  if (coverage.returned !== candidateCount) {
     failIdentity(
       'IDENTITY_INPUT_INVALID',
-      `${label}.returned (${coverage.returned}) cannot be smaller than candidates.length (${candidateCount}).`,
+      `${label}.returned (${coverage.returned}) must equal candidates.length (${candidateCount}); every returned search result must be accounted for.`,
     );
   }
 

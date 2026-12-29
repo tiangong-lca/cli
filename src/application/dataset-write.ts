@@ -5,8 +5,10 @@ import {
   assertIdentityAdmissionFresh,
   parseIdentityAdmissionRequest,
   verifyIdentityAdmissionForCreate,
+  type IdentityAdmissionSummary,
 } from './identity-verdict.js';
 import {
+  isObject,
   requireContent,
   text,
   object,
@@ -161,6 +163,7 @@ export async function executeDatasetWrite(
   const lookup = async () =>
     (await read(type, { id, version, limit: 1, offset: 0 })).records[0] ?? null;
   let previousGraph: Record<string, unknown> | undefined;
+  let provisionalAdmission: IdentityAdmissionSummary | undefined;
   let evidence: MutationEvidence = {
     stage: 'preflight',
     dispatched: false,
@@ -187,15 +190,49 @@ export async function executeDatasetWrite(
     value.error = evidence.diagnostic;
     value.outcome = evidence.diagnostic.category;
     value.summary = evidence.diagnostic.message;
+    delete value.data.identityAdmission;
     value.data = { ...value.data, ...evidence, ...ports.failureData?.(error) };
-    if (error instanceof CommandInputError && 'details' in error)
+    if (provisionalAdmission !== undefined) {
+      value.data.provisionalIdentityAdmission = {
+        ...provisionalAdmission,
+        status: 'invalidated_before_dispatch',
+      };
+      value.completeness = {
+        ...value.completeness,
+        completeCatalogueSearched: false,
+        globalAbsenceProven: false,
+        checkedInputsOnly: true,
+      };
+    }
+    if (error instanceof CommandInputError && 'details' in error) {
       value.data.details = error.details;
+      if (isObject(error.details) && error.details.partialSearchDisclosed === true) {
+        const coverage = isObject(error.details.searchCoverage)
+          ? error.details.searchCoverage
+          : null;
+        value.completeness = {
+          ...value.completeness,
+          ...(coverage
+            ? {
+                scope: coverage.scope,
+                returned: coverage.returned,
+                total: coverage.total,
+                truncated: coverage.truncated,
+                sufficientForAdmission: coverage.sufficientForAdmission,
+              }
+            : {}),
+          completeCatalogueSearched: false,
+          globalAbsenceProven: false,
+          checkedInputsOnly: true,
+        };
+      }
+    }
     return value;
   };
   const currentNow = () => (options?.now ? options.now() : new Date().toISOString());
   const preflight = async () => {
     if (parsedIdentityAdmission !== null) {
-      value.data.identityAdmission = verifyIdentityAdmissionForCreate(parsedIdentityAdmission, {
+      provisionalAdmission = verifyIdentityAdmissionForCreate(parsedIdentityAdmission, {
         id,
         version,
         actorId: actor.userId,
@@ -227,6 +264,7 @@ export async function executeDatasetWrite(
       );
     if (parsedIdentityAdmission !== null) {
       assertIdentityAdmissionFresh(parsedIdentityAdmission, currentNow());
+      value.data.identityAdmission = provisionalAdmission;
     }
   };
   if (dryRun) {
@@ -257,6 +295,15 @@ export async function executeDatasetWrite(
     environment,
     ...(requireIdentityVerdict ? { requireIdentityVerdict: true } : {}),
   });
+  const { requestId: _omittedRequestId, ...intentWithoutRequestId } = request;
+  const intentBinding = contentDigest({
+    action,
+    type,
+    request: intentWithoutRequestId,
+    actor: actor.userId,
+    environment,
+    ...(requireIdentityVerdict ? { requireIdentityVerdict: true } : {}),
+  });
   return ports.withJournal(
     requestId,
     { type, id, version, environment, actor: actor.userId },
@@ -266,6 +313,7 @@ export async function executeDatasetWrite(
         store.write({
           schemaVersion: 1,
           binding,
+          intentBinding,
           action,
           type,
           requestId,
@@ -340,8 +388,7 @@ export async function executeDatasetWrite(
       if (unresolved) {
         const record = unresolved.record;
         if (record.identityAdmission !== undefined) {
-          const sameIntent =
-            record.action === action && record.contentDigest === contentDigest(content);
+          const sameIntent = record.intentBinding === intentBinding;
           value.data.originalAttempt = {
             requestId: record.requestId,
             action: record.action,

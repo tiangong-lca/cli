@@ -40,8 +40,12 @@ export function datasetMutationContinuation(value: CommandResult): void {
       value.error?.code === 'IDENTITY_SEARCH_INSUFFICIENT') &&
     isObject(value.data.details)
   ) {
-    const coverage = value.data.details.searchCoverage as JsonObject;
-    value.summary = `${value.summary} Bounded search scope=${String(coverage.scope)} (completeCatalogueSearched=false, globalAbsenceProven=false; ${String(coverage.unsearchedNote)}).`;
+    const coverage = isObject(value.data.details.searchCoverage)
+      ? value.data.details.searchCoverage
+      : null;
+    value.summary = coverage
+      ? `${value.summary} Bounded search scope=${String(coverage.scope)} (completeCatalogueSearched=false, globalAbsenceProven=false; ${String(coverage.unsearchedNote)}).`
+      : `${value.summary} Bounded search disclosure: completeCatalogueSearched=false, globalAbsenceProven=false.`;
     return;
   }
   if (value.status !== 'unknown' && !['dataset_written', 'dataset_deleted'].includes(value.outcome))

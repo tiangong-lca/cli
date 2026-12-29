@@ -23,6 +23,7 @@ import {
   assertAllowedKeys,
   computeDecisionStatus,
   exactUuid,
+  exactVersion,
   extractIdentityTargetInfo,
   failIdentity,
   parseCandidateDispositions,
@@ -311,9 +312,17 @@ export function buildIdentityVerdict(
     );
   }
   if (!parsedPreflight.artifact.searchCoverage.sufficientForAdmission) {
+    const coverage = parsedPreflight.artifact.searchCoverage;
     failIdentity(
       'IDENTITY_SEARCH_INSUFFICIENT',
-      'Search coverage is insufficient for identity admission; broaden bounded search before issuing a verdict.',
+      `Search coverage is insufficient for identity admission (bounded scope=${coverage.scope}, completeCatalogueSearched=false, globalAbsenceProven=false; ${coverage.unsearchedNote}); broaden bounded search before issuing a verdict.`,
+      {
+        preflightDigest: parsedPreflight.artifact.preflightDigest,
+        searchCoverage: coverage,
+        partialSearchDisclosed: true,
+        globalAbsenceProven: false,
+        checkedInputsOnly: true,
+      },
     );
   }
   assertTimestampWithinWindow(parsedPreflight.issuedMs, parsedPreflight.expiresMs, now.ms);
@@ -401,6 +410,11 @@ export function parseIdentityAdmissionRequest(input: {
   if (!input.requireIdentityVerdict && !hasPreflight && !hasVerdict && !hasAgentFlag) {
     return null;
   }
+
+  exactUuid(input.request.id, 'id');
+  exactVersion(input.request.version, 'version');
+  exactUuid(input.request.expectedActor, 'expectedActor');
+  strictOrigin(input.request.expectedEnvironment, 'expectedEnvironment');
 
   let allowPreauthorizedAgentProfile = false;
   if (hasAgentFlag) {
@@ -525,23 +539,8 @@ export function verifyIdentityAdmissionForCreate(
   }
 
   if (parsed.verdict === null) {
-    if (parsed.requireIdentityVerdict) {
-      failIdentity(
-        'IDENTITY_VERDICT_REQUIRED',
-        'An explicit content-bound identityVerdict is required when --require-identity-verdict is enabled.',
-      );
-    }
-    if (parsed.preflight === null || parsed.allowPreauthorizedAgentProfile) {
-      failIdentity(
-        'IDENTITY_VERDICT_REQUIRED',
-        'allowPreauthorizedAgentProfile requires an explicit content-bound identityVerdict.',
-      );
-    }
-    if (parsed.preflight.artifact.decisionStatus === 'manual_review') {
-      failIdentity(
-        'IDENTITY_VERDICT_REQUIRED',
-        'Unreviewed manual_review identity preflight blocks dataset creation; supply a content-bound identityVerdict.',
-        {
+    const preflightDetails: JsonObject = parsed.preflight
+      ? {
           preflightDigest: parsed.preflight.artifact.preflightDigest,
           decisionStatus: parsed.preflight.artifact.decisionStatus,
           candidateCount: parsed.preflight.artifact.candidates.length,
@@ -549,7 +548,32 @@ export function verifyIdentityAdmissionForCreate(
           partialSearchDisclosed: true,
           globalAbsenceProven: false,
           checkedInputsOnly: true,
-        },
+        }
+      : {
+          searchCoverage: null,
+          partialSearchDisclosed: true,
+          globalAbsenceProven: false,
+          checkedInputsOnly: true,
+        };
+    if (parsed.requireIdentityVerdict) {
+      failIdentity(
+        'IDENTITY_VERDICT_REQUIRED',
+        'An explicit content-bound identityVerdict is required when --require-identity-verdict is enabled.',
+        preflightDetails,
+      );
+    }
+    if (parsed.preflight === null || parsed.allowPreauthorizedAgentProfile) {
+      failIdentity(
+        'IDENTITY_VERDICT_REQUIRED',
+        'allowPreauthorizedAgentProfile requires an explicit content-bound identityVerdict.',
+        preflightDetails,
+      );
+    }
+    if (parsed.preflight.artifact.decisionStatus === 'manual_review') {
+      failIdentity(
+        'IDENTITY_VERDICT_REQUIRED',
+        'Unreviewed manual_review identity preflight blocks dataset creation; supply a content-bound identityVerdict.',
+        preflightDetails,
       );
     }
     return {

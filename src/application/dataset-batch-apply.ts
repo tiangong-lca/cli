@@ -143,12 +143,15 @@ const UNSUPPORTED_BATCH_IDENTITY_FIELDS = [
   'admission',
 ];
 
-export function assertNoUnsupportedBatchIdentityFields(
-  record: JsonObject,
-  label: string,
-  recursive = false,
-): void {
-  for (const [key, entry] of Object.entries(record)) {
+function scanUnsupportedBatchIdentityValue(value: unknown, label: string): void {
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      scanUnsupportedBatchIdentityValue(value[i], `${label}[${i}]`);
+    }
+    return;
+  }
+  if (!isObject(value)) return;
+  for (const [key, entry] of Object.entries(value)) {
     if (UNSUPPORTED_BATCH_IDENTITY_FIELDS.includes(key) && entry !== undefined) {
       throw new CommandInputError(
         'CAPABILITY_UNSUPPORTED',
@@ -156,18 +159,26 @@ export function assertNoUnsupportedBatchIdentityFields(
         'capability_unsupported',
       );
     }
-    if (recursive && isObject(entry)) {
-      assertNoUnsupportedBatchIdentityFields(entry, `${label}.${key}`, true);
-    } else if (recursive && Array.isArray(entry)) {
-      for (let i = 0; i < entry.length; i++) {
-        if (isObject(entry[i])) {
-          assertNoUnsupportedBatchIdentityFields(
-            entry[i] as JsonObject,
-            `${label}.${key}[${i}]`,
-            true,
-          );
-        }
-      }
+    scanUnsupportedBatchIdentityValue(entry, `${label}.${key}`);
+  }
+}
+
+export function assertNoUnsupportedBatchIdentityFields(
+  record: JsonObject,
+  label: string,
+  recursive = false,
+): void {
+  if (recursive) {
+    scanUnsupportedBatchIdentityValue(record, label);
+    return;
+  }
+  for (const [key, entry] of Object.entries(record)) {
+    if (UNSUPPORTED_BATCH_IDENTITY_FIELDS.includes(key) && entry !== undefined) {
+      throw new CommandInputError(
+        'CAPABILITY_UNSUPPORTED',
+        `${label}: ${key} is not supported in dataset batch-apply; use single-dataset dataset flow|process create for content-bound identity admission.`,
+        'capability_unsupported',
+      );
     }
   }
 }

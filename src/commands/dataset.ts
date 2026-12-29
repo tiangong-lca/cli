@@ -27,7 +27,11 @@ import { discoverDatasets } from './dataset-discovery.js';
 import { sourceDownloadRequest } from '../application/source-download.js';
 import { compareSourceCandidates } from '../application/source-comparison.js';
 import type { IdentityAdmissionDatasetType } from '../application/identity-verdict.js';
-import { applyIdentityPreflightAction, applyIdentityVerdictAction } from './dataset/identity.js';
+import {
+  applyIdentityFailureDisclosure,
+  applyIdentityPreflightAction,
+  applyIdentityVerdictAction,
+} from './dataset/identity.js';
 import { processResultRequest } from '../application/process-results.js';
 import { statisticsRequest } from './dataset-statistics.js';
 import {
@@ -932,6 +936,7 @@ export async function runDatasetCommand(
     value.outcome = failure.category === 'input' ? 'invalid_input' : failure.category;
     value.summary = failure.message;
     value.error = { category: failure.category, code: failure.code, message: failure.message };
+    applyIdentityFailureDisclosure(value, error);
     if (error instanceof ProcessFlowNameAdmissionError) {
       value.summary = error.message;
       value.error.message = error.message;

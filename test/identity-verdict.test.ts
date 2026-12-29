@@ -583,6 +583,26 @@ test('original-attempt no-replay recovery restores admission evidence accurately
   assert.equal(sameAttempt.matchesCurrentIntent, true);
   assert.equal(sameAttempt.requestId, 'req-recover-verdict');
 
+  // Different requestId with SAME content but DIFFERENT verdict (reuse instead of distinct) NEVER promotes original distinct admission!
+  const reuseVerdict = makeReuseVerdict('flow', preflight);
+  const diffVerdictNewReq = await executeDatasetWrite(
+    'flow',
+    'create',
+    {
+      ...request,
+      requestId: 'req-recover-diff-verdict',
+      identityVerdict: reuseVerdict,
+    },
+    false,
+    ports,
+    { requireIdentityVerdict: true, now: () => reviewedAt },
+  );
+  assert.equal(diffVerdictNewReq.status, 'unknown');
+  assert.equal('identityAdmission' in diffVerdictNewReq.data, false);
+  const diffVerdictAttempt = diffVerdictNewReq.data.originalAttempt as JsonObject;
+  assert.equal(diffVerdictAttempt.matchesCurrentIntent, false);
+  assert.deepEqual(diffVerdictAttempt.identityAdmission, first.data.identityAdmission);
+
   // Different requestId with DIFFERENT content (Waste Flow for same UUID/version) NEVER attaches Product Flow admission as current admission
   const wasteConflict = makeFlow(productFlowId, version, 'Waste flow', 'Unreviewed waste flow');
   const diffContentNewReq = await executeDatasetWrite(

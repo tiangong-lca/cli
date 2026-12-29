@@ -1,11 +1,33 @@
-import type { JsonObject } from '../../application/dataset-types.js';
+import { isObject, type JsonObject } from '../../application/dataset-types.js';
 import {
   buildIdentityPreflight,
   buildIdentityVerdict,
   type IdentityAdmissionDatasetType,
 } from '../../application/identity-verdict.js';
 import { shellArgument } from '../../shared/command-continuation.js';
-import type { CommandResult } from '../../shared/command-result.js';
+import { CommandInputError, type CommandResult } from '../../shared/command-result.js';
+
+export function applyIdentityFailureDisclosure(value: CommandResult, error: unknown): void {
+  if (
+    error instanceof CommandInputError &&
+    'details' in error &&
+    isObject(error.details) &&
+    error.details.partialSearchDisclosed === true
+  ) {
+    const coverage = error.details.searchCoverage as JsonObject;
+    value.data.details = error.details;
+    value.completeness = {
+      scope: coverage.scope,
+      returned: coverage.returned,
+      total: coverage.total,
+      truncated: coverage.truncated,
+      sufficientForAdmission: coverage.sufficientForAdmission,
+      completeCatalogueSearched: false,
+      globalAbsenceProven: false,
+      checkedInputsOnly: true,
+    };
+  }
+}
 
 export function applyIdentityPreflightAction(
   type: IdentityAdmissionDatasetType,

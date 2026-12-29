@@ -155,6 +155,20 @@ test('strict structural and input validation covers malformed fields, timestamps
     () => makePreflight('flow', flow, { searchCoverage: makeCoverage({ returned: 1 }) }),
     'IDENTITY_INPUT_INVALID',
   );
+  // Unaccounted search results (returned > candidates.length) fail closed and can never produce clear_in_checked_scope
+  expectCode(
+    () =>
+      makePreflight('flow', flow, {
+        candidates: [],
+        searchCoverage: makeCoverage({
+          returned: 1,
+          total: 1,
+          truncated: false,
+          sufficientForAdmission: true,
+        }),
+      }),
+    'IDENTITY_INPUT_INVALID',
+  );
   expectCode(
     () => makePreflight('flow', flow, { searchCoverage: makeCoverage({ total: 1 }) }),
     'IDENTITY_INPUT_INVALID',
@@ -330,6 +344,7 @@ test('strict structural and input validation covers malformed fields, timestamps
   assert.equal(alreadySortedSameId.candidateSetDigest, sameIdTwoVersions.candidateSetDigest);
   const contentOnlyPreflight = makePreflight('flow', flow, {
     candidates: [{ id: candidateAId, version, stateCode: 100, content: candDoc, summary: 'doc' }],
+    searchCoverage: makeCoverage({ returned: 1 }),
   });
   assert.equal(contentOnlyPreflight.candidates[0]!.contentDigest, contentDigest(candDoc));
 
@@ -511,6 +526,12 @@ test('strict structural and input validation covers malformed fields, timestamps
       (err: unknown) => err instanceof Error && 'code' in err && err.code === code,
       `expected ${code}`,
     );
+
+  // Verdict-backed create rejects whitespace-padded or non-lowercase top-level UUID/version/origin inputs
+  await rejectCreate({ id: ` ${productFlowId} `, identityVerdict: verdict });
+  await rejectCreate({ expectedActor: ` ${actor} `, identityVerdict: verdict });
+  await rejectCreate({ version: ` ${version} `, identityVerdict: verdict });
+  await rejectCreate({ expectedEnvironment: ` ${environment} `, identityVerdict: verdict });
 
   await rejectCreate({ allowPreauthorizedAgentProfile: 'true' });
   await rejectCreate({ identityPreflight: { ...preflight, schemaVersion: 'v0' } });

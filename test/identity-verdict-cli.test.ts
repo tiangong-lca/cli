@@ -415,6 +415,69 @@ test('CLI commands expose type-scoped help, human and JSON admission rendering, 
   assert.equal(insuffCreateHuman.exitCode, 1);
   assert.match(insuffCreateHuman.stdout, /completeCatalogueSearched=false/u);
 
+  // identity-verdict CLI refusal on insufficient_search preserves bounded-search completeness & disclosure
+  const insuffVerdictReq = path.join(dir, 'insuff-verdict-req.json');
+  writeFileSync(
+    insuffVerdictReq,
+    JSON.stringify({
+      preflight: insuffPreflightArtifact,
+      decision: 'distinct',
+      reviewer: { kind: 'human', reviewerId: 'reviewer-cli', reviewedAt },
+      candidateDispositions: [],
+      partialSearchAcknowledgment: 'Bounded search acknowledged.',
+    }),
+  );
+  const insuffVerdictJson = await runDatasetCommand(
+    ['flow', 'identity-verdict', '--input', insuffVerdictReq, '--json'],
+    makeCliPorts({}, () => reviewedAt),
+  );
+  assert.equal(insuffVerdictJson.exitCode, 1);
+  const insuffVerdictParsed = JSON.parse(insuffVerdictJson.stdout);
+  assert.equal(insuffVerdictParsed.error.code, 'IDENTITY_SEARCH_INSUFFICIENT');
+  assert.equal(insuffVerdictParsed.completeness.completeCatalogueSearched, false);
+  assert.equal(insuffVerdictParsed.completeness.globalAbsenceProven, false);
+  assert.match(insuffVerdictParsed.summary, /completeCatalogueSearched=false/u);
+
+  // create --dry-run --require-identity-verdict with unreviewed manual_review preflight OR no preflight preserves bounded-search disclosure in JSON + human
+  const reqVerdictManualJson = await runDatasetCommand(
+    [
+      'flow',
+      'create',
+      '--input',
+      manualRefusalInput,
+      '--dry-run',
+      '--require-identity-verdict',
+      '--json',
+    ],
+    makeCliPorts({ mutate: mutateWithFixedClock }, () => reviewedAt),
+  );
+  assert.equal(reqVerdictManualJson.exitCode, 1);
+  const reqVerdictManualParsed = JSON.parse(reqVerdictManualJson.stdout);
+  assert.equal(reqVerdictManualParsed.error.code, 'IDENTITY_VERDICT_REQUIRED');
+  assert.equal(reqVerdictManualParsed.completeness.completeCatalogueSearched, false);
+  assert.equal(reqVerdictManualParsed.completeness.globalAbsenceProven, false);
+  assert.match(reqVerdictManualParsed.summary, /completeCatalogueSearched=false/u);
+
+  const noPreflightInput = path.join(dir, 'no-preflight-create.json');
+  writeFileSync(
+    noPreflightInput,
+    JSON.stringify({
+      id: productFlowId,
+      version,
+      content: flow,
+      requestId: 'cli-no-preflight-req',
+      expectedActor: actor,
+      expectedEnvironment: environment,
+    }),
+  );
+  const noPreflightHuman = await runDatasetCommand(
+    ['flow', 'create', '--input', noPreflightInput, '--dry-run', '--require-identity-verdict'],
+    makeCliPorts({ mutate: mutateWithFixedClock }, () => reviewedAt),
+  );
+  assert.equal(noPreflightHuman.exitCode, 1);
+  assert.match(noPreflightHuman.stdout, /completeCatalogueSearched=false/u);
+  assert.match(noPreflightHuman.stdout, /globalAbsenceProven=false/u);
+
   const agentVerdictArtifact = JSON.parse(
     (
       await runDatasetCommand(
@@ -575,6 +638,8 @@ test('dataset batch-apply explicitly discloses and rejects unsupported identity-
     { extraData: { identityVerdict: verdict } },
     { extraData: { nested: { skipIdentityCheck: true } } },
     { extraData: { list: ['ok', { admission: 'passed' }] } },
+    { extraData: { list: [[{ skipIdentityCheck: true }]] } },
+    { extraData: { list: [[[{ identityVerdict: verdict }]]] } },
   ]) {
     await assert.rejects(
       executeDatasetBatchApply(
@@ -614,7 +679,7 @@ test('dataset batch-apply explicitly discloses and rejects unsupported identity-
           type: 'flow',
           operation: 'create',
           content: flow,
-          extraData: { notes: ['ok', { source: 'manual' }] },
+          extraData: { notes: ['ok', [{ source: 'manual' }]] },
         },
       ],
       concurrency: 1,
