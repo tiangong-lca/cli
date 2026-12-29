@@ -238,6 +238,8 @@ test('evaluateWithWait handles visibility grace, waits on latest in-flight, and 
   assert.equal(shouldBlockRelease({ status: 'failed' }, { failOnFailedGate: true }), true);
   assert.equal(shouldBlockRelease({ status: 'api_error' }, { failOnApiError: true }), true);
   assert.equal(shouldBlockRelease({ status: 'timeout' }, { failOnTimeout: true }), true);
+  assert.equal(shouldBlockRelease({ status: 'invalid' }, {}), true);
+  assert.equal(shouldBlockRelease({ status: 'absent' }, { failOnAbsent: true }), true);
   assert.equal(
     shouldBlockRelease(
       { status: 'absent' },
@@ -254,9 +256,12 @@ test('evaluateWithWait handles visibility grace, waits on latest in-flight, and 
   assert.match(tagYml, /--event push/u);
   assert.match(tagYml, /--branch main/u);
   assert.match(tagYml, /--fail-on-failed-gate/u);
+  assert.doesNotMatch(tagYml, /^    env:\n      GH_TOKEN:/mu);
   assert.match(pubYml, /--event push/u);
   assert.match(pubYml, /--branch main/u);
   assert.match(pubYml, /--fail-on-failed-gate/u);
   assert.match(pubYml, /--fail-on-api-error/u);
   assert.match(pubYml, /--fail-on-timeout/u);
+  assert.match(pubYml, /--fail-on-absent/u);
+  assert.doesNotMatch(pubYml, /pnpm run prepush:gate/u);
 });

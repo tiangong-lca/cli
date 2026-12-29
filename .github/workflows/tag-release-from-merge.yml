@@ -80,8 +80,6 @@ jobs:
 
 
     runs-on: ubuntu-latest
-    env:
-      GH_TOKEN: ${{ secrets.TIANGONG_CLI_RELEASE_AUTOMATION_TOKEN }}
 
     steps:
       - name: Check out repository
@@ -128,6 +126,8 @@ jobs:
           cache: true
 
       - name: Validate automation token
+        env:
+          GH_TOKEN: ${{ secrets.TIANGONG_CLI_RELEASE_AUTOMATION_TOKEN }}
         run: |
           if [ -z "$GH_TOKEN" ]; then
             echo "error: missing TIANGONG_CLI_RELEASE_AUTOMATION_TOKEN secret" >&2
@@ -159,6 +159,7 @@ jobs:
 
       - name: Create release tag
         env:
+          GH_TOKEN: ${{ secrets.TIANGONG_CLI_RELEASE_AUTOMATION_TOKEN }}
           TAG_NAME: ${{ needs.release-context.outputs.cli_tag }}
           TARGET_SHA: ${{ github.sha }}
         run: |
