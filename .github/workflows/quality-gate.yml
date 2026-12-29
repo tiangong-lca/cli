@@ -46,8 +46,9 @@ jobs:
         ) && fromJSON(format('["self-hosted","tg-cli-{0}-{1}","tg-run-{2}-{3}"]', matrix.platform, matrix.arch, github.run_id, github.run_attempt))
         || matrix.os
       }}
+    timeout-minutes: 30
     strategy:
-      fail-fast: ${{ github.actor == 'dependabot[bot]' }}
+      fail-fast: ${{ github.actor == 'dependabot[bot]' || github.event.pull_request.user.login == 'dependabot[bot]' }}
       matrix:
         include:
           - os: ubuntu-latest

@@ -21,6 +21,7 @@ jobs:
       cli_tag: ${{ steps.release.outputs.cli_tag }}
       cli_version: ${{ steps.release.outputs.cli_version }}
       exact_sha_gate_passed: ${{ steps.exact_gate.outputs.exact_sha_gate_passed }}
+      exact_sha_gate_status: ${{ steps.exact_gate.outputs.exact_sha_gate_status }}
 
     steps:
       - name: Check out repository
@@ -55,8 +56,11 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --workflow quality-gate.yml \
             --sha "$GITHUB_SHA" \
+            --event push \
+            --branch main \
             --wait-seconds 480 \
             --poll-interval 15 \
+            --fail-on-failed-gate \
             --require-job "quality-gate (ubuntu-latest / x64)" \
             --require-job "quality-gate (windows-latest / x64)" \
             --require-job "quality-gate (macos-latest / arm64)" \
