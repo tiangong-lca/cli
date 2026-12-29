@@ -1,5 +1,6 @@
 import {
   assertProcessFlowNameWriteAdmission,
+  resolveConfiguredFlowLookupConcurrency,
   suppliedFlowNameEvidence,
 } from '../validation/process-flow-reference-names.js';
 import { assertProcessAllocationWriteAdmission } from '../validation/process-allocation-write-admission.js';
@@ -34,6 +35,7 @@ export type DatasetCommandTransport = {
   getAccessToken?: () => Promise<string>;
   fetchImpl: FetchLike;
   timeoutMs: number;
+  flowLookupConcurrency?: number;
 };
 
 export async function resolveTransportAccessToken(
@@ -186,7 +188,8 @@ export async function resolveDatasetCommandTransport(options: {
   fetchImpl: FetchLike;
   timeoutMs: number;
 }): Promise<DatasetCommandTransport> {
-  return buildDatasetCommandTransport({
+  const flowLookupConcurrency = resolveConfiguredFlowLookupConcurrency(options.env);
+  const transport = await buildDatasetCommandTransport({
     runtime: createSupabaseDataRuntime({
       runtime: requireSupabaseRestRuntime(options.env),
       fetchImpl: options.fetchImpl,
@@ -195,6 +198,7 @@ export async function resolveDatasetCommandTransport(options: {
     fetchImpl: options.fetchImpl,
     timeoutMs: options.timeoutMs,
   });
+  return { ...transport, flowLookupConcurrency };
 }
 
 async function assertProcessWriteAdmission(options: {
@@ -204,13 +208,20 @@ async function assertProcessWriteAdmission(options: {
 }) {
   const context = semanticContextFromInput(options.extraData);
   const accessToken = await resolveTransportAccessToken(options.transport);
-  const { functionsBaseUrl: apiBaseUrl, publishableKey, fetchImpl, timeoutMs } = options.transport;
+  const {
+    functionsBaseUrl: apiBaseUrl,
+    publishableKey,
+    fetchImpl,
+    timeoutMs,
+    flowLookupConcurrency,
+  } = options.transport;
   const currentFlowEvidence = await assertProcessFlowNameWriteAdmission(
     [options.payload],
     {
       runtime: { apiBaseUrl, publishableKey, getAccessToken: async () => accessToken },
       fetchImpl,
       timeoutMs,
+      concurrency: flowLookupConcurrency,
     },
     suppliedFlowNameEvidence(context.flow_documents ?? []),
   );

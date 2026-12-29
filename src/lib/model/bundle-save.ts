@@ -1,4 +1,7 @@
-import { assertProcessFlowNameWriteAdmission } from '../validation/process-flow-reference-names.js';
+import {
+  assertProcessFlowNameWriteAdmission,
+  resolveConfiguredFlowLookupConcurrency,
+} from '../validation/process-flow-reference-names.js';
 // data-api-relations: lifecyclemodels
 import { CliError } from '../../shared/errors.js';
 import type { FetchLike } from '../transport/http.js';
@@ -494,6 +497,7 @@ async function invokeSaveLifecyclemodelBundle(options: {
     runtime: { ...runtime, getAccessToken: async () => accessToken },
     fetchImpl: options.fetchImpl,
     timeoutMs: options.timeoutMs,
+    concurrency: resolveConfiguredFlowLookupConcurrency(options.env),
   });
   const url = `${deriveSupabaseFunctionsBaseUrl(runtime.apiBaseUrl)}/save_lifecycle_model_bundle`;
   const response = await options.fetchImpl(url, {

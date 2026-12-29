@@ -31,7 +31,7 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-29
-lastReviewedCommit: 50f65a5cdfc4d4bec16cf10e652e66755f0c49a0
+lastReviewedCommit: a7967bb17260df420bc8fd30ebe3ebf4f3b5a8d6
 lastReviewedNote: 'Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows and added fail-closed exact-SHA release gate deduplication.'
 related:
   - ../../AGENTS.md
@@ -284,6 +284,6 @@ The report bundles its cover and logo under `assets/report/`. The Model viewer l
 
 ### Process exchange Flow names
 
-`process-flow-reference-names.ts` adapts the pinned SDK's `tidas.process-flow-reference-name.v1` API. Local Process business validation uses explicit Flow documents. References validation reads each exact UUID and version under the caller's identity. Reports bind coverage and diagnostics to candidate and evidence hashes. Deduplication applies to document reads, and each exchange retains its own result.
+`process-flow-reference-names.ts` adapts the pinned SDK's `tidas.process-flow-reference-name.v1` API. Local Process business validation uses explicit Flow documents. References validation and final create/save/maintenance/bundle admissions read each exact UUID and version with PostgREST retries disabled (`.retry(false)`), a bounded worker pool (default concurrency `6`, configurable `1..20` via `TIANGONG_LCA_FLOW_LOOKUP_CONCURRENCY`), `refreshOnStatuses: [401]` (so `403` permission denials fail closed without OAuth replay), bounded transient-only exponential backoff retry (up to `2` retries on transient transport errors, `408`, `429`, `5xx`, or `400/57014`, keeping non-transient `4xx`/`42501`, `404` arrays, permanent TLS/abort errors, malformed `200` replies, and OAuth/access-token `CliError`s fail-closed on attempt 1 while aborting surviving workers on fatal auth errors), and per-failure `attempts` reporting. Pre-dispatch write failures in `dataset-write.ts` explicitly emit `stage: "preflight"`, `dispatched: false`, and `acknowledged: false` without creating an `unknown` journal entry. Reports bind coverage and diagnostics to candidate and evidence hashes. Deduplication applies to document reads, and each exchange retains its own result.
 
 The create/save transport, ordinary maintenance save and any bundle-supplied Process mutations check the final candidate before dispatch. A bundle checks all supplied Process candidates before its first mutation. Typed Model draft save submits an empty Process mutation list. Model calculation and derivative rebuild use existing inputs or projections. New resulting-Process artifacts compose descriptions with the SDK from explicit local documents or exact remote evidence. An unresolved artifact remains available for inspection and requires complete Flow evidence before it can qualify.

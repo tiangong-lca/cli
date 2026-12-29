@@ -32,7 +32,7 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-29
-lastReviewedCommit: 50f65a5cdfc4d4bec16cf10e652e66755f0c49a0
+lastReviewedCommit: a7967bb17260df420bc8fd30ebe3ebf4f3b5a8d6
 lastReviewedNote: 'Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows and added fail-closed exact-SHA release gate deduplication.'
 related:
   - ../../AGENTS.md
@@ -208,7 +208,7 @@ The annual-volume suite exercises both Platform projections through real schema/
 
 ### Process exchange Flow names
 
-Run the public Process validation and create/save commands against controlled transport evidence for a Process with no allocation and multiple references to the same Flow. Confirm an incorrect later occurrence reports its exact path and sends zero mutation requests. Check a valid Process spanning exact versions, missing or conflicting Flow evidence, ordinary maintenance and a multi-Process bundle that refuses before submission. Verify Model generation composes the selected Flow names and conserves quantities; a local build with missing documents must report unresolved qualification. The packed and installed CLI must resolve the published SDK name profile.
+Run the public Process validation and create/save commands against controlled transport evidence for a Process with no allocation and multiple references to the same Flow. Confirm an incorrect later occurrence reports its exact path and sends zero mutation requests. Check a valid Process spanning exact versions, missing or conflicting Flow evidence, ordinary maintenance and a multi-Process bundle that refuses before submission. Verify `.retry(false)` single-attempt ownership, transient-only bounded exponential-backoff retry (`408`/`429`/`5xx`/`400+57014`/transient transport), immediate fail-closed behavior with zero OAuth replay on `403`/`42501`, `404` arrays/body-reset, permanent TLS/abort errors, malformed `200` replies, and fatal auth worker cancellation, bounded lookup concurrency propagation (default `6`, configurable `1..20`) across validation and final write admissions, and explicit pre-dispatch zero-write evidence (`stage: "preflight"`, `dispatched: false`, `acknowledged: false`) without creating an `unknown` mutation journal. Verify Model generation composes the selected Flow names and conserves quantities; a local build with missing documents must report unresolved qualification. The packed and installed CLI must resolve the published SDK name profile.
 
 `test/lifecyclemodel-input-guards.test.ts` must cover local filename/body UUID and version disagreement and missing local body version; retain the remote fallback tests in `test/lifecyclemodel-resulting-process.test.ts`. Connection cases must cover both declarations, Flow-version checks independent of Process versions, omitted legacy fields, disabled factor-zero edges, same-Flow dual dominance, and actionable rejection of schema-valid different-Flow mappings. Quantity cases must cover conflicts in allocated and unallocated active groups, variable-referenced exchanges requiring evaluated static inventory, and unused mathematical metadata remaining admissible. Retain successful static projection and existing exact-basis cancellation regressions.
 

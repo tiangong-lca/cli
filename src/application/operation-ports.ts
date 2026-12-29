@@ -9,6 +9,7 @@ export type MutationDiagnostic = {
 
 export type MutationEvidence = {
   stage: 'preflight' | 'dispatch' | 'readback';
+  dispatched: boolean;
   acknowledged: boolean;
   acknowledgement?: Record<string, unknown>;
   diagnostic?: MutationDiagnostic;

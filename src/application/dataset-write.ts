@@ -141,6 +141,7 @@ export async function executeDatasetWrite(
   let previousGraph: Record<string, unknown> | undefined;
   let evidence: MutationEvidence = {
     stage: 'preflight',
+    dispatched: false,
     acknowledged: false,
     readback: { available: false, contentMatchesIntent: false },
   };
@@ -276,6 +277,7 @@ export async function executeDatasetWrite(
         const current = await lookup().catch(() => null);
         evidence = {
           stage: evidence.stage ?? 'dispatch',
+          dispatched: true,
           acknowledged: evidence.acknowledged ?? false,
           ...(evidence.acknowledgement ? { acknowledgement: evidence.acknowledgement } : {}),
           ...(evidence.diagnostic ? { diagnostic: evidence.diagnostic } : {}),
@@ -291,6 +293,7 @@ export async function executeDatasetWrite(
         const record = unresolved.record;
         evidence = {
           stage: (record.stage as MutationEvidence['stage'] | undefined) ?? 'dispatch',
+          dispatched: true,
           acknowledged: record.acknowledged === true,
           ...(record.acknowledgement
             ? { acknowledgement: record.acknowledgement as JsonObject }
@@ -308,6 +311,7 @@ export async function executeDatasetWrite(
       let readbackAttempted = false;
       const beforeDispatch = () => {
         evidence.stage = 'dispatch';
+        evidence.dispatched = true;
         persist('dispatched');
         dispatched = true;
       };
@@ -377,6 +381,7 @@ export async function executeDatasetWrite(
       } catch (error) {
         if (!dispatched) {
           evidence.stage = 'preflight';
+          evidence.dispatched = false;
           failed(error);
           return value;
         }

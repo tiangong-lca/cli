@@ -1,4 +1,7 @@
-import { assertProcessFlowNameWriteAdmission } from '../validation/process-flow-reference-names.js';
+import {
+  assertProcessFlowNameWriteAdmission,
+  resolveConfiguredFlowLookupConcurrency,
+} from '../validation/process-flow-reference-names.js';
 // data-api-relations: contacts, flowproperties, flows, lciamethods, lifecyclemodels, processes, sources, unitgroups
 import { CliError } from '../../shared/errors.js';
 import { assertFlowReferencePropertyWriteAdmission } from '../validation/flow-reference-properties.js';
@@ -48,6 +51,7 @@ export type DatasetMaintenanceRemoteContext = {
   };
   fetch_impl: FetchLike;
   timeout_ms: number;
+  flow_lookup_concurrency?: number;
   refresh_access_token?: (failedAccessToken?: string) => Promise<string>;
   token_expires_at?: number | null;
   now?: () => Date;
@@ -332,6 +336,7 @@ export async function resolveMaintenanceRemoteContext(options: {
     },
     fetch_impl: options.fetchImpl,
     timeout_ms: timeoutMs,
+    flow_lookup_concurrency: resolveConfiguredFlowLookupConcurrency(options.env),
     token_expires_at: partialContext.token_expires_at,
     ...(options.now ? { now: () => options.now! } : {}),
     ...(refreshAccessToken
@@ -578,6 +583,7 @@ export async function saveDraftMaintenanceRow(options: {
       },
       fetchImpl: context.fetch_impl,
       timeoutMs: context.timeout_ms,
+      concurrency: context.flow_lookup_concurrency,
     });
   }
   return invokeMaintenanceRpc({
