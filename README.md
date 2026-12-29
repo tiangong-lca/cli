@@ -39,7 +39,7 @@ tiangong-lca --help --json
 | 范围 | 当前状态 |
 | --- | --- |
 | 环境与认证 | `doctor` 提供本地诊断及显式在线健康检查；Auth 返回统一上下文，并保留原始身份/会话回执。`runtime` 保留独立运行协议。 |
-| Dataset 查询与内容处理 | 八种对象按能力表提供类型入口；包含契约、精确读取、分页、引用清单、校验、离线 Source 引用比较（`dataset source compare`）及可编辑对象的本地处理。 |
+| Dataset 查询与内容处理 | 八种对象按能力表提供类型入口；包含契约、精确读取、分页、引用清单、校验、离线 Source 引用比较（`dataset source compare`）、离线结构化清单诊断（`dataset process | flow triage`及`validate --inventory-triage`）及可编辑对象的本地处理。 |
 | Dataset 写入与 Review | 适配现有业务服务：七类对象（`flow`/`process`/`model`/`source`/`contact`/`flowproperty`/`unitgroup`）支持分离的 `create`/`save` 与（除 `model` 外的）草稿 `delete`；`lciamethod` 保持只读；五类可审核对象支持关联审核提交、服务端能力发现（`review capabilities`）、对齐 Web `v6` 队列的只读列表（`review list --role ... --queue ...`）、审核闭包与审稿人脱敏负载查询（`review package` / `review workload`）、受修订号与待审状态保护的草稿保存（`review draft save`）以及保留兼容的 `review comment` / `review decide`。服务边界见下文。 |
 | Model 结果生成 | `build-resulting-process` 为主命令，`aggregate` 为同实现别名；显式输入生成候选，不自动写入。 |
 | Model 结果组 | `result-group` 在支持的服务上读取、计算并保存完整结果组，也可查询原保存操作。 |
@@ -81,7 +81,7 @@ tiangong-lca dataset batch-apply --manifest ./ops.jsonl --concurrency 4 --checkp
 
 `get` 必须显式选择精确版本或 `latest`，精确版本不存在时不回退。`--output` 保存完整内容，默认拒绝覆盖已有文件。未指定输出文件时 JSON 包含完整内容；人类输出只呈现摘要。
 
-`validate` 接收单个规范对象内容，复用现有结构、业务、多语言和适用分配检查；显式 `--checks references` 执行现有远程精确引用准入校验。离线 `dataset process admit` 零网络评估单个文件或目录的 schema、内容卫生、对照 `--reference-documents` 的 Flow 名称准入、批内重复 `(id, version)` 冲突及年度量，并在一份汇总报告中列出全部发现（准入失败时仍会写出 `--output` 报告并返回退出码 1）；显式传入 `--allow-unknown-annual` 时对 `annualSupplyOrProductionVolume: []` 启用 `process-metadata-unknown-annual.v1`（输出诚实的 `ruleVerification: false` 且不虚构数值），未传入时保持默认严格校验不变。单进程 `dataset batch-apply --manifest` 在保持连接复用的单一 Node 进程内按清单执行 `create`/`save`/`delete`，提供加锁的可恢复私有 checkpoint（跳过已完成项、阻断未知派发项及同目标后续操作，并按需刷新 OAuth 令牌）、普通对象 `save` 服务端 CAS 与 Model `save` 写前内容比对及原有 `json_tg` 元数据保留，以及可选 `--readback` 写后核验。报告区分实际检查与未覆盖的科学适用性和跨对象定量一致性。LCIA Method 仅支持契约和 schema 校验。
+`validate` 接收单个规范对象内容，复用现有结构、业务、多语言和适用分配检查；显式 `--checks references` 执行现有远程精确引用准入校验；Process 与 Flow 还支持只读 `--inventory-triage`（直接消费 `@tiangong-lca/tidas-sdk` 的 `inventory_triage.v1` 诊断而不改变原有 schema/business 状态），以及独立入口 `dataset process|flow triage`（默认只读无写入，仅在显式 `--apply` 且全部 JSON-Pointer 前像原子验证通过后于本地候选副本上应用确定性修复提示，绝不远程保存）。离线 `dataset process admit` 零网络评估单个文件或目录的 schema、内容卫生、对照 `--reference-documents` 的 Flow 名称准入、批内重复 `(id, version)` 冲突及年度量，并在一份汇总报告中列出全部发现（准入失败时仍会写出 `--output` 报告并返回退出码 1）；显式传入 `--allow-unknown-annual` 时对 `annualSupplyOrProductionVolume: []` 启用 `process-metadata-unknown-annual.v1`（输出诚实的 `ruleVerification: false` 且不虚构数值），未传入时保持默认严格校验不变。单进程 `dataset batch-apply --manifest` 在保持连接复用的单一 Node 进程内按清单执行 `create`/`save`/`delete`，提供加锁的可恢复私有 checkpoint（跳过已完成项、阻断未知派发项及同目标后续操作，并按需刷新 OAuth 令牌）、普通对象 `save` 服务端 CAS 与 Model `save` 写前内容比对及原有 `json_tg` 元数据保留，以及可选 `--readback` 写后核验。报告区分实际检查与未覆盖的科学适用性和跨对象定量一致性。LCIA Method 仅支持契约和 schema 校验。
 
 Flow 业务校验按声明的内部 ID 唯一定位参考属性，要求所有属性因子为有限正数、参考因子精确等于十进制 1。`create/save` 在派发前执行相同检查；校验只报告具体字段问题，不自动归一化或修改数据。详见 [Flow 约束](docs/interfaces/datasets/flows.md#业务约束)。
 

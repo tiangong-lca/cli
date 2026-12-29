@@ -56,8 +56,9 @@ export const flags: Record<CanonicalDatasetAction, string[]> = {
   search: ['query', 'state', 'scope', 'limit'],
   contract: ['include'],
   'list-references': ['id', 'version', 'input', 'limit', 'cursor'],
-  validate: ['input', 'checks', 'reference-documents'],
+  validate: ['input', 'checks', 'reference-documents', 'inventory-triage'],
   admit: ['input', 'reference-documents', 'allow-unknown-annual'],
+  triage: ['input', 'apply'],
   diff: ['input'],
   patch: ['input'],
   'translations extract': ['input'],
@@ -115,7 +116,9 @@ export const requestShapes: Partial<Record<CanonicalDatasetAction, unknown>> = {
   validate: {
     content: 'canonical dataset JSON in --input',
     referenceDocuments:
-      'optional --reference-documents JSON object {documents: [...]} of exact Flow documents for exchange-name and allocation semantic checks, plus FlowProperty/UnitGroup documents for annual evidence',
+      'optional --reference-documents JSON object {documents: [...]} of exact Flow documents for exchange-name and allocation semantic checks, FlowProperty/UnitGroup documents for annual evidence, and optional inventory-triage context when --inventory-triage is set',
+    inventoryTriage:
+      'optional --inventory-triage flag (process/flow) attaching read-only inventory_triage.v1 from @tiangong-lca/tidas-sdk without altering schema/business status',
   },
   admit: {
     input: 'single Process JSON/JSONL file or directory of Process JSON/JSONL files',
@@ -123,6 +126,14 @@ export const requestShapes: Partial<Record<CanonicalDatasetAction, unknown>> = {
       'optional --reference-documents JSON file or directory of exact Flow, FlowProperty, and UnitGroup documents',
     allowUnknownAnnual:
       'optional --allow-unknown-annual opt-in for process-metadata-unknown-annual.v1 (annualSupplyOrProductionVolume: [], emits ruleVerification: false without fabricating quantities)',
+  },
+  triage: {
+    normalized:
+      'normalized InventoryTriageInput matching @tiangong-lca/tidas-sdk analyzeInventoryTriage (read-only; mutually exclusive with document)',
+    document:
+      'raw canonical TIDAS Process or Flow JSON document with optional referenceDocuments, activity, boundary, numberOfItemsReference, standardAirFlowDocuments, characterizedDirections, and otherFlowUses',
+    apply:
+      'optional --apply flag (requires document) to apply deterministic_fix_hint operations locally after verifying every JSON-Pointer preimage atomically; never saves remotely',
   },
   create: {
     id: 'UUID',
@@ -256,6 +267,8 @@ function actionExample(type: DatasetType, action: CanonicalDatasetAction): strin
       return `${command} --input ./processes --reference-documents ./references.json --json`;
     case 'compare':
       return `${command} --input comparison-request.json --json`;
+    case 'triage':
+      return `${command} --input triage-request.json --json`;
     case 'create':
     case 'save':
     case 'delete':
@@ -300,23 +313,27 @@ export function help(type: DatasetType, action?: CanonicalDatasetAction) {
         ? 'Read one visible Source version and its authorized ../external_docs/ files. Create a new directory only on complete success. data.files lists source_uri, path, bytes, sha256 and content_type. External links and redirects are refused.'
         : action === 'compare'
           ? 'Strictly offline and read-only. Compares a proposed canonical Source against supplied candidate versions, reporting normalized identifier equivalence, own vs cited vs ambiguous roles, edition differences, bibliographic conflicts, attachment diffs, and bounded coverage without selecting a winner or mutating datasets.'
-          : action === 'result-group'
-            ? 'Inspect and recover are read-only. Save computes and persists one exact Model and its complete result group using the guarded service.'
-            : 'Reads and local processing do not save, review or publish datasets. Mutations are explicit.',
+          : action === 'triage'
+            ? 'Strictly local inventory_triage.v1 diagnostics powered by @tiangong-lca/tidas-sdk. Default mode is read-only and performs no save. Explicit --apply mutates only a local candidate copy after all preimages verify atomically and never saves remotely.'
+            : action === 'result-group'
+              ? 'Inspect and recover are read-only. Save computes and persists one exact Model and its complete result group using the guarded service.'
+              : 'Reads and local processing do not save, review or publish datasets. Mutations are explicit.',
     defaults:
       action === 'validate'
         ? { checks: type === 'lciamethod' ? ['schema'] : ['schema', 'business'] }
         : action === 'admit'
           ? { allowUnknownAnnual: false }
-          : action === 'search'
-            ? { limit: 20, scope: 'current-user' }
-            : action && ['list', 'versions', 'list-references'].includes(action)
-              ? { limit: 20 }
-              : action === 'statistics'
-                ? { scope: 'visible', groupBy: ['state'], maxRows: 10000 }
-                : action && ['create', 'save', 'delete', 'upload-attachments'].includes(action)
-                  ? { dryRun: false }
-                  : {},
+          : action === 'triage'
+            ? { apply: false }
+            : action === 'search'
+              ? { limit: 20, scope: 'current-user' }
+              : action && ['list', 'versions', 'list-references'].includes(action)
+                ? { limit: 20 }
+                : action === 'statistics'
+                  ? { scope: 'visible', groupBy: ['state'], maxRows: 10000 }
+                  : action && ['create', 'save', 'delete', 'upload-attachments'].includes(action)
+                    ? { dryRun: false }
+                    : {},
     limitations:
       action === 'calculate'
         ? [
@@ -350,9 +367,13 @@ export function help(type: DatasetType, action?: CanonicalDatasetAction) {
                       ? [
                           'Operates only on supplied canonical Source documents and declared bounded coverage metadata. Matches apply only to the exact compared candidate version and never transfer silently to other versions. Never claims absence outside the checked scope, selects a winner, merges records, or changes create semantics.',
                         ]
-                      : action && ['create', 'save', 'delete'].includes(action)
-                        ? ['Unavailable server protections fail explicitly before mutation.']
-                        : [],
+                      : action === 'triage'
+                        ? [
+                            'Delegates directly to @tiangong-lca/tidas-sdk inventory_triage.v1 so normalized inputs yield identical rule, state, evidence, and pointers across SDK and CLI. Explicit --apply requires raw document input and rejects stale references, missing paths, or preimage drift with zero writes.',
+                          ]
+                        : action && ['create', 'save', 'delete'].includes(action)
+                          ? ['Unavailable server protections fail explicitly before mutation.']
+                          : [],
     errors: {
       0: 'completed or accepted',
       1: 'business failure, partial/incomplete or unknown result',

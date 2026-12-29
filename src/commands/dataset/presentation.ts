@@ -57,7 +57,7 @@ export function comparisonSummary(report: JsonObject): JsonObject {
 }
 export function artifactSummary(data: JsonObject): JsonObject {
   const summary = { ...data };
-  for (const name of ['content', 'bundle', 'projection', 'graphs']) {
+  for (const name of ['content', 'document', 'bundle', 'projection', 'graphs']) {
     if (Object.hasOwn(summary, name)) {
       summary[`${name}Digest`] = contentDigest(summary[name]);
       delete summary[name];

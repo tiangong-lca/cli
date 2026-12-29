@@ -136,6 +136,7 @@ export type DatasetAction =
   | 'get-result'
   | 'admit'
   | 'compare'
+  | 'triage'
   | 'download-attachments'
   | 'upload-attachments';
 export type CanonicalDatasetAction = Exclude<DatasetAction, 'aggregate'>;
@@ -145,7 +146,8 @@ export type DatasetOperation = (
       action: 'graph' | 'build-resulting-process' | 'result-group' | 'prepare' | 'calculate';
     }
   | { type: 'source'; action: 'upload-attachments' }
-  | { type: 'process'; action: 'statistics' | 'results' | 'get-result' | 'admit' }
+  | { type: 'flow'; action: 'triage' }
+  | { type: 'process'; action: 'statistics' | 'results' | 'get-result' | 'admit' | 'triage' }
 ) & { request: JsonObject; inputPath: string };
 
 export type DatasetPorts = {
@@ -157,6 +159,7 @@ export type DatasetPorts = {
     content: JsonObject,
     checks: string[],
     referenceDocuments?: JsonObject[],
+    inventoryTriage?: JsonObject | boolean,
   ): Promise<JsonObject>;
   search(
     type: DatasetType,
@@ -198,7 +201,8 @@ export function actionsFor(type: DatasetType): DatasetAction[] {
       'prepare',
       'calculate',
     );
-  if (type === 'process') actions.push('admit', 'statistics', 'results', 'get-result');
+  if (type === 'flow') actions.push('triage');
+  if (type === 'process') actions.push('admit', 'triage', 'statistics', 'results', 'get-result');
   if (type === 'source') actions.push('compare', 'upload-attachments', 'download-attachments');
   return actions;
 }

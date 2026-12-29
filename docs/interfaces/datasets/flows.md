@@ -18,7 +18,8 @@ language: zh-CN
 | --- | --- |
 | `get` / `list` / `search` / `versions` | 读取或查找流及其明确版本。搜索返回候选，不自动认定等价。 |
 | `contract` | 获取流结构、分类和规则来源。 |
-| `validate` | 检查结构、参考属性及所选证据支持的单位和引用关系。 |
+| `validate` | 检查结构、参考属性及所选证据支持的单位和引用关系；可选 `--inventory-triage` 附加来自 `@tiangong-lca/tidas-sdk` 的只读 `inventory_triage.v1` 诊断而不改变原有校验状态。 |
+| `triage` | 严格本地运行 `@tiangong-lca/tidas-sdk` `inventory_triage.v1` 四态结构化诊断（如非基元流误挂毒性影响属性、同位素质量冲突等）；默认只读不写入，显式 `--apply` 仅在全部前像原子验证通过后修改本地副本且绝不远程保存。 |
 | `create` / `save` / `delete` | 创建新草稿、更新或删除精确的已有草稿，遵循共同前置条件。 |
 | `diff` / `patch` | 比较内容或应用明确本地修改，保留字段位置与来源。 |
 | `list-references` | 列出当前内容的出向数据集引用，包含类型、ID、版本及出现位置；不逐一查询引用目标。 |

@@ -15,7 +15,7 @@ checkPaths:
   - AGENTS.md
   - .docpact/config.yaml
 lastReviewedAt: 2026-12-29
-lastReviewedCommit: 0958fcd5546fac0704ab4b6962e62d5d45a47a61
+lastReviewedCommit: f265150d1aa5748f3594be787668007cc0811c88
 lastReviewedNote: 'Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows and added fail-closed exact-SHA release gate deduplication.'
 related:
   - ../AGENTS.md

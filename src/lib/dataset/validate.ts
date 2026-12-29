@@ -24,6 +24,13 @@ import {
 } from '../validation/tidas-sdk-validation.js';
 import { withOptionalReviewReportReference } from '../validation/tidas-review-report-optionality.js';
 import { buildDatasetValidationLayers, type DatasetValidationLayers } from './validation-layers.js';
+import {
+  analyzeInventoryTriage,
+  analyzeTidasInventoryTriage,
+  type InventoryTriageInput,
+  type InventoryTriageReport,
+  type TidasInventoryTriageRunOptions,
+} from '../validation/inventory-triage.js';
 
 type DatasetValidateType = 'auto' | DatasetKind;
 
@@ -44,6 +51,7 @@ export type DatasetValidateRowReport = {
   issues: DatasetValidateIssue[];
   payload_sha256?: string;
   validation_layers?: DatasetValidationLayers;
+  inventory_triage?: InventoryTriageReport;
   annual_volume?: ReturnType<typeof validateProcessPayload>['annual_volume'];
   allocation_semantics?: ReturnType<typeof validateProcessPayload>['allocation_semantics'];
   flow_reference_names?: ReturnType<typeof validateProcessPayload>['flow_reference_names'];
@@ -69,6 +77,9 @@ export type DatasetValidateReport = {
 };
 
 export type RunDatasetValidateOptions = {
+  /** Optional opt-in `inventory_triage.v1`: exact row-keyed normalized evidence or TIDAS adapter options. */
+  inventoryTriage?:
+    ReadonlyMap<number, InventoryTriageInput> | TidasInventoryTriageRunOptions | boolean;
   referenceDocuments?: readonly Record<string, unknown>[];
   flowDocuments?: readonly Record<string, unknown>[];
   inputPath: string;
@@ -403,13 +414,32 @@ export async function runDatasetValidate(
             ...suppliedFlowDocuments,
             ...(semanticContext.flow_documents ?? []),
           ]);
-    return validateRow(row, requestedType, options.schemas, {
+    const report = validateRow(row, requestedType, options.schemas, {
       ...semanticContext,
       reference_documents: options.referenceDocuments,
       ...(options.flowDocuments !== undefined || flowDocuments.length > 0
         ? { flow_documents: flowDocuments }
         : {}),
     });
+    if (options.inventoryTriage instanceof Map) {
+      const evidence = options.inventoryTriage.get(report.index);
+      if (
+        evidence &&
+        evidence.subject.kind === report.type &&
+        evidence.subject.id === report.id &&
+        evidence.subject.version === report.version
+      ) {
+        report.inventory_triage = analyzeInventoryTriage(evidence);
+      }
+    } else if (options.inventoryTriage && (report.type === 'process' || report.type === 'flow')) {
+      const extraOptions = isRecord(options.inventoryTriage) ? options.inventoryTriage : {};
+      report.inventory_triage = analyzeTidasInventoryTriage({
+        document: row.payload,
+        referenceDocuments: options.referenceDocuments,
+        ...extraOptions,
+      });
+    }
+    return report;
   });
   const invalidRows = reports.filter((row) => row.status === 'invalid');
   const files = buildFiles(options.outDir);

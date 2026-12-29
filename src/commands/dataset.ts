@@ -2,6 +2,7 @@ import {
   ProcessFlowNameAdmissionError,
   ProcessFlowNameLookupError,
 } from '../lib/validation/process-flow-reference-names.js';
+import { extractTidasTriageRunOptions } from '../lib/validation/inventory-triage.js';
 import { DatasetReadError } from '../adapters/dataset-read.js';
 import {
   type DatasetAction,
@@ -133,7 +134,15 @@ export async function runDatasetCommand(
           allowed.map((name) => [
             name,
             {
-              type: ['help', 'json', 'force', 'dry-run', 'allow-unknown-annual'].includes(name)
+              type: [
+                'help',
+                'json',
+                'force',
+                'dry-run',
+                'allow-unknown-annual',
+                'inventory-triage',
+                'apply',
+              ].includes(name)
                 ? 'boolean'
                 : 'string',
               ...(name === 'help' ? { short: 'h' } : {}),
@@ -647,33 +656,45 @@ export async function runDatasetCommand(
             'CHECKS_UNSUPPORTED',
             'LCIA Method currently supports schema checks only.',
           );
+        const inventoryTriageFlag = values['inventory-triage'] === true;
+        if (inventoryTriageFlag && type !== 'process' && type !== 'flow')
+          throw new CommandInputError(
+            'CAPABILITY_UNSUPPORTED',
+            '--inventory-triage is supported only for process and flow validation.',
+          );
         let referenceDocuments: JsonObject[] | undefined;
+        let inventoryTriageOption: JsonObject | boolean | undefined = inventoryTriageFlag
+          ? true
+          : undefined;
         if (values['reference-documents'] !== undefined) {
           if (values.output)
             assertSeparateCommandFiles(
               String(values.output),
               String(values['reference-documents']),
             );
-          const supplied = (
-            await readInput(text(values['reference-documents'], '--reference-documents'))
-          ).documents;
-          if (
-            type !== 'process' ||
-            !checks.includes('business') ||
-            !Array.isArray(supplied) ||
-            supplied.some((x) => !isObject(x))
-          )
+          const refPayload = await readInput(
+            text(values['reference-documents'], '--reference-documents'),
+          );
+          const supplied = refPayload.documents;
+          const allowedForRefs =
+            (type === 'process' && checks.includes('business')) || inventoryTriageFlag;
+          if (!allowedForRefs || !Array.isArray(supplied) || supplied.some((x) => !isObject(x)))
             throw new CommandInputError(
               'ANNUAL_REFERENCE_INPUT_INVALID',
-              'Process business validation accepts --reference-documents as {documents: [...]} of exact Flow, FlowProperty and UnitGroup datasets.',
+              'Process business validation or --inventory-triage accepts --reference-documents as {documents: [...]} of exact Flow, FlowProperty and UnitGroup datasets.',
             );
           referenceDocuments = supplied as JsonObject[];
+          if (inventoryTriageFlag) {
+            const extra = extractTidasTriageRunOptions(refPayload);
+            if (Object.keys(extra).length > 0) inventoryTriageOption = extra as JsonObject;
+          }
         }
         const validation = await ports.validate(
           type,
           requireContent(type, request),
           checks,
           referenceDocuments,
+          ...(inventoryTriageOption !== undefined ? [inventoryTriageOption] : []),
         );
         value.data = { validation };
         artifact = validation;
@@ -767,7 +788,9 @@ export async function runDatasetCommand(
           request:
             action === 'upload-attachments'
               ? { ...request, dryRun: values['dry-run'] === true }
-              : request,
+              : action === 'triage'
+                ? { ...request, apply: values.apply === true }
+                : request,
           inputPath,
         } as DatasetOperation);
         if (value.data.status === 'partial' || value.data.status === 'completed_with_findings')
@@ -813,6 +836,34 @@ export async function runDatasetCommand(
               : value.status === 'partial'
                 ? 'Some attachments failed; unsuccessful references retain their original values.'
                 : 'Selected attachments uploaded; Source content has not been saved.';
+        }
+        if (action === 'triage') {
+          const triage = object(value.data.triage, 'triage');
+          if (value.data.applyRejected === true) {
+            value.status = 'failed';
+            value.outcome = 'triage_apply_rejected';
+            value.summary = `Inventory triage hint application rejected (${String(value.data.reason)}); no dataset was mutated.`;
+            value.error = {
+              category: 'precondition',
+              code: 'TRIAGE_PREIMAGE_FAILED',
+              message: value.summary,
+            };
+          } else if (value.data.hintsApplied === true) {
+            value.outcome = 'triage_hints_applied';
+            value.summary = `Applied ${String(value.data.appliedFindingCount)} deterministic inventory triage hint(s) (${String(value.data.appliedOperations)} operation(s)) locally; remote dataset was not saved.`;
+          } else if (value.data.reason === 'no_deterministic_hints') {
+            value.outcome = 'triage_no_deterministic_hints';
+            value.summary = `${type} inventory triage (${String(triage.state)}): no deterministic fix hints to apply; document unchanged.`;
+          } else {
+            value.outcome = 'triage_completed';
+            value.summary = `${type} inventory triage completed (${String(triage.state)}); read-only diagnostic performed no save.`;
+          }
+          value.completeness = {
+            scope: 'local_inventory_triage',
+            contract: String(triage.contract),
+            networkUsed: false,
+            truncated: false,
+          };
         }
         if (action === 'statistics') {
           value.context = object(value.data.context, 'statistics context');
@@ -880,6 +931,7 @@ export async function runDatasetCommand(
         if (
           [
             'get-result',
+            'triage',
             'diff',
             'patch',
             'translations extract',
@@ -926,7 +978,7 @@ export async function runDatasetCommand(
                 : 'operation-completed'
               : value.status === 'failed'
                 ? 'command-failed'
-                : action === 'validate' || action === 'admit'
+                : action === 'validate' || action === 'admit' || action === 'triage'
                   ? 'validation-result'
                   : [
                         'diff',

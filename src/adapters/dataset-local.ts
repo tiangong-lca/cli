@@ -13,6 +13,10 @@ import {
   type SafeParseSchema,
   type SdkValidationFactory,
 } from '../lib/validation/tidas-sdk-validation.js';
+import {
+  analyzeTidasInventoryTriage,
+  type TidasInventoryTriageRunOptions,
+} from '../lib/validation/inventory-triage.js';
 
 const schemas = {
   flow: 'Flow',
@@ -51,6 +55,7 @@ export const datasetValidation = async (
   checks: string[],
   referenceDocuments?: JsonObject[],
   flowDocuments?: JsonObject[],
+  inventoryTriage?: TidasInventoryTriageRunOptions | boolean,
 ): Promise<JsonObject> => {
   requireContent(type, content);
   if (checks.includes('business') && type !== 'lciamethod') {
@@ -60,6 +65,7 @@ export const datasetValidation = async (
       rawInput: content,
       referenceDocuments,
       ...(flowDocuments !== undefined ? { flowDocuments } : {}),
+      ...(inventoryTriage ? { inventoryTriage } : {}),
     });
     const row = report.rows[0]!;
     const layers = row.validation_layers!;
@@ -103,11 +109,20 @@ export const datasetValidation = async (
     structuredClone(content),
     exports[`create${schemas[type]}`] as SdkValidationFactory,
   );
+  const triage =
+    inventoryTriage && (type === 'process' || type === 'flow')
+      ? analyzeTidasInventoryTriage({
+          document: content,
+          referenceDocuments,
+          ...(typeof inventoryTriage === 'object' ? inventoryTriage : {}),
+        })
+      : undefined;
   return {
     status: parsed.success ? 'passed' : 'failed',
     validator: `@tiangong-lca/tidas-sdk/${schemas[type]}Schema`,
     checks,
     issues: parsed.success ? [] : parsed.issues,
+    ...(triage ? { inventory_triage: triage } : {}),
     notChecked: [
       'business',
       'remote_references',
