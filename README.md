@@ -14,7 +14,7 @@ checkPaths:
   - README.md
   - src/commands/**
 lastReviewedAt: 2026-12-29
-lastReviewedCommit: bd48c228f5339424acc504df913ae1e617960d5a
+lastReviewedCommit: b814d514d8463957d556dd7e1a5cef02f1addd0d
 lastReviewedNote: 'CLI #634 reviewed state-lock EEXIST acquisition scoping and pinned-fd stale .reclaim cleanup; remaining contracts unchanged.'
 ---
 
