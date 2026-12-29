@@ -340,7 +340,18 @@ export async function executeDatasetWrite(
       if (unresolved) {
         const record = unresolved.record;
         if (record.identityAdmission !== undefined) {
-          value.data.identityAdmission = record.identityAdmission;
+          const sameIntent =
+            record.action === action && record.contentDigest === contentDigest(content);
+          value.data.originalAttempt = {
+            requestId: record.requestId,
+            action: record.action,
+            contentDigest: record.contentDigest,
+            matchesCurrentIntent: sameIntent,
+            identityAdmission: record.identityAdmission,
+          };
+          if (sameIntent) {
+            value.data.identityAdmission = record.identityAdmission;
+          }
         }
         evidence = {
           stage: (record.stage as MutationEvidence['stage'] | undefined) ?? 'dispatch',

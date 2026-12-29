@@ -2,6 +2,7 @@ import { ServiceRejectedError, serviceRejection } from '../application/service-r
 import { HttpResponseError } from '../lib/transport/http.js';
 import { CliError } from '../shared/errors.js';
 import { commandFailure } from '../shared/command-errors.js';
+import { CommandInputError } from '../shared/command-result.js';
 import path from 'node:path';
 import os from 'node:os';
 import { executeDatasetWrite, type DatasetWritePorts } from '../application/dataset-write.js';
@@ -39,7 +40,15 @@ export function datasetWriter(
 ): DatasetPorts['mutate'] {
   return async (type, action, request, dryRun, options) => {
     let transport: Awaited<ReturnType<typeof resolveDatasetCommandTransport>>;
+    let verifiedAccessToken = '';
+    let verifiedActorId = '';
+    let verifiedEnvironment = '';
     let qualifiedFlowDocuments: JsonObject[] = [];
+    const hasIdentityAdmission =
+      options?.requireIdentityVerdict === true ||
+      request.identityPreflight !== undefined ||
+      request.identityVerdict !== undefined ||
+      request.allowPreauthorizedAgentProfile !== undefined;
     return executeDatasetWrite(
       type,
       action,
@@ -48,15 +57,17 @@ export function datasetWriter(
       {
         identity: async () => {
           transport = await resolveDatasetCommandTransport({ env, fetchImpl, timeoutMs: 10_000 });
-          const environment = new URL(transport.functionsBaseUrl).origin;
+          verifiedAccessToken = transport.accessToken;
+          verifiedEnvironment = new URL(transport.functionsBaseUrl).origin;
           const actor = await fetchCurrentUser({
-            projectBaseUrl: environment,
+            projectBaseUrl: verifiedEnvironment,
             publishableKey: transport.publishableKey,
-            accessToken: transport.accessToken,
+            accessToken: verifiedAccessToken,
             timeoutMs: transport.timeoutMs,
             fetchImpl,
           });
-          return { environment, actor };
+          verifiedActorId = actor.userId;
+          return { environment: verifiedEnvironment, actor };
         },
         contentIdentity: (content, selectedType) =>
           datasetIdentity({}, content, datasetKinds[selectedType]),
@@ -116,28 +127,63 @@ export function datasetWriter(
           previousGraph,
           beforeDispatch,
         }) => {
+          let preDispatchError: unknown = null;
+          const guardedBeforeDispatch = () => {
+            try {
+              beforeDispatch();
+            } catch (error) {
+              preDispatchError = error;
+              throw error;
+            }
+          };
+          const verifiedTransport = {
+            ...transport,
+            getAccessToken: async () => {
+              const latestToken = await transport.getAccessToken!();
+              if (latestToken !== verifiedAccessToken) {
+                const currentActor = await fetchCurrentUser({
+                  projectBaseUrl: verifiedEnvironment,
+                  publishableKey: transport.publishableKey,
+                  accessToken: latestToken,
+                  timeoutMs: transport.timeoutMs,
+                  fetchImpl,
+                });
+                if (currentActor.userId !== verifiedActorId) {
+                  throw new CommandInputError(
+                    hasIdentityAdmission
+                      ? 'IDENTITY_VERDICT_CONTEXT_DRIFT'
+                      : 'IDENTITY_BINDING_MISMATCH',
+                    'Active session actor changed before write dispatch; re-run preflight under the intended account.',
+                  );
+                }
+                verifiedAccessToken = latestToken;
+                transport.accessToken = latestToken;
+              }
+              return latestToken;
+            },
+          };
           try {
             return await (intent === 'delete'
               ? deleteDatasetRecord({
-                  transport,
+                  transport: verifiedTransport,
                   table: datasetTables[selectedType],
                   id,
                   version,
-                  beforeDispatch,
+                  beforeDispatch: guardedBeforeDispatch,
                 })
               : selectedType === 'model'
                 ? writeModelDraft(
-                    transport,
+                    verifiedTransport,
                     id,
                     version,
                     content,
-                    beforeDispatch,
+                    guardedBeforeDispatch,
                     intent,
                     previousGraph,
                   )
                 : intent === 'create'
                   ? createDatasetRecord({
-                      transport,
+                      transport: verifiedTransport,
                       table: datasetTables[selectedType],
                       id,
                       payload: content,
@@ -148,10 +194,10 @@ export function datasetWriter(
                             },
                           }
                         : {}),
-                      beforeDispatch,
+                      beforeDispatch: guardedBeforeDispatch,
                     })
                   : saveDraftDatasetRecord({
-                      transport,
+                      transport: verifiedTransport,
                       table: datasetTables[selectedType],
                       id,
                       version,
@@ -164,9 +210,15 @@ export function datasetWriter(
                             },
                           }
                         : {}),
-                      beforeDispatch,
+                      beforeDispatch: guardedBeforeDispatch,
                     }));
           } catch (error) {
+            if (
+              preDispatchError instanceof CommandInputError &&
+              preDispatchError.code === 'IDENTITY_VERDICT_EXPIRED'
+            ) {
+              throw preDispatchError;
+            }
             const receipt =
               error instanceof HttpResponseError
                 ? serviceRejection(error.payload, error.status)

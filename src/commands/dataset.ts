@@ -58,9 +58,8 @@ import { commonFor, actionFlags, datasetHelpOutput, translationsHelp } from './d
 import {
   validationSummary,
   artifactSummary,
-  comparisonSummary,
-  identityPreflightSummary,
-  identityVerdictSummary,
+  projectDatasetOutputData,
+  selectDatasetReplyTemplate,
 } from './dataset/presentation.js';
 import { suggestionNextActions } from './command-suggestions.js';
 export { runDatasetHelp } from './dataset/help.js';
@@ -893,57 +892,7 @@ export async function runDatasetCommand(
         if (value.status === 'completed') value.status = 'partial';
       }
       if (value.artifacts.length) {
-        if (action === 'prepare') {
-          value.data = {
-            schemaVersion: value.data.schemaVersion,
-            datasetCount: (value.data.datasets as unknown[]).length,
-            backgroundCount: (value.data.backgrounds as unknown[]).length,
-            methods: value.data.methods,
-            amount: value.data.amount,
-          };
-        }
-        if (action === 'get-result') {
-          const details = object(value.data.data, 'result data');
-          value.data = {
-            ...value.data,
-            data: {
-              result: details.result,
-              ...(Array.isArray(details.items) ? { itemCount: details.items.length } : {}),
-              ...(Array.isArray(details.impacts) ? { impactCount: details.impacts.length } : {}),
-              ...(details.lciAvailable === undefined
-                ? {}
-                : { lciAvailable: details.lciAvailable, lciaAvailable: details.lciaAvailable }),
-            },
-          };
-        }
-        if (action === 'get') delete value.data.content;
-        if (action === 'compare') {
-          value.data = comparisonSummary(value.data);
-          value.completeness.stdoutProjection = 'artifact_summary';
-        }
-        if (action === 'identity-preflight') {
-          value.data = identityPreflightSummary(value.data);
-          value.completeness.stdoutProjection = 'artifact_summary';
-        }
-        if (action === 'identity-verdict') {
-          value.data = identityVerdictSummary(value.data);
-          value.completeness.stdoutProjection = 'artifact_summary';
-        }
-        if (
-          [
-            'get-result',
-            'diff',
-            'patch',
-            'translations extract',
-            'translations apply',
-            'graph',
-            'build-resulting-process',
-            'upload-attachments',
-          ].includes(action!)
-        ) {
-          value.data = artifactSummary(value.data);
-          value.completeness.stdoutProjection = 'artifact_summary';
-        }
+        projectDatasetOutputData(action, value);
       }
     }
     if (action === 'statistics') {
@@ -966,36 +915,7 @@ export async function runDatasetCommand(
     }
     attachReplyTemplate(
       value,
-      value.status === 'unknown'
-        ? 'outcome-unknown'
-        : value.status === 'partial'
-          ? 'partial-result'
-          : value.outcome === 'preview_completed'
-            ? 'preview-result'
-            : ['create', 'save', 'delete'].includes(action!) && value.status === 'completed'
-              ? values['dry-run']
-                ? 'preview-result'
-                : 'operation-completed'
-              : value.status === 'failed'
-                ? 'command-failed'
-                : action === 'validate' || action === 'admit'
-                  ? 'validation-result'
-                  : [
-                        'diff',
-                        'patch',
-                        'translations extract',
-                        'translations apply',
-                        'graph',
-                        'build-resulting-process',
-                        'upload-attachments',
-                        'identity-verdict',
-                      ].includes(action!)
-                    ? 'operation-completed'
-                    : (action === 'search' && (value.data.candidates as unknown[]).length > 1) ||
-                        (action === 'identity-preflight' &&
-                          value.outcome === 'identity_preflight_manual_review')
-                      ? 'decision-required'
-                      : 'query-result',
+      selectDatasetReplyTemplate(action, value, Boolean(values['dry-run'])),
     );
     return renderResult(
       value,

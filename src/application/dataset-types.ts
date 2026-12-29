@@ -174,7 +174,7 @@ export type DatasetPorts = {
     action: 'create' | 'save' | 'delete',
     request: JsonObject,
     dryRun: boolean,
-    options?: { requireIdentityVerdict?: boolean },
+    options?: { requireIdentityVerdict?: boolean; now?: () => string },
   ): Promise<CommandResult>;
   now(): string;
 };

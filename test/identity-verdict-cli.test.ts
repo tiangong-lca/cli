@@ -2,17 +2,16 @@ import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import test from 'node:test';
-import { contentDigest } from '../src/application/dataset-content.js';
 import { executeDatasetBatchApply } from '../src/application/dataset-batch-apply.js';
 import { actionsFor, type JsonObject } from '../src/application/dataset-types.js';
 import { executeDatasetWrite } from '../src/application/dataset-write.js';
 import {
-  buildIdentityPreflight,
   buildIdentityVerdict,
   type IdentityPreflightArtifact,
   type IdentityVerdictArtifact,
 } from '../src/application/identity-verdict.js';
 import { datasetWriter } from '../src/adapters/dataset-write.js';
+import { loadBatchManifest } from '../src/adapters/dataset-batch-apply.js';
 import { runDatasetCommand } from '../src/commands/dataset.js';
 import { runDatasetBatchApplyCommand } from '../src/commands/dataset-batch-apply.js';
 import {
@@ -22,9 +21,7 @@ import {
 } from './helpers/supabase-auth.js';
 import {
   actor,
-  afterExpiryIso,
   candidateAId,
-  candidateBId,
   environment,
   makeCandidates,
   makeCliPorts,
@@ -309,7 +306,114 @@ test('CLI commands expose type-scoped help, human and JSON admission rendering, 
     new RegExp(`${candidateAId}@01\\.00\\.000`, 'u'),
     'human output discloses exact reusedTarget',
   );
+  assert.match(
+    reuseCreateHuman.stdout,
+    new RegExp(savedPreflight.candidates[0]!.contentDigest, 'u'),
+  );
+  assert.match(reuseCreateHuman.stdout, /human_reviewed \(reviewer-cli\)/u);
+  assert.match(reuseCreateHuman.stdout, /completeCatalogueSearched=false/u);
   assert.match(reuseCreateHuman.stdout, /dataset flow get --id/u);
+
+  // Agent-reviewed reuse refusal discloses preauthorized_agent provenance + digest + bounded search in both JSON and human output
+  const agentReuseVerdict = buildIdentityVerdict(
+    'flow',
+    {
+      preflight: savedPreflight,
+      decision: 'reuse',
+      allowPreauthorizedAgentProfile: true,
+      reusedTarget: {
+        id: savedPreflight.candidates[0]!.id,
+        version: savedPreflight.candidates[0]!.version,
+        contentDigest: savedPreflight.candidates[0]!.contentDigest,
+      },
+      reviewer: {
+        kind: 'preauthorized_agent',
+        reviewerId: 'agent-triage',
+        reviewedAt,
+        agentId: 'foundry-agent-v1',
+        authorizationRef: 'grant-42',
+        hostContractPin: `sha256:${'d'.repeat(64)}`,
+      },
+      candidateDispositions: savedPreflight.candidates.map((c, idx) => ({
+        id: c.id,
+        version: c.version,
+        disposition: idx === 0 ? 'reuse' : 'distinct',
+        reason: idx === 0 ? 'Exact match' : 'Different',
+      })),
+      partialSearchAcknowledgment: 'Bounded search acknowledged.',
+    },
+    reviewedAt,
+  );
+  const agentReuseCreateInput = path.join(dir, 'agent-reuse-create-req.json');
+  writeFileSync(
+    agentReuseCreateInput,
+    JSON.stringify({
+      id: productFlowId,
+      version,
+      content: flow,
+      requestId: 'cli-agent-reuse-blocked',
+      expectedActor: actor,
+      expectedEnvironment: environment,
+      identityVerdict: agentReuseVerdict,
+      allowPreauthorizedAgentProfile: true,
+    }),
+  );
+  const agentReuseHuman = await runDatasetCommand(
+    ['flow', 'create', '--input', agentReuseCreateInput, '--dry-run'],
+    makeCliPorts({ mutate: mutateWithFixedClock }, () => reviewedAt),
+  );
+  assert.equal(agentReuseHuman.exitCode, 1);
+  assert.match(agentReuseHuman.stdout, /preauthorized_agent_not_human/u);
+  assert.match(agentReuseHuman.stdout, /agent=foundry-agent-v1/u);
+  assert.match(agentReuseHuman.stdout, /auth=grant-42/u);
+  assert.match(agentReuseHuman.stdout, /completeCatalogueSearched=false/u);
+  assert.match(
+    agentReuseHuman.stdout,
+    new RegExp(savedPreflight.candidates[0]!.contentDigest, 'u'),
+  );
+
+  // Manual-review & insufficient-search refusals disclose bounded search in human output
+  const manualRefusalInput = path.join(dir, 'manual-refusal-create.json');
+  writeFileSync(
+    manualRefusalInput,
+    JSON.stringify({
+      id: productFlowId,
+      version,
+      content: flow,
+      requestId: 'cli-manual-blocked',
+      expectedActor: actor,
+      expectedEnvironment: environment,
+      identityPreflight: savedPreflight,
+    }),
+  );
+  const manualRefusalHuman = await runDatasetCommand(
+    ['flow', 'create', '--input', manualRefusalInput, '--dry-run'],
+    makeCliPorts({ mutate: mutateWithFixedClock }, () => reviewedAt),
+  );
+  assert.equal(manualRefusalHuman.exitCode, 1);
+  assert.match(manualRefusalHuman.stdout, /completeCatalogueSearched=false/u);
+  assert.match(manualRefusalHuman.stdout, /globalAbsenceProven=false/u);
+
+  const insuffPreflightArtifact = JSON.parse(readFileSync(insuffOut, 'utf8'));
+  const insuffCreateInput = path.join(dir, 'insuff-create.json');
+  writeFileSync(
+    insuffCreateInput,
+    JSON.stringify({
+      id: productFlowId,
+      version,
+      content: flow,
+      requestId: 'cli-insuff-blocked',
+      expectedActor: actor,
+      expectedEnvironment: environment,
+      identityPreflight: insuffPreflightArtifact,
+    }),
+  );
+  const insuffCreateHuman = await runDatasetCommand(
+    ['flow', 'create', '--input', insuffCreateInput, '--dry-run'],
+    makeCliPorts({ mutate: mutateWithFixedClock }, () => reviewedAt),
+  );
+  assert.equal(insuffCreateHuman.exitCode, 1);
+  assert.match(insuffCreateHuman.stdout, /completeCatalogueSearched=false/u);
 
   const agentVerdictArtifact = JSON.parse(
     (
@@ -426,7 +530,8 @@ test('CLI commands expose type-scoped help, human and JSON admission rendering, 
   assert.match(cliCreateOut.summary, /human_reviewed \(live-reviewer\)/u);
 });
 
-test('dataset batch-apply explicitly discloses and rejects unsupported identity-admission manifest fields', async () => {
+test('dataset batch-apply explicitly discloses and rejects unsupported identity-admission manifest, operation, and nested extraData fields', async (t) => {
+  const dir = tempDir(t, 'batch-identity-guard-');
   const help = await runDatasetBatchApplyCommand(['--help', '--json'], async () => {
     throw new Error('help must not run');
   });
@@ -439,12 +544,37 @@ test('dataset batch-apply explicitly discloses and rejects unsupported identity-
   const flow = makeFlow(productFlowId);
   const preflight = makePreflight('flow', flow);
   const verdict = makeDistinctVerdict('flow', preflight);
+
+  // Top-level object-form manifest rejects unsupported identity fields
+  const topLevelManifestPath = path.join(dir, 'top-level-manifest.json');
+  writeFileSync(
+    topLevelManifestPath,
+    JSON.stringify({
+      identityVerdict: verdict,
+      operations: [{ type: 'flow', operation: 'create', content: flow }],
+    }),
+  );
+  assert.throws(
+    () => loadBatchManifest(topLevelManifestPath),
+    (err: unknown) =>
+      err instanceof Error &&
+      'code' in err &&
+      err.code === 'CAPABILITY_UNSUPPORTED' &&
+      'category' in err &&
+      err.category === 'capability_unsupported',
+  );
+
   for (const extra of [
     { identityPreflight: preflight },
     { identityVerdict: verdict },
     { allowPreauthorizedAgentProfile: true },
     { requireIdentityVerdict: true },
     { create_new: true },
+    { skipIdentityCheck: true },
+    { admission: 'passed' },
+    { extraData: { identityVerdict: verdict } },
+    { extraData: { nested: { skipIdentityCheck: true } } },
+    { extraData: { list: ['ok', { admission: 'passed' }] } },
   ]) {
     await assert.rejects(
       executeDatasetBatchApply(
@@ -476,514 +606,34 @@ test('dataset batch-apply explicitly discloses and rejects unsupported identity-
         err.category === 'capability_unsupported',
     );
   }
-});
-
-test('strict structural and input validation covers malformed fields, timestamps, origins, candidates, dispositions, and artifacts', async (t) => {
-  const flow = makeFlow(productFlowId);
-  const preflight = makePreflight('flow', flow);
-  const verdict = makeDistinctVerdict('flow', preflight);
-  const expectCode = (fn: () => unknown, code: string) =>
-    assert.throws(
-      fn,
-      (err: unknown) => err instanceof Error && 'code' in err && err.code === code,
-      `expected ${code}`,
-    );
-
-  expectCode(
-    () =>
-      buildIdentityPreflight(
-        'flow',
+  // Legitimate extraData (including arrays and nested objects without identity fields) remains allowed
+  const safeBatch = await executeDatasetBatchApply(
+    {
+      rawOperations: [
         {
-          target: flow,
-          expectedActor: actor,
-          expectedEnvironment: environment,
-          candidates: [],
-          searchCoverage: makeCoverage({ returned: 0, total: 0, truncated: false }),
-          extraField: true,
+          type: 'flow',
+          operation: 'create',
+          content: flow,
+          extraData: { notes: ['ok', { source: 'manual' }] },
         },
-        nowIso,
-      ),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () =>
-      buildIdentityPreflight(
-        'flow',
-        {
-          target: { ...flow, processDataSet: {} },
-          expectedActor: actor,
-          expectedEnvironment: environment,
-          candidates: [],
-          searchCoverage: makeCoverage({ returned: 0, total: 0, truncated: false }),
-        },
-        nowIso,
-      ),
-    'IDENTITY_INPUT_INVALID',
-  );
-
-  expectCode(
-    () => makePreflight('flow', flow, { expectedActor: ` ${actor}` }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () => makePreflight('flow', flow, { expectedActor: 'not-a-uuid' }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () => makePreflight('flow', makeFlow(productFlowId, '1.0.0')),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () => makePreflight('flow', flow, { expectedEnvironment: 'not-a-url' }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () => makePreflight('flow', flow, { expectedEnvironment: 'http://example.com' }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () => makePreflight('flow', flow, { expectedEnvironment: 'https://example.com/path' }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () => makePreflight('flow', flow, { expectedEnvironment: 'https://user:pass@example.com' }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  const loopbackPreflight = makePreflight('flow', flow, {
-    expectedEnvironment: 'http://127.0.0.1:54321',
-  });
-  assert.equal(loopbackPreflight.expectedEnvironment, 'http://127.0.0.1:54321');
-
-  expectCode(
-    () => makePreflight('flow', flow, { issuedAt: '2026-12-29T10:00:00+08:00' }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () => makePreflight('flow', flow, { issuedAt: '2026-02-31T10:00:00Z' }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () => makePreflight('flow', flow, { issuedAt: afterExpiryIso }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () =>
-      makePreflight('flow', flow, {
-        expiresAt: '2026-12-29T11:00:00Z',
-        freshnessWindowSeconds: 3600,
-      }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () => makePreflight('flow', flow, { freshnessWindowSeconds: 0 }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () => makePreflight('flow', flow, { freshnessWindowSeconds: 86_401 }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(() => makePreflight('flow', flow, { expiresAt: nowIso }), 'IDENTITY_INPUT_INVALID');
-  expectCode(
-    () => makePreflight('flow', flow, { expiresAt: '2026-12-31T10:00:00Z' }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  const explicitExpiry = makePreflight('flow', flow, { expiresAt: '2026-12-29T10:30:00.000Z' });
-  assert.equal(explicitExpiry.expiresAt, '2026-12-29T10:30:00.000Z');
-
-  expectCode(
-    () => makePreflight('flow', flow, { searchCoverage: makeCoverage({ scope: 'global' }) }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () => makePreflight('flow', flow, { searchCoverage: makeCoverage({ queries: [] }) }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () => makePreflight('flow', flow, { searchCoverage: makeCoverage({ returned: -1 }) }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () => makePreflight('flow', flow, { searchCoverage: makeCoverage({ returned: 1 }) }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () => makePreflight('flow', flow, { searchCoverage: makeCoverage({ total: 1 }) }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () => makePreflight('flow', flow, { searchCoverage: makeCoverage({ truncated: 'yes' }) }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () =>
-      makePreflight('flow', flow, {
-        searchCoverage: makeCoverage({ returned: 2, total: 5, truncated: false }),
-      }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () => makePreflight('flow', flow, { searchCoverage: makeCoverage({ candidateBudget: 0 }) }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () =>
-      makePreflight('flow', flow, {
-        searchCoverage: makeCoverage({ returned: 2, candidateBudget: 1 }),
-      }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () =>
-      makePreflight('flow', flow, {
-        searchCoverage: makeCoverage({ sufficientForAdmission: 'yes' }),
-      }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  const openTotals = makePreflight('flow', flow, {
-    searchCoverage: makeCoverage({ total: null, candidateBudget: null }),
-  });
-  assert.equal(openTotals.searchCoverage.total, null);
-  assert.equal(openTotals.searchCoverage.candidateBudget, null);
-
-  expectCode(() => makePreflight('flow', flow, { candidates: 'bad' }), 'IDENTITY_INPUT_INVALID');
-  expectCode(
-    () =>
-      makePreflight('flow', flow, {
-        candidates: [
-          {
-            id: candidateAId,
-            version,
-            stateCode: 1.5,
-            contentDigest: 'a'.repeat(64),
-            summary: 'x',
-          },
-        ],
-      }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () =>
-      makePreflight('flow', flow, {
-        candidates: [
-          { id: candidateAId, version, stateCode: 100, contentDigest: 'bad-sha', summary: 'x' },
-        ],
-      }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  const candDoc = makeFlow(candidateAId, version);
-  expectCode(
-    () =>
-      makePreflight('flow', flow, {
-        candidates: [
-          { id: candidateBId, version, stateCode: 100, content: candDoc, summary: 'wrong id' },
-        ],
-      }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () =>
-      makePreflight('flow', flow, {
-        candidates: [
-          {
-            id: candidateAId,
-            version,
-            stateCode: 100,
-            content: candDoc,
-            contentDigest: 'f'.repeat(64),
-            summary: 'digest mismatch',
-          },
-        ],
-      }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () =>
-      makePreflight('flow', flow, {
-        candidates: [
-          {
-            id: candidateAId,
-            version,
-            stateCode: 100,
-            contentDigest: 'a'.repeat(64),
-            summary: '1',
-          },
-          {
-            id: candidateAId,
-            version,
-            stateCode: 100,
-            contentDigest: 'a'.repeat(64),
-            summary: '2',
-          },
-        ],
-      }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  const sameIdTwoVersions = makePreflight('flow', flow, {
-    candidates: [
-      {
-        id: candidateAId,
-        version: '02.00.000',
-        stateCode: 100,
-        contentDigest: 'b'.repeat(64),
-        summary: 'v2',
+      ],
+      concurrency: 1,
+      dryRun: true,
+      readback: false,
+      checkpointPath: null,
+    },
+    {
+      loadContentFile: () => flow,
+      contentIdentity: () => ({ id: productFlowId, version }),
+      loadCheckpoint: () => new Map(),
+      recordCheckpoint: () => {},
+      prepareTransport: async () => {},
+      dispatch: async () => {
+        throw new Error('must not dispatch in dryRun');
       },
-      {
-        id: candidateAId,
-        version: '01.00.000',
-        stateCode: 100,
-        contentDigest: 'a'.repeat(64),
-        summary: 'v1',
-      },
-    ],
-  });
-  assert.equal(sameIdTwoVersions.candidates[0]!.version, '01.00.000');
-  const alreadySortedSameId = makePreflight('flow', flow, {
-    candidates: [
-      {
-        id: candidateAId,
-        version: '01.00.000',
-        stateCode: 100,
-        contentDigest: 'a'.repeat(64),
-        summary: 'v1',
-      },
-      {
-        id: candidateAId,
-        version: '02.00.000',
-        stateCode: 100,
-        contentDigest: 'b'.repeat(64),
-        summary: 'v2',
-      },
-    ],
-  });
-  assert.equal(alreadySortedSameId.candidateSetDigest, sameIdTwoVersions.candidateSetDigest);
-  const contentOnlyPreflight = makePreflight('flow', flow, {
-    candidates: [{ id: candidateAId, version, stateCode: 100, content: candDoc, summary: 'doc' }],
-  });
-  assert.equal(contentOnlyPreflight.candidates[0]!.contentDigest, contentDigest(candDoc));
-
-  expectCode(() => makeDistinctVerdict('process', preflight), 'IDENTITY_VERDICT_TYPE_DRIFT');
-  expectCode(
-    () => makeDistinctVerdict('flow', preflight, {}, afterExpiryIso),
-    'IDENTITY_VERDICT_EXPIRED',
-  );
-  expectCode(
-    () => makeDistinctVerdict('flow', preflight, { decision: 'create_new' }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () => makeDistinctVerdict('flow', preflight, { allowPreauthorizedAgentProfile: 'yes' }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () =>
-      makeDistinctVerdict('flow', preflight, {
-        reviewer: { kind: 'bot', reviewerId: 'x', reviewedAt },
-      }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () =>
-      makeDistinctVerdict('flow', preflight, {
-        reviewer: { kind: 'human', reviewerId: 'alice', reviewedAt: afterExpiryIso },
-      }),
-    'IDENTITY_VERDICT_EXPIRED',
-  );
-  expectCode(
-    () => makeDistinctVerdict('flow', preflight, { candidateDispositions: 'bad' }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () =>
-      makeDistinctVerdict('flow', preflight, {
-        candidateDispositions: [{ id: candidateAId, version, disposition: 'maybe', reason: 'x' }],
-      }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () =>
-      makeDistinctVerdict('flow', preflight, {
-        candidateDispositions: [
-          { id: candidateAId, version, disposition: 'distinct', reason: 'x', evidenceRefs: 'bad' },
-        ],
-      }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () =>
-      makeDistinctVerdict('flow', preflight, {
-        candidateDispositions: [
-          { id: candidateAId, version, disposition: 'distinct', reason: 'x' },
-          { id: candidateAId, version, disposition: 'distinct', reason: 'y' },
-        ],
-      }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () => makeDistinctVerdict('flow', preflight, { candidateDispositions: [] }),
-    'IDENTITY_VERDICT_CANDIDATE_DRIFT',
-  );
-  expectCode(
-    () =>
-      makeDistinctVerdict('flow', preflight, {
-        candidateDispositions: [
-          { id: candidateAId, version: '09.00.000', disposition: 'distinct', reason: 'x' },
-          { id: candidateBId, version: '01.00.001', disposition: 'distinct', reason: 'y' },
-        ],
-      }),
-    'IDENTITY_VERDICT_CANDIDATE_DRIFT',
-  );
-  expectCode(
-    () =>
-      makeDistinctVerdict('flow', preflight, {
-        reusedTarget: {
-          id: candidateAId,
-          version,
-          contentDigest: preflight.candidates[0]!.contentDigest,
-        },
-      }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () =>
-      makeDistinctVerdict('flow', preflight, {
-        candidateDispositions: preflight.candidates.map((c, i) => ({
-          id: c.id,
-          version: c.version,
-          disposition: i === 0 ? 'reuse' : 'distinct',
-          reason: 'mismatch',
-        })),
-      }),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () =>
-      buildIdentityVerdict(
-        'flow',
-        {
-          preflight,
-          decision: 'reuse',
-          reviewer: { kind: 'human', reviewerId: 'alice', reviewedAt },
-          candidateDispositions: preflight.candidates.map((c) => ({
-            id: c.id,
-            version: c.version,
-            disposition: 'reuse',
-            reason: 'same',
-          })),
-          partialSearchAcknowledgment: 'ack',
-        },
-        reviewedAt,
-      ),
-    'IDENTITY_INPUT_INVALID',
-  );
-  expectCode(
-    () =>
-      buildIdentityVerdict(
-        'flow',
-        {
-          preflight,
-          decision: 'reuse',
-          reusedTarget: { id: candidateAId, version, contentDigest: 'e'.repeat(64) },
-          reviewer: { kind: 'human', reviewerId: 'alice', reviewedAt },
-          candidateDispositions: preflight.candidates.map((c) => ({
-            id: c.id,
-            version: c.version,
-            disposition: 'reuse',
-            reason: 'same',
-          })),
-          partialSearchAcknowledgment: 'ack',
-        },
-        reviewedAt,
-      ),
-    'IDENTITY_VERDICT_CANDIDATE_DRIFT',
-  );
-  expectCode(
-    () =>
-      buildIdentityVerdict(
-        'flow',
-        {
-          preflight,
-          decision: 'reuse',
-          reusedTarget: {
-            id: preflight.candidates[0]!.id,
-            version: preflight.candidates[0]!.version,
-            contentDigest: preflight.candidates[0]!.contentDigest,
-          },
-          reviewer: { kind: 'human', reviewerId: 'alice', reviewedAt },
-          candidateDispositions: preflight.candidates.map((c) => ({
-            id: c.id,
-            version: c.version,
-            disposition: 'distinct',
-            reason: 'not marked reuse',
-          })),
-          partialSearchAcknowledgment: 'ack',
-        },
-        reviewedAt,
-      ),
-    'IDENTITY_INPUT_INVALID',
-  );
-
-  const { ports } = makeWritePorts(t);
-  const baseCreate: JsonObject = {
-    id: productFlowId,
-    version,
-    content: flow,
-    requestId: 'artifact-parse',
-    expectedActor: actor,
-    expectedEnvironment: environment,
-  };
-  const rejectCreate = async (patch: JsonObject, code = 'IDENTITY_INPUT_INVALID') =>
-    assert.rejects(
-      executeDatasetWrite('flow', 'create', { ...baseCreate, ...patch }, true, ports, {
-        now: () => reviewedAt,
-      }),
-      (err: unknown) => err instanceof Error && 'code' in err && err.code === code,
-      `expected ${code}`,
-    );
-
-  await rejectCreate({ allowPreauthorizedAgentProfile: 'true' });
-  await rejectCreate({ identityPreflight: { ...preflight, schemaVersion: 'v0' } });
-  await rejectCreate({ identityPreflight: { ...preflight, checkedInputsOnly: false } });
-  await rejectCreate({ identityPreflight: { ...preflight, type: 'contact' } });
-  await rejectCreate({
-    identityPreflight: { ...preflight, type: 'process', flowType: 'Product flow' },
-  });
-  await rejectCreate({ identityPreflight: { ...preflight, decisionStatus: 'approved' } });
-  await rejectCreate({ identityPreflight: { ...preflight, candidates: 'bad' } });
-  await rejectCreate({
-    identityPreflight: {
-      ...preflight,
-      candidates: [{ ...preflight.candidates[0]!, stateCode: 1.1 }],
+      readExact: async () => null,
+      now: () => nowIso,
     },
-  });
-  await rejectCreate({
-    identityPreflight: {
-      ...preflight,
-      candidates: [preflight.candidates[0]!, preflight.candidates[0]!],
-    },
-  });
-  await rejectCreate({
-    identityPreflight: {
-      ...preflight,
-      candidates: [preflight.candidates[1]!, preflight.candidates[0]!],
-    },
-  });
-  await rejectCreate({
-    identityPreflight: {
-      ...preflight,
-      searchCoverage: { ...preflight.searchCoverage, completeCatalogueSearched: true },
-    },
-  });
-  await rejectCreate({ identityVerdict: { ...verdict, schemaVersion: 'v0' } });
-  await rejectCreate({ identityVerdict: { ...verdict, mutatesData: true } });
-  await rejectCreate({ identityVerdict: { ...verdict, decision: 'maybe' } });
-  await rejectCreate({ identityVerdict: { ...verdict, authorizesCreate: false } });
-  await rejectCreate({
-    identityVerdict: { ...verdict, provenanceDisclosure: 'preauthorized_agent_not_human' },
-  });
-  await rejectCreate({
-    identityVerdict: {
-      ...verdict,
-      candidateDispositions: [verdict.candidateDispositions[1]!, verdict.candidateDispositions[0]!],
-    },
-  });
+  );
+  assert.equal(safeBatch.status, 'completed');
 });

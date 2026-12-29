@@ -240,6 +240,12 @@ export function buildIdentityPreflight(
     expiresAt = new Date(expiresMs).toISOString();
   }
   validateFreshnessWindow(issued.ms, expiresMs, 'preflight');
+  if (expiresMs <= now.ms) {
+    failIdentity(
+      'IDENTITY_VERDICT_EXPIRED',
+      'Computed preflight expiresAt is already expired at issuance time.',
+    );
+  }
 
   const candidates = parsePreflightRequestCandidates(type, input.candidates);
   const searchCoverage = parseSearchCoverage(
@@ -458,6 +464,13 @@ function assertPreflightMatchesTarget(
     failIdentity(
       'IDENTITY_SEARCH_INSUFFICIENT',
       'Search coverage is insufficient for identity admission; broaden bounded search before creating a new dataset.',
+      {
+        preflightDigest: preflight.preflightDigest,
+        searchCoverage: preflight.searchCoverage,
+        partialSearchDisclosed: true,
+        globalAbsenceProven: false,
+        checkedInputsOnly: true,
+      },
     );
   }
   assertTimestampWithinWindow(issuedMs, expiresMs, nowMs);
@@ -468,8 +481,20 @@ export function assertIdentityAdmissionFresh(
   nowIso: string,
 ): void {
   const now = strictIsoUtc(nowIso, 'now');
-  const activePreflight = parsed.verdict ? parsed.verdict.parsedPreflight : parsed.preflight!;
-  assertTimestampWithinWindow(activePreflight.issuedMs, activePreflight.expiresMs, now.ms);
+  if (parsed.verdict !== null) {
+    assertTimestampWithinWindow(
+      parsed.verdict.parsedPreflight.issuedMs,
+      parsed.verdict.parsedPreflight.expiresMs,
+      now.ms,
+    );
+    assertReviewedWithinObservation(
+      parsed.verdict.parsedPreflight.issuedMs,
+      parsed.verdict.reviewedMs,
+      now.ms,
+    );
+    return;
+  }
+  assertTimestampWithinWindow(parsed.preflight!.issuedMs, parsed.preflight!.expiresMs, now.ms);
 }
 
 export function verifyIdentityAdmissionForCreate(
@@ -520,6 +545,10 @@ export function verifyIdentityAdmissionForCreate(
           preflightDigest: parsed.preflight.artifact.preflightDigest,
           decisionStatus: parsed.preflight.artifact.decisionStatus,
           candidateCount: parsed.preflight.artifact.candidates.length,
+          searchCoverage: parsed.preflight.artifact.searchCoverage,
+          partialSearchDisclosed: true,
+          globalAbsenceProven: false,
+          checkedInputsOnly: true,
         },
       );
     }
@@ -600,11 +629,19 @@ export function verifyIdentityAdmissionForCreate(
     const reused = verdict.artifact.reusedTarget!;
     failIdentity(
       'IDENTITY_VERDICT_REUSE_REQUIRED',
-      `Identity verdict selected reuse of ${reused.id}@${reused.version}; reuse the existing dataset identity instead of creating a new draft.`,
+      `Identity verdict selected reuse of ${reused.id}@${reused.version} (digest=${reused.contentDigest}); reuse the existing dataset identity instead of creating a new draft.`,
       {
         reusedTarget: reused,
         preflightDigest: verdict.artifact.preflight.preflightDigest,
         verdictDigest: verdict.artifact.verdictDigest,
+        candidateSetDigest: verdict.artifact.preflight.candidateSetDigest,
+        reviewer: verdict.artifact.reviewer,
+        provenanceDisclosure: verdict.artifact.provenanceDisclosure,
+        searchCoverage: verdict.artifact.preflight.searchCoverage,
+        partialSearchDisclosed: true,
+        globalAbsenceProven: false,
+        checkedInputsOnly: true,
+        partialSearchAcknowledgment: verdict.artifact.partialSearchAcknowledgment,
       },
     );
   }

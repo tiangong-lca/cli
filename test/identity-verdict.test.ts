@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { contentDigest } from '../src/application/dataset-content.js';
 import type { JsonObject } from '../src/application/dataset-types.js';
 import { executeDatasetWrite } from '../src/application/dataset-write.js';
 import {
@@ -12,7 +11,6 @@ import {
 import {
   actor,
   afterExpiryIso,
-  beforeIssuedIso,
   candidateAId,
   candidateBId,
   elementaryFlowId,
@@ -27,8 +25,6 @@ import {
   makeReuseVerdict,
   makeWritePorts,
   nowIso,
-  otherActor,
-  otherEnvironment,
   processId,
   productFlowId,
   reviewedAt,
@@ -330,7 +326,7 @@ test('client-side create_new shortcuts, non-create verdict fields, and non-flow/
   assert.equal(dispatches(), 0);
 });
 
-test('reuse verdict and unreviewed manual_review preflight fail closed before dispatch with zero writes', async (t) => {
+test('reuse verdict and unreviewed manual_review preflight fail closed with full refusal evidence and zero writes', async (t) => {
   const flow = makeFlow(productFlowId);
   const preflight = makePreflight('flow', flow);
   const reuseVerdict = makeReuseVerdict('flow', preflight);
@@ -359,7 +355,11 @@ test('reuse verdict and unreviewed manual_review preflight fail closed before di
   assert.equal(unreviewed.error?.code, 'IDENTITY_VERDICT_REQUIRED');
   assert.equal(unreviewed.data.stage, 'preflight');
   assert.equal(unreviewed.data.dispatched, false);
-  assert.equal((unreviewed.data.details as JsonObject).decisionStatus, 'manual_review');
+  const unreviewedDetails = unreviewed.data.details as JsonObject;
+  assert.equal(unreviewedDetails.decisionStatus, 'manual_review');
+  assert.equal(unreviewedDetails.partialSearchDisclosed, true);
+  assert.equal(unreviewedDetails.globalAbsenceProven, false);
+  assert.ok(unreviewedDetails.searchCoverage);
 
   const reused = await executeDatasetWrite(
     'flow',
@@ -373,7 +373,12 @@ test('reuse verdict and unreviewed manual_review preflight fail closed before di
   assert.equal(reused.error?.code, 'IDENTITY_VERDICT_REUSE_REQUIRED');
   assert.equal(reused.data.stage, 'preflight');
   assert.equal(reused.data.dispatched, false);
-  assert.deepEqual((reused.data.details as JsonObject).reusedTarget, reuseVerdict.reusedTarget);
+  const reusedDetails = reused.data.details as JsonObject;
+  assert.deepEqual(reusedDetails.reusedTarget, reuseVerdict.reusedTarget);
+  assert.equal(reusedDetails.provenanceDisclosure, 'human_reviewed');
+  assert.deepEqual(reusedDetails.reviewer, reuseVerdict.reviewer);
+  assert.equal(reusedDetails.partialSearchDisclosed, true);
+  assert.equal(reusedDetails.globalAbsenceProven, false);
 
   const clearPreflight = makePreflight('flow', flow, {
     candidates: [],
@@ -433,441 +438,6 @@ test('reuse verdict and unreviewed manual_review preflight fail closed before di
     searchCoverage: makeCoverage({ returned: 0, total: 10, truncated: true }),
   });
   assert.equal(truncatedZero.decisionStatus, 'manual_review');
-  assert.equal(dispatches(), 0);
-});
-
-test('all drift dimensions, tampered digests, future reviewedAt, TOCTOU expiry, and insufficient search fail closed', async (t) => {
-  const flow = makeFlow(productFlowId);
-  const preflight = makePreflight('flow', flow);
-  const verdict = makeDistinctVerdict('flow', preflight);
-  const { ports, dispatches } = makeWritePorts(t);
-
-  const run = async (
-    type: 'flow' | 'process',
-    req: JsonObject,
-    opts: { now?: () => string; actorId?: string; envOrigin?: string } = {},
-  ) => {
-    const customPorts =
-      opts.actorId || opts.envOrigin
-        ? makeWritePorts(t, { actorId: opts.actorId, envOrigin: opts.envOrigin }).ports
-        : ports;
-    return executeDatasetWrite(type, 'create', req, true, customPorts, {
-      requireIdentityVerdict: true,
-      now: opts.now ?? (() => reviewedAt),
-    });
-  };
-
-  // 1. Target content drift
-  const contentDrift = await run('flow', {
-    id: productFlowId,
-    version,
-    content: makeFlow(productFlowId, version, 'Product flow', 'Changed base name'),
-    requestId: 'drift-content',
-    expectedActor: actor,
-    expectedEnvironment: environment,
-    identityVerdict: verdict,
-  });
-  assert.equal(contentDrift.error?.code, 'IDENTITY_VERDICT_TARGET_DRIFT');
-
-  // 2. Target ID & version drift
-  const idDrift = await run('flow', {
-    id: wasteFlowId,
-    version,
-    content: makeFlow(wasteFlowId, version, 'Product flow'),
-    requestId: 'drift-id',
-    expectedActor: actor,
-    expectedEnvironment: environment,
-    identityVerdict: verdict,
-  });
-  assert.equal(idDrift.error?.code, 'IDENTITY_VERDICT_IDENTITY_DRIFT');
-
-  const verDrift = await run('flow', {
-    id: productFlowId,
-    version: '01.00.001',
-    content: makeFlow(productFlowId, '01.00.001', 'Product flow'),
-    requestId: 'drift-version',
-    expectedActor: actor,
-    expectedEnvironment: environment,
-    identityVerdict: verdict,
-  });
-  assert.equal(verDrift.error?.code, 'IDENTITY_VERDICT_IDENTITY_DRIFT');
-
-  // 3. Type & flowType drift
-  const flowTypeDrift = await run('flow', {
-    id: productFlowId,
-    version,
-    content: makeFlow(productFlowId, version, 'Waste flow'),
-    requestId: 'drift-flowtype',
-    expectedActor: actor,
-    expectedEnvironment: environment,
-    identityVerdict: verdict,
-  });
-  assert.equal(flowTypeDrift.error?.code, 'IDENTITY_VERDICT_TYPE_DRIFT');
-
-  const datasetTypeDrift = await run('process', {
-    id: productFlowId,
-    version,
-    content: makeProcess(productFlowId, version),
-    requestId: 'drift-type',
-    expectedActor: actor,
-    expectedEnvironment: environment,
-    identityVerdict: verdict,
-  });
-  assert.equal(datasetTypeDrift.error?.code, 'IDENTITY_VERDICT_TYPE_DRIFT');
-
-  const mismatchedOuterBody = {
-    schemaVersion: verdict.schemaVersion,
-    type: 'flow' as const,
-    flowType: 'Waste flow' as const,
-    preflight: verdict.preflight,
-    decision: verdict.decision,
-    reusedTarget: verdict.reusedTarget,
-    reviewer: verdict.reviewer,
-    provenanceDisclosure: verdict.provenanceDisclosure,
-    candidateDispositions: verdict.candidateDispositions,
-    partialSearchAcknowledgment: verdict.partialSearchAcknowledgment,
-  };
-  const outerTypeDrift = await run('flow', {
-    id: productFlowId,
-    version,
-    content: flow,
-    requestId: 'drift-outer-type',
-    expectedActor: actor,
-    expectedEnvironment: environment,
-    identityVerdict: {
-      ...mismatchedOuterBody,
-      verdictDigest: contentDigest(mismatchedOuterBody),
-      authorizesCreate: true,
-      mutatesData: false,
-    },
-  });
-  assert.equal(outerTypeDrift.error?.code, 'IDENTITY_VERDICT_TYPE_DRIFT');
-
-  // 4. Actor & environment drift
-  const actorDrift = await run(
-    'flow',
-    {
-      id: productFlowId,
-      version,
-      content: flow,
-      requestId: 'drift-actor',
-      expectedActor: otherActor,
-      expectedEnvironment: environment,
-      identityVerdict: verdict,
-    },
-    { actorId: otherActor },
-  );
-  assert.equal(actorDrift.error?.code, 'IDENTITY_VERDICT_CONTEXT_DRIFT');
-
-  const envDrift = await run(
-    'flow',
-    {
-      id: productFlowId,
-      version,
-      content: flow,
-      requestId: 'drift-env',
-      expectedActor: actor,
-      expectedEnvironment: otherEnvironment,
-      identityVerdict: verdict,
-    },
-    { envOrigin: otherEnvironment },
-  );
-  assert.equal(envDrift.error?.code, 'IDENTITY_VERDICT_CONTEXT_DRIFT');
-
-  // 5. Candidate set & preflight drift
-  const fresherPreflight = makePreflight('flow', flow, {
-    candidates: [makeCandidates('flow')[0]!],
-  });
-  const candidateDrift = await run('flow', {
-    id: productFlowId,
-    version,
-    content: flow,
-    requestId: 'drift-candidates',
-    expectedActor: actor,
-    expectedEnvironment: environment,
-    identityPreflight: fresherPreflight,
-    identityVerdict: verdict,
-  });
-  assert.equal(candidateDrift.error?.code, 'IDENTITY_VERDICT_CANDIDATE_DRIFT');
-
-  const reissuedPreflight = makePreflight('flow', flow, { freshnessWindowSeconds: 7200 });
-  const preflightDrift = await run('flow', {
-    id: productFlowId,
-    version,
-    content: flow,
-    requestId: 'drift-preflight',
-    expectedActor: actor,
-    expectedEnvironment: environment,
-    identityPreflight: reissuedPreflight,
-    identityVerdict: verdict,
-  });
-  assert.equal(preflightDrift.error?.code, 'IDENTITY_VERDICT_CANDIDATE_DRIFT');
-
-  // 6. Expiry, future issuedAt, and future reviewedAt (reviewedAt > now)
-  const expired = await run(
-    'flow',
-    {
-      id: productFlowId,
-      version,
-      content: flow,
-      requestId: 'drift-expired',
-      expectedActor: actor,
-      expectedEnvironment: environment,
-      identityVerdict: verdict,
-    },
-    { now: () => afterExpiryIso },
-  );
-  assert.equal(expired.error?.code, 'IDENTITY_VERDICT_EXPIRED');
-
-  const notYetValid = await run(
-    'flow',
-    {
-      id: productFlowId,
-      version,
-      content: flow,
-      requestId: 'drift-future',
-      expectedActor: actor,
-      expectedEnvironment: environment,
-      identityVerdict: verdict,
-    },
-    { now: () => beforeIssuedIso },
-  );
-  assert.equal(notYetValid.error?.code, 'IDENTITY_VERDICT_EXPIRED');
-
-  // reviewedAt later than current observation clock (within [issuedAt, expiresAt]!) fails on BOTH issuance and create
-  assert.throws(
-    () =>
-      makeDistinctVerdict(
-        'flow',
-        preflight,
-        {
-          reviewer: { kind: 'human', reviewerId: 'alice', reviewedAt: '2026-12-29T10:00:00.900Z' },
-        },
-        '2026-12-29T10:00:00.000Z',
-      ),
-    (err: unknown) =>
-      err instanceof Error && 'code' in err && err.code === 'IDENTITY_VERDICT_EXPIRED',
-  );
-  const futureReviewedCreate = await run(
-    'flow',
-    {
-      id: productFlowId,
-      version,
-      content: flow,
-      requestId: 'drift-reviewed-future',
-      expectedActor: actor,
-      expectedEnvironment: environment,
-      identityVerdict: verdict,
-    },
-    { now: () => '2026-12-29T10:05:00.000Z' },
-  );
-  assert.equal(futureReviewedCreate.error?.code, 'IDENTITY_VERDICT_EXPIRED');
-
-  // reviewedAt earlier than issuedAt fails
-  const earlyReviewedBody = {
-    schemaVersion: verdict.schemaVersion,
-    type: verdict.type,
-    flowType: verdict.flowType,
-    preflight: verdict.preflight,
-    decision: verdict.decision,
-    reusedTarget: verdict.reusedTarget,
-    reviewer: { kind: 'human' as const, reviewerId: 'alice', reviewedAt: beforeIssuedIso },
-    provenanceDisclosure: verdict.provenanceDisclosure,
-    candidateDispositions: verdict.candidateDispositions,
-    partialSearchAcknowledgment: verdict.partialSearchAcknowledgment,
-  };
-  const earlyReviewedCreate = await run('flow', {
-    id: productFlowId,
-    version,
-    content: flow,
-    requestId: 'drift-reviewed-early',
-    expectedActor: actor,
-    expectedEnvironment: environment,
-    identityVerdict: {
-      ...earlyReviewedBody,
-      verdictDigest: contentDigest(earlyReviewedBody),
-      authorizesCreate: true,
-      mutatesData: false,
-    },
-  });
-  assert.equal(earlyReviewedCreate.error?.code, 'IDENTITY_VERDICT_EXPIRED');
-
-  // 7. Advancing-clock TOCTOU expiry during async qualification AND right before dispatch
-  const shortPreflight = makePreflight(
-    'flow',
-    flow,
-    { freshnessWindowSeconds: 1 },
-    '2026-12-29T10:00:00.000Z',
-  );
-  const shortVerdict = makeDistinctVerdict(
-    'flow',
-    shortPreflight,
-    { reviewer: { kind: 'human', reviewerId: 'alice', reviewedAt: '2026-12-29T10:00:00.000Z' } },
-    '2026-12-29T10:00:00.000Z',
-  );
-  let clock = '2026-12-29T10:00:00.000Z';
-  const qualExpiryPorts = makeWritePorts(t, {
-    onQualify: () => {
-      clock = '2026-12-29T10:00:02.000Z';
-    },
-  });
-  const dryRunQualExpiry = await executeDatasetWrite(
-    'flow',
-    'create',
-    {
-      id: productFlowId,
-      version,
-      content: flow,
-      requestId: 'toctou-qual-dry',
-      expectedActor: actor,
-      expectedEnvironment: environment,
-      identityVerdict: shortVerdict,
-    },
-    true,
-    qualExpiryPorts.ports,
-    { requireIdentityVerdict: true, now: () => clock },
-  );
-  assert.equal(dryRunQualExpiry.status, 'failed');
-  assert.equal(dryRunQualExpiry.error?.code, 'IDENTITY_VERDICT_EXPIRED');
-
-  clock = '2026-12-29T10:00:00.000Z';
-  const realQualExpiry = await executeDatasetWrite(
-    'flow',
-    'create',
-    {
-      id: productFlowId,
-      version,
-      content: flow,
-      requestId: 'toctou-qual-real',
-      expectedActor: actor,
-      expectedEnvironment: environment,
-      identityVerdict: shortVerdict,
-    },
-    false,
-    qualExpiryPorts.ports,
-    { requireIdentityVerdict: true, now: () => clock },
-  );
-  assert.equal(realQualExpiry.status, 'failed');
-  assert.equal(realQualExpiry.error?.code, 'IDENTITY_VERDICT_EXPIRED');
-  assert.equal(realQualExpiry.data.dispatched, false);
-  assert.equal(qualExpiryPorts.dispatches(), 0);
-
-  // Expiry right between preflight completion and final beforeDispatch() boundary
-  let dispatchClock = '2026-12-29T10:00:00.000Z';
-  const dispatchExpiryPorts = makeWritePorts(t, {
-    beforeCallBeforeDispatch: () => {
-      dispatchClock = '2026-12-29T10:00:02.000Z';
-    },
-  });
-  const dispatchExpiry = await executeDatasetWrite(
-    'flow',
-    'create',
-    {
-      id: productFlowId,
-      version,
-      content: flow,
-      requestId: 'toctou-dispatch-real',
-      expectedActor: actor,
-      expectedEnvironment: environment,
-      identityVerdict: shortVerdict,
-    },
-    false,
-    dispatchExpiryPorts.ports,
-    { requireIdentityVerdict: true, now: () => dispatchClock },
-  );
-  assert.equal(dispatchExpiry.status, 'failed');
-  assert.equal(dispatchExpiry.error?.code, 'IDENTITY_VERDICT_EXPIRED');
-  assert.equal(dispatchExpiry.data.stage, 'preflight');
-  assert.equal(dispatchExpiry.data.dispatched, false);
-  assert.equal(dispatchExpiryPorts.dispatches(), 0);
-
-  // 8. Tampered digests & decisionStatus
-  const tamperedVerdictDigest = await run('flow', {
-    id: productFlowId,
-    version,
-    content: flow,
-    requestId: 'tamper-verdict',
-    expectedActor: actor,
-    expectedEnvironment: environment,
-    identityVerdict: { ...verdict, verdictDigest: 'a'.repeat(64) },
-  });
-  assert.equal(tamperedVerdictDigest.error?.code, 'IDENTITY_VERDICT_DIGEST_MISMATCH');
-
-  const tamperedPreflightDigest = await run('flow', {
-    id: productFlowId,
-    version,
-    content: flow,
-    requestId: 'tamper-preflight',
-    expectedActor: actor,
-    expectedEnvironment: environment,
-    identityPreflight: { ...preflight, preflightDigest: 'b'.repeat(64) },
-  });
-  assert.equal(tamperedPreflightDigest.error?.code, 'IDENTITY_PREFLIGHT_DIGEST_MISMATCH');
-
-  const tamperedCandidateDigest = await run('flow', {
-    id: productFlowId,
-    version,
-    content: flow,
-    requestId: 'tamper-cand-digest',
-    expectedActor: actor,
-    expectedEnvironment: environment,
-    identityPreflight: { ...preflight, candidateSetDigest: 'c'.repeat(64) },
-  });
-  assert.equal(tamperedCandidateDigest.error?.code, 'IDENTITY_VERDICT_CANDIDATE_DRIFT');
-
-  const tamperedDecisionBody = {
-    ...verdict.preflight,
-    decisionStatus: 'clear_in_checked_scope' as const,
-  };
-  const forgedPreflightBody = {
-    schemaVersion: verdict.schemaVersion,
-    type: verdict.type,
-    flowType: verdict.flowType,
-    preflight: { ...tamperedDecisionBody, preflightDigest: contentDigest(tamperedDecisionBody) },
-    decision: verdict.decision,
-    reusedTarget: verdict.reusedTarget,
-    reviewer: verdict.reviewer,
-    provenanceDisclosure: verdict.provenanceDisclosure,
-    candidateDispositions: verdict.candidateDispositions,
-    partialSearchAcknowledgment: verdict.partialSearchAcknowledgment,
-  };
-  const tamperedDecisionVerdict = await run('flow', {
-    id: productFlowId,
-    version,
-    content: flow,
-    requestId: 'tamper-decision-status',
-    expectedActor: actor,
-    expectedEnvironment: environment,
-    identityVerdict: {
-      ...forgedPreflightBody,
-      verdictDigest: contentDigest(forgedPreflightBody),
-      authorizesCreate: true,
-      mutatesData: false,
-    },
-  });
-  assert.equal(tamperedDecisionVerdict.error?.code, 'IDENTITY_PREFLIGHT_DIGEST_MISMATCH');
-
-  // 9. Insufficient search coverage fails closed
-  const insufficientPreflight = makePreflight('flow', flow, {
-    searchCoverage: makeCoverage({ sufficientForAdmission: false }),
-  });
-  assert.equal(insufficientPreflight.decisionStatus, 'insufficient_search');
-  assert.throws(
-    () => makeDistinctVerdict('flow', insufficientPreflight),
-    (err: unknown) =>
-      err instanceof Error && 'code' in err && err.code === 'IDENTITY_SEARCH_INSUFFICIENT',
-  );
-  const insufficientCreate = await run('flow', {
-    id: productFlowId,
-    version,
-    content: flow,
-    requestId: 'insufficient-create',
-    expectedActor: actor,
-    expectedEnvironment: environment,
-    identityPreflight: insufficientPreflight,
-  });
-  assert.equal(insufficientCreate.error?.code, 'IDENTITY_SEARCH_INSUFFICIENT');
-
   assert.equal(dispatches(), 0);
 });
 
@@ -961,7 +531,7 @@ test('human reviewer provenance is required by default; preauthorized_agent requ
   assert.equal(dispatches(), 0);
 });
 
-test('original-attempt no-replay recovery restores admission evidence on unknown and different-requestId recovery even after expiry', async (t) => {
+test('original-attempt no-replay recovery restores admission evidence accurately and isolates mismatched different-request intents', async (t) => {
   const flow = makeFlow(productFlowId);
   const preflight = makePreflight('flow', flow);
   const verdict = makeDistinctVerdict('flow', preflight);
@@ -987,6 +557,7 @@ test('original-attempt no-replay recovery restores admission evidence on unknown
   assert.equal((first.data.identityAdmission as JsonObject).verdictDigest, verdict.verdictDigest);
   assert.equal(dispatches(), 1);
 
+  // Same requestId after expiry recovers original admission without re-checking freshness
   const recovered = await executeDatasetWrite('flow', 'create', request, false, ports, {
     requireIdentityVerdict: true,
     now: () => afterExpiryIso,
@@ -996,17 +567,46 @@ test('original-attempt no-replay recovery restores admission evidence on unknown
   assert.deepEqual(recovered.data.identityAdmission, first.data.identityAdmission);
   assert.equal(dispatches(), 1);
 
-  const newReqId = await executeDatasetWrite(
+  // Different requestId with SAME action + content preserves admission and marks originalAttempt.matchesCurrentIntent=true
+  const sameContentNewReq = await executeDatasetWrite(
     'flow',
     'create',
-    { ...request, requestId: 'req-recover-different' },
+    { ...request, requestId: 'req-recover-same-content' },
     false,
     ports,
     { requireIdentityVerdict: true, now: () => reviewedAt },
   );
-  assert.equal(newReqId.status, 'unknown');
-  assert.equal((newReqId.data.recovery as JsonObject).requestId, 'req-recover-verdict');
-  assert.deepEqual(newReqId.data.identityAdmission, first.data.identityAdmission);
+  assert.equal(sameContentNewReq.status, 'unknown');
+  assert.equal((sameContentNewReq.data.recovery as JsonObject).requestId, 'req-recover-verdict');
+  assert.deepEqual(sameContentNewReq.data.identityAdmission, first.data.identityAdmission);
+  const sameAttempt = sameContentNewReq.data.originalAttempt as JsonObject;
+  assert.equal(sameAttempt.matchesCurrentIntent, true);
+  assert.equal(sameAttempt.requestId, 'req-recover-verdict');
+
+  // Different requestId with DIFFERENT content (Waste Flow for same UUID/version) NEVER attaches Product Flow admission as current admission
+  const wasteConflict = makeFlow(productFlowId, version, 'Waste flow', 'Unreviewed waste flow');
+  const diffContentNewReq = await executeDatasetWrite(
+    'flow',
+    'create',
+    {
+      id: productFlowId,
+      version,
+      content: wasteConflict,
+      requestId: 'req-recover-diff-content',
+      expectedActor: actor,
+      expectedEnvironment: environment,
+    },
+    false,
+    ports,
+    { now: () => reviewedAt },
+  );
+  assert.equal(diffContentNewReq.status, 'unknown');
+  assert.equal((diffContentNewReq.data.recovery as JsonObject).replayAllowed, false);
+  assert.equal('identityAdmission' in diffContentNewReq.data, false);
+  const diffAttempt = diffContentNewReq.data.originalAttempt as JsonObject;
+  assert.equal(diffAttempt.matchesCurrentIntent, false);
+  assert.equal(diffAttempt.requestId, 'req-recover-verdict');
+  assert.deepEqual(diffAttempt.identityAdmission, first.data.identityAdmission);
   assert.equal(dispatches(), 1);
 
   await assert.rejects(

@@ -30,7 +30,7 @@ import {
 } from './identity-verdict-types.js';
 import { CommandInputError } from '../shared/command-result.js';
 
-const EXACT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const EXACT_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u;
 const EXACT_VERSION_RE = /^\d{2}\.\d{2}\.\d{3}$/u;
 const EXACT_SHA256_RE = /^[0-9a-f]{64}$/u;
 const ISO_UTC_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,3})?Z$/u;
@@ -74,7 +74,7 @@ function exactString(value: unknown, label: string): string {
 export function exactUuid(value: unknown, label: string): string {
   const raw = exactString(value, label);
   if (!EXACT_UUID_RE.test(raw)) {
-    failIdentity('IDENTITY_INPUT_INVALID', `${label} must be a canonical UUID.`);
+    failIdentity('IDENTITY_INPUT_INVALID', `${label} must be a lowercase canonical UUID.`);
   }
   return raw;
 }

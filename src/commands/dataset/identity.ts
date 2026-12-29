@@ -109,10 +109,10 @@ export function applyIdentityVerdictAction(
     ];
   } else {
     const reused = verdict.reusedTarget!;
-    value.summary = `${type} identity verdict by ${reviewerLabel} selected reuse of ${reused.id}@${reused.version} over ${boundsLabel}; create is blocked and no dataset was mutated.`;
+    value.summary = `${type} identity verdict by ${reviewerLabel} selected reuse of ${reused.id}@${reused.version} (digest=${reused.contentDigest}) over ${boundsLabel}; create is blocked and no dataset was mutated.`;
     value.nextActions = [
       {
-        description: `Inspect and reuse existing ${type} ${reused.id}@${reused.version}.`,
+        description: `Inspect and reuse existing ${type} ${reused.id}@${reused.version} (digest=${reused.contentDigest}).`,
         command: `tiangong-lca dataset ${type} get --id ${shellArgument(reused.id)} --version ${shellArgument(reused.version)} --json`,
       },
     ];

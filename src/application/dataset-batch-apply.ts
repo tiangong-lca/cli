@@ -133,6 +133,45 @@ function nonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
+const UNSUPPORTED_BATCH_IDENTITY_FIELDS = [
+  'identityPreflight',
+  'identityVerdict',
+  'allowPreauthorizedAgentProfile',
+  'requireIdentityVerdict',
+  'create_new',
+  'skipIdentityCheck',
+  'admission',
+];
+
+export function assertNoUnsupportedBatchIdentityFields(
+  record: JsonObject,
+  label: string,
+  recursive = false,
+): void {
+  for (const [key, entry] of Object.entries(record)) {
+    if (UNSUPPORTED_BATCH_IDENTITY_FIELDS.includes(key) && entry !== undefined) {
+      throw new CommandInputError(
+        'CAPABILITY_UNSUPPORTED',
+        `${label}: ${key} is not supported in dataset batch-apply; use single-dataset dataset flow|process create for content-bound identity admission.`,
+        'capability_unsupported',
+      );
+    }
+    if (recursive && isObject(entry)) {
+      assertNoUnsupportedBatchIdentityFields(entry, `${label}.${key}`, true);
+    } else if (recursive && Array.isArray(entry)) {
+      for (let i = 0; i < entry.length; i++) {
+        if (isObject(entry[i])) {
+          assertNoUnsupportedBatchIdentityFields(
+            entry[i] as JsonObject,
+            `${label}.${key}[${i}]`,
+            true,
+          );
+        }
+      }
+    }
+  }
+}
+
 function normalizeOperations(
   rawOperations: readonly BatchManifestRawOperation[],
   defaultReadback: boolean,
@@ -144,13 +183,6 @@ function normalizeOperations(
       'Batch manifest must contain at least one operation.',
     );
   }
-  const unsupportedIdentityFields = [
-    'identityPreflight',
-    'identityVerdict',
-    'allowPreauthorizedAgentProfile',
-    'requireIdentityVerdict',
-    'create_new',
-  ];
   const seenIds = new Set<string>();
   return rawOperations.map((raw, index) => {
     if (!isObject(raw)) {
@@ -159,17 +191,7 @@ function normalizeOperations(
         `Manifest entry ${index} must be a JSON object.`,
       );
     }
-    const rawRecord = raw as JsonObject;
-    const unsupportedIdentityField = unsupportedIdentityFields.find(
-      (field) => rawRecord[field] !== undefined,
-    );
-    if (unsupportedIdentityField !== undefined) {
-      throw new CommandInputError(
-        'CAPABILITY_UNSUPPORTED',
-        `Manifest entry ${index}: ${unsupportedIdentityField} is not supported in dataset batch-apply; use single-dataset dataset flow|process create for content-bound identity admission.`,
-        'capability_unsupported',
-      );
-    }
+    assertNoUnsupportedBatchIdentityFields(raw as JsonObject, `Manifest entry ${index}`);
     const type = raw.type;
     if (typeof type !== 'string' || !writableDatasetTypes.includes(type as WritableDatasetType)) {
       throw new CommandInputError(
@@ -199,10 +221,17 @@ function normalizeOperations(
         `Manifest entry ${index}: verifyReadback must be boolean.`,
       );
     }
-    if (raw.extraData !== undefined && !isObject(raw.extraData)) {
-      throw new CommandInputError(
-        'BATCH_MANIFEST_INVALID',
-        `Manifest entry ${index}: extraData must be a JSON object.`,
+    if (raw.extraData !== undefined) {
+      if (!isObject(raw.extraData)) {
+        throw new CommandInputError(
+          'BATCH_MANIFEST_INVALID',
+          `Manifest entry ${index}: extraData must be a JSON object.`,
+        );
+      }
+      assertNoUnsupportedBatchIdentityFields(
+        raw.extraData,
+        `Manifest entry ${index}.extraData`,
+        true,
       );
     }
 

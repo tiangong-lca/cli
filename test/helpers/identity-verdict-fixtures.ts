@@ -51,6 +51,9 @@ export function makeFlow(
             baseName: [{ '@xml:lang': 'en', '#text': baseName }],
           },
         },
+        quantitativeReference: {
+          referenceToReferenceFlowProperty: '0',
+        },
       },
       modellingAndValidation: {
         LCIMethod: {
@@ -60,6 +63,17 @@ export function makeFlow(
       administrativeInformation: {
         publicationAndOwnership: {
           'common:dataSetVersion': ver,
+        },
+      },
+      flowProperties: {
+        flowProperty: {
+          '@dataSetInternalID': '0',
+          referenceToFlowPropertyDataSet: {
+            '@type': 'flow property data set',
+            '@refObjectId': '55555555-5555-4555-8555-555555555555',
+            '@version': '01.00.000',
+          },
+          meanValue: '1',
         },
       },
     },

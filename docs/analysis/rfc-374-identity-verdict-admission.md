@@ -41,7 +41,7 @@ Putting `"create_new"` in a local build plan or omitting identity preflight from
   - **Elementary Flow is explicitly excluded** from new-identity verdict admission (fail-closed `IDENTITY_ADMISSION_TYPE_EXCLUDED` rejection if an Elementary Flow attempts verdict-backed preflight, verdict issuance, or creation).
   - Strictly orthogonal to purpose/evidence admission (`database#728`): identity admission answers _"should this new identity be created rather than reusing an existing exact identity?"_; purpose admission answers _"why was this candidate authored and what evidence backs it?"_. Neither substitutes for the other.
   - Strictly orthogonal to `save` (editing an existing draft version) and `delete`, and introduces **no alternate write path, database bypass, or publication shortcut**.
-  - **Batch scope boundary**: `dataset batch-apply` does not support content-bound identity verdict admission; manifest entries carrying `identityPreflight`, `identityVerdict`, `allowPreauthorizedAgentProfile`, `requireIdentityVerdict`, or `create_new` fail closed with `CAPABILITY_UNSUPPORTED`. Verdict-governed new drafts must use single-dataset `dataset flow|process create`.
+  - **Batch scope boundary**: `dataset batch-apply` does not support content-bound identity verdict admission; manifest root objects, operations, and nested `extraData` carrying `identityPreflight`, `identityVerdict`, `allowPreauthorizedAgentProfile`, `requireIdentityVerdict`, `create_new`, `skipIdentityCheck`, or `admission` fail closed with `CAPABILITY_UNSUPPORTED`. Verdict-governed new drafts must use single-dataset `dataset flow|process create`.
 - **Out of scope**:
   - Scientific adjudication of specific datasets, platform UI (`platform#431`), or Foundry-internal task orchestration.
 

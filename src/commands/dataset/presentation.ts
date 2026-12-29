@@ -1,5 +1,6 @@
-import { isObject, type JsonObject } from '../../application/dataset-types.js';
+import { isObject, object, type JsonObject } from '../../application/dataset-types.js';
 import { contentDigest } from '../../application/dataset-content.js';
+import type { CommandResult } from '../../shared/command-result.js';
 
 export function validationSummary(report: JsonObject): JsonObject {
   const summary = { ...report };
@@ -118,4 +119,89 @@ export function artifactSummary(data: JsonObject): JsonObject {
     }
   }
   return summary;
+}
+export function projectDatasetOutputData(action: string | undefined, value: CommandResult): void {
+  if (action === 'prepare') {
+    value.data = {
+      schemaVersion: value.data.schemaVersion,
+      datasetCount: (value.data.datasets as unknown[]).length,
+      backgroundCount: (value.data.backgrounds as unknown[]).length,
+      methods: value.data.methods,
+      amount: value.data.amount,
+    };
+  }
+  if (action === 'get-result') {
+    const details = object(value.data.data, 'result data');
+    value.data = {
+      ...value.data,
+      data: {
+        result: details.result,
+        ...(Array.isArray(details.items) ? { itemCount: details.items.length } : {}),
+        ...(Array.isArray(details.impacts) ? { impactCount: details.impacts.length } : {}),
+        ...(details.lciAvailable === undefined
+          ? {}
+          : { lciAvailable: details.lciAvailable, lciaAvailable: details.lciaAvailable }),
+      },
+    };
+  }
+  if (action === 'get') delete value.data.content;
+  if (action === 'compare') {
+    value.data = comparisonSummary(value.data);
+    value.completeness.stdoutProjection = 'artifact_summary';
+  }
+  if (action === 'identity-preflight') {
+    value.data = identityPreflightSummary(value.data);
+    value.completeness.stdoutProjection = 'artifact_summary';
+  }
+  if (action === 'identity-verdict') {
+    value.data = identityVerdictSummary(value.data);
+    value.completeness.stdoutProjection = 'artifact_summary';
+  }
+  if (
+    [
+      'get-result',
+      'diff',
+      'patch',
+      'translations extract',
+      'translations apply',
+      'graph',
+      'build-resulting-process',
+      'upload-attachments',
+    ].includes(action!)
+  ) {
+    value.data = artifactSummary(value.data);
+    value.completeness.stdoutProjection = 'artifact_summary';
+  }
+}
+export function selectDatasetReplyTemplate(
+  action: string | undefined,
+  value: CommandResult,
+  dryRun: boolean,
+) {
+  if (value.status === 'unknown') return 'outcome-unknown' as const;
+  if (value.status === 'partial') return 'partial-result' as const;
+  if (value.outcome === 'preview_completed') return 'preview-result' as const;
+  if (['create', 'save', 'delete'].includes(action!) && value.status === 'completed')
+    return dryRun ? ('preview-result' as const) : ('operation-completed' as const);
+  if (value.status === 'failed') return 'command-failed' as const;
+  if (action === 'validate' || action === 'admit') return 'validation-result' as const;
+  if (
+    [
+      'diff',
+      'patch',
+      'translations extract',
+      'translations apply',
+      'graph',
+      'build-resulting-process',
+      'upload-attachments',
+      'identity-verdict',
+    ].includes(action!)
+  )
+    return 'operation-completed' as const;
+  if (
+    (action === 'search' && (value.data.candidates as unknown[]).length > 1) ||
+    (action === 'identity-preflight' && value.outcome === 'identity_preflight_manual_review')
+  )
+    return 'decision-required' as const;
+  return 'query-result' as const;
 }
