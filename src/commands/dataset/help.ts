@@ -106,7 +106,7 @@ export const requestShapes: Partial<Record<CanonicalDatasetAction, unknown>> = {
   validate: {
     content: 'canonical dataset JSON in --input',
     referenceDocuments:
-      'optional --reference-documents JSON object {documents: [...]} of exact Flow documents to check every exchange name and FlowProperty/UnitGroup documents for annual evidence',
+      'optional --reference-documents JSON object {documents: [...]} of exact Flow documents for exchange-name and allocation semantic checks, plus FlowProperty/UnitGroup documents for annual evidence',
   },
   admit: {
     input: 'single Process JSON/JSONL file or directory of Process JSON/JSONL files',

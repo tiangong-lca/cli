@@ -45,12 +45,13 @@ export const datasetContract: DatasetPorts['contract'] = async (type, include) =
     ),
   };
 };
-export const datasetValidation: DatasetPorts['validate'] = async (
+export const datasetValidation = async (
   type: DatasetType,
   content: JsonObject,
   checks: string[],
   referenceDocuments?: JsonObject[],
-) => {
+  flowDocuments?: JsonObject[],
+): Promise<JsonObject> => {
   requireContent(type, content);
   if (checks.includes('business') && type !== 'lciamethod') {
     const report = await runDatasetValidate({
@@ -58,31 +59,40 @@ export const datasetValidation: DatasetPorts['validate'] = async (
       type: datasetKinds[type],
       rawInput: content,
       referenceDocuments,
+      ...(flowDocuments !== undefined ? { flowDocuments } : {}),
     });
     const row = report.rows[0]!;
+    const layers = row.validation_layers!;
+    const unresolvedAnnualCodes = [
+      'annual_volume_reference_unresolved',
+      'annual_supply_or_production_volume_not_annualized',
+    ];
+    const unresolvedAnnualOnly =
+      row.annual_volume?.status === 'unresolved' &&
+      layers.authoring_evidence.issues.every((issue) => unresolvedAnnualCodes.includes(issue.code));
+    const hardFailed =
+      layers.schema.status === 'failed' ||
+      layers.content.status === 'failed' ||
+      (layers.authoring_evidence.status === 'failed' && !unresolvedAnnualOnly) ||
+      row.flow_reference_names?.status === 'failed' ||
+      row.allocation_semantics?.status === 'failed' ||
+      row.allocation_semantics?.coverage.some(({ status }) => status === 'invalid') === true;
+    const incomplete =
+      !hardFailed &&
+      (row.flow_reference_names?.status === 'unresolved' ||
+        row.allocation_semantics?.status === 'unresolved' ||
+        unresolvedAnnualOnly);
     return {
       ...row,
-      status:
-        row.flow_reference_names?.status === 'failed'
-          ? 'failed'
-          : (row.status === 'valid' && row.flow_reference_names?.status === 'unresolved') ||
-              row.allocation_semantics?.status === 'unresolved' ||
-              (row.annual_volume?.status === 'unresolved' &&
-                row.issues.every((issue) =>
-                  [
-                    'annual_volume_reference_unresolved',
-                    'annual_supply_or_production_volume_not_annualized',
-                  ].includes(issue.code),
-                ))
-            ? 'incomplete'
-            : row.status === 'valid'
-              ? 'passed'
-              : 'failed',
+      status: hardFailed ? 'failed' : incomplete ? 'incomplete' : 'passed',
       checks,
       notChecked: [
         'remote_references',
         ...(row.flow_reference_names?.status === 'unresolved'
           ? ['process_exchange_flow_reference_names']
+          : []),
+        ...(row.allocation_semantics?.status === 'unresolved'
+          ? ['process_allocation_semantics']
           : []),
       ],
     };

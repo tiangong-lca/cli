@@ -1,4 +1,5 @@
 import { validateProcessPayload } from '../validation/process-payload-validation.js';
+import { distinctReferenceDocuments } from '../validation/process-flow-reference-names.js';
 import {
   semanticContextFromInput,
   type ProcessSemanticContext,
@@ -69,6 +70,7 @@ export type DatasetValidateReport = {
 
 export type RunDatasetValidateOptions = {
   referenceDocuments?: readonly Record<string, unknown>[];
+  flowDocuments?: readonly Record<string, unknown>[];
   inputPath: string;
   type?: string | null;
   outDir?: string | null;
@@ -388,12 +390,27 @@ export async function runDatasetValidate(
 ): Promise<DatasetValidateReport> {
   const requestedType = normalizeType(options.type);
   const rows = materializeDatasetRows(options.inputPath, options.rawInput);
-  const reports = rows.map((row) =>
-    validateRow(row, requestedType, options.schemas, {
-      ...semanticContextFromInput(row.row),
+  const suppliedFlowDocuments =
+    options.flowDocuments !== undefined
+      ? distinctReferenceDocuments(options.flowDocuments)
+      : (options.referenceDocuments ?? []).filter((document) => isRecord(document.flowDataSet));
+  const reports = rows.map((row) => {
+    const semanticContext = semanticContextFromInput(row.row);
+    const flowDocuments =
+      options.flowDocuments !== undefined
+        ? suppliedFlowDocuments
+        : distinctReferenceDocuments([
+            ...suppliedFlowDocuments,
+            ...(semanticContext.flow_documents ?? []),
+          ]);
+    return validateRow(row, requestedType, options.schemas, {
+      ...semanticContext,
       reference_documents: options.referenceDocuments,
-    }),
-  );
+      ...(options.flowDocuments !== undefined || flowDocuments.length > 0
+        ? { flow_documents: flowDocuments }
+        : {}),
+    });
+  });
   const invalidRows = reports.filter((row) => row.status === 'invalid');
   const files = buildFiles(options.outDir);
 

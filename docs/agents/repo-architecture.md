@@ -30,8 +30,8 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: '2026-12-29'
-lastReviewedCommit: '5c68bd3e61f1332f7aad4f870cae6183ca255379'
+lastReviewedAt: 2026-12-29
+lastReviewedCommit: 3b18e963f0895b9d660b520090c81c996269da0a
 lastReviewedNote: 'Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows and added fail-closed exact-SHA release gate deduplication.'
 related:
   - ../../AGENTS.md
@@ -246,7 +246,7 @@ Task PCR content uses `src/commands/pcr.ts` and `src/lib/pcr/{contract,release,c
 
 ## Process allocation admission and resulting-process lineage
 
-`process-semantic-validation.ts` adapts the pinned SDK's pure, versioned `analyzeProcessSemantics` API. `validateProcessPayload` keeps structural, authoring, content and multilingual layers and reports `allocation_semantics` separately, including unresolved coverage, candidate hash, exact Flow-document hashes, profile and tolerance. Local callers supply `semantic_context.flow_documents` containing complete exact-version Flow datasets; the adapter validates their schema and original identity without fetching or rewriting scientific data. A local report can be unresolved; draft and publish admission requires a passed report. A generator's optional `allocation_transformation` receipt binds its candidate hash and declared profile. A schema-valid wrong recipient cannot reveal lost source identity, so this receipt is generator evidence rather than a validator retargeting policy.
+`process-semantic-validation.ts` adapts the pinned SDK's pure, versioned `analyzeProcessSemantics` API. `validateProcessPayload` keeps structural, authoring, content and multilingual layers and reports `allocation_semantics` separately, including unresolved coverage, candidate hash, exact Flow-document hashes, profile and tolerance. Local callers supply exact-version Flow datasets either via `semantic_context.flow_documents` or via `--reference-documents` (which routes `flowDataSet` entries into `flow_documents` without passing non-Flow support documents through `FlowSchema`); online `--checks schema,business,references` and guarded `create`/`save` bind fetched remote exact Flow documents without allowing local-only documents to spoof unreadable remote Flows. Hard schema, content, multilingual, authoring-evidence, or allocation failures keep `dataset process validate` at `validation_failed` even when allocation evidence is also unresolved, while pure unresolved external evidence stays `validation_incomplete` with `process_allocation_semantics` in `notChecked`. A generator's optional `allocation_transformation` receipt binds its candidate hash and declared profile. A schema-valid wrong recipient cannot reveal lost source identity, so this receipt is generator evidence rather than a validator retargeting policy.
 
 Remote process create, save-draft and state-aware save/publish routes share `process-allocation-write-admission.ts`. Immediately before dispatch they read explicit target Flows through the existing current-user Supabase RLS boundary at exact UUID/version. Missing or ambiguous evidence blocks dispatch. Supplied local Flow bytes must match those reads; admission then recomputes semantics against fresh bytes. Local evidence alone cannot authorize a forged Product type for a remote Elementary Flow. These reads introduce no privileged credential or production mutation.
 
