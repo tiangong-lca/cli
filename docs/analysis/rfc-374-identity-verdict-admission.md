@@ -17,7 +17,7 @@ checkPaths:
   - src/application/dataset-write.ts
   - src/commands/dataset.ts
 lastReviewedAt: 2026-12-29
-lastReviewedCommit: 6a6d579354beae09438c4558f1d6d997a10e32e0
+lastReviewedCommit: d6e8e771e8663e1a3c38dc85da1c6bad00219d3a
 lastReviewedNote: 'Aligned RFC #374 with the implemented CLI 0.2.0+ identity-preflight, identity-verdict, and dataset flow|process create verdict admission contract.'
 related:
   - ../AGENTS.md
