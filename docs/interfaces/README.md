@@ -12,8 +12,8 @@ whenToUpdate:
   - when the documented scope or behavior changes
 checkPaths:
   - docs/interfaces/**
-lastReviewedAt: 2026-12-23
-lastReviewedCommit: bab0cd2fce156e281bfecb7ee766d09dba054d99
+lastReviewedAt: 2026-12-29
+lastReviewedCommit: 0958fcd5546fac0704ab4b6962e62d5d45a47a61
 lastReviewedNote: 'CLI #618 Source 接口区分附件上传和下载。'
 ---
 

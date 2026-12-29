@@ -84,12 +84,21 @@ export const flags: Record<CanonicalDatasetAction, string[]> = {
   statistics: ['input', 'scope', 'owner', 'state', 'group-by', 'max-rows'],
   'download-attachments': ['id', 'version', 'output'],
   'upload-attachments': ['input', 'dry-run'],
+  compare: ['input'],
 };
 export const requestShapes: Partial<Record<CanonicalDatasetAction, unknown>> = {
   'download-attachments': {
     id: 'Source UUID',
     version: 'exact 00.00.000',
     output: 'new directory in an existing parent',
+  },
+  compare: {
+    proposed:
+      'canonical proposed Source document ({ sourceDataSet: { sourceInformation: { dataSetInformation: ... } } }) with at least one bibliographic or identity field',
+    candidates:
+      'array of mutually exclusive entries: (a) direct canonical Source document ({ sourceDataSet }) with exact UUID and 00.00.000 version; (b) successful descriptor ({ readStatus?: "ok", content, id?, version?, stateCode?, availableVersions? }); or (c) failed-read descriptor ({ readStatus: "failed", readError: "<required>", id?, version?, availableVersions? }) without content',
+    coverage:
+      'optional bounded discovery metadata ({ scope?, source?, query?, returned?: >=0, total?: >=returned|null, truncated?: boolean, candidateBudget?: >=1|null, readStatus?: "ok"|"failed", readError?: "<required when readStatus is failed, forbidden when ok>" })',
   },
   'upload-attachments': {
     content: 'canonical Source with referenceToDigitalFile entries',
@@ -245,6 +254,8 @@ function actionExample(type: DatasetType, action: CanonicalDatasetAction): strin
       return `${command} --input content.json --json`;
     case 'admit':
       return `${command} --input ./processes --reference-documents ./references.json --json`;
+    case 'compare':
+      return `${command} --input comparison-request.json --json`;
     case 'create':
     case 'save':
     case 'delete':
@@ -287,9 +298,11 @@ export function help(type: DatasetType, action?: CanonicalDatasetAction) {
     effects:
       action === 'download-attachments'
         ? 'Read one visible Source version and its authorized ../external_docs/ files. Create a new directory only on complete success. data.files lists source_uri, path, bytes, sha256 and content_type. External links and redirects are refused.'
-        : action === 'result-group'
-          ? 'Inspect and recover are read-only. Save computes and persists one exact Model and its complete result group using the guarded service.'
-          : 'Reads and local processing do not save, review or publish datasets. Mutations are explicit.',
+        : action === 'compare'
+          ? 'Strictly offline and read-only. Compares a proposed canonical Source against supplied candidate versions, reporting normalized identifier equivalence, own vs cited vs ambiguous roles, edition differences, bibliographic conflicts, attachment diffs, and bounded coverage without selecting a winner or mutating datasets.'
+          : action === 'result-group'
+            ? 'Inspect and recover are read-only. Save computes and persists one exact Model and its complete result group using the guarded service.'
+            : 'Reads and local processing do not save, review or publish datasets. Mutations are explicit.',
     defaults:
       action === 'validate'
         ? { checks: type === 'lciamethod' ? ['schema'] : ['schema', 'business'] }
@@ -333,9 +346,13 @@ export function help(type: DatasetType, action?: CanonicalDatasetAction) {
                     ? [
                         'Strictly offline with zero network calls. Evaluates schema, content hygiene, flow-name admission (against --reference-documents), batch duplicate/version collisions, and annualSupplyOrProductionVolume. --allow-unknown-annual enables process-metadata-unknown-annual.v1 only for explicit [] and emits ruleVerification: false.',
                       ]
-                    : action && ['create', 'save', 'delete'].includes(action)
-                      ? ['Unavailable server protections fail explicitly before mutation.']
-                      : [],
+                    : action === 'compare'
+                      ? [
+                          'Operates only on supplied canonical Source documents and declared bounded coverage metadata. Matches apply only to the exact compared candidate version and never transfer silently to other versions. Never claims absence outside the checked scope, selects a winner, merges records, or changes create semantics.',
+                        ]
+                      : action && ['create', 'save', 'delete'].includes(action)
+                        ? ['Unavailable server protections fail explicitly before mutation.']
+                        : [],
     errors: {
       0: 'completed or accepted',
       1: 'business failure, partial/incomplete or unknown result',

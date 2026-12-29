@@ -17,6 +17,7 @@ language: zh-CN
 | 动作 | Source 语义 |
 | --- | --- |
 | `get` / `list` / `search` / `versions` | 读取或查找来源记录及精确版本，搜索结果保留匹配依据。 |
+| `compare` | 离线只读比较拟议 Source 与给定候选精确版本，报告标识符等价依据、自有/引用/歧义角色、版本与版次差异、书目冲突、附件清单差异及有界检查范围；不选定胜出者、不合并且不修改数据集。 |
 | `contract` | 返回来源内容 schema、分类和可用规则及其版本。 |
 | `validate` | 检查记录结构、引用和适用的业务规则，明确附件是否经过实际核验。 |
 | `create` / `save` / `delete` | 创建新来源草稿、更新或删除已有草稿，遵循身份、权限、修订及引用约束。 |
@@ -27,6 +28,22 @@ language: zh-CN
 | `upload-attachments` | 上传明确附件，返回传输回执和更新附件引用后的候选 Source 内容。 |
 
 共同操作遵循 [Dataset](README.md) 和[数据处理](processing.md)。
+
+## 引用与候选比较
+
+`compare --input <request.json> [--output <file>] --json` 严格离线只读执行，不发起网络请求、不自动选定胜出者、不合并记录且不改变 `create` 语义。输入包含：
+
+- `proposed`：规范 `sourceDataSet`（必须包含 `sourceInformation.dataSetInformation` 及至少一项书目或身份字段；若声明 `common:UUID` 或 `common:dataSetVersion`，须为有效 UUID 与精确 `00.00.000` 版本）。
+- `candidates`：数组，每个元素须在三种互斥形态中择一：（a）直接规范 `sourceDataSet`（含有效 UUID 与精确 `00.00.000` 版本，不得混入描述器字段）；（b）成功描述器 `{ readStatus?: "ok", content, id?, version?, stateCode?, availableVersions? }`（不得携带 `readError`）；（c）读取失败描述器 `{ readStatus: "failed", readError: "<必填>", id?, version?, availableVersions? }`（不得携带 `content`）。所有候选（含失败项）均校验精确 UUID / `00.00.000` 版本并禁止重复 `(id, version)`。
+- `coverage`（可选）：有界检索范围元数据，校验非负计数（`returned >= 0`、`total >= returned`、`candidateBudget >= 1`）；当 `readStatus: "failed"` 时 `readError` 必填，`readStatus: "ok"` 时禁止提供 `readError`。
+
+语义保证：
+
+- **DOI、标准与 ISBN 等价及版次保护**：比较 DOI URL（去除 URL 查询串与片段并解码百分号转义，保留成对括号）、`doi:` 前缀与纯 DOI；校验 ISBN-10/ISBN-13 校验位并将有效 ISBN-10 归一化至等价 ISBN-13，同时保留双方原始值、显式版次差异与 `matchBasis`；保留标准年份、多段修正案/勘误表（如 `ISO 14040:2006 / Amd 1:2020/Amd 2:2023`、`EN 15804:2012+A2:2019`），对无法完整解析的尾部版次修饰降级为 `role_ambiguous`。
+- **自有 / 引用 / 歧义角色**：区分作品自身标识符与引用、回复信、评论、参考文献或分析对象中的标识符（`cited_only_not_same_work`）；对仅出现在描述备注、响应类体裁或同文档无区分多个同类型标识符报告 `role_ambiguous`。
+- **书目与附件差异**：对称比较 `shortName`、`publicationType`、`sourceCitation`（区分仅 DOI 表达格式差异 `identifier_formatting_only` 与实质冲突）、`sourceDescriptionOrComment`、`contacts`（含 `@refObjectId`、`@version`、`@type`、`@uri`）、`classification`（含体系 `@name` 与分类项）、`permanentDataSetURI`、显式版次标签与 `referenceToDigitalFile` 附件 URI 清单（显式披露畸形附件项，不下载或校验附件字节）。
+- **精确版本隔离**：当同一 UUID 存在多个版本时，逐版本输出比较结果与 `versionScope`（`comparedVersion`、`otherVersionsInScope`、`versionTransferProhibited: true`），旧版本的匹配绝不静默迁移至最新版本。
+- **有界结果区分与输出投影**：明确区分 `comparison_read_failed`（退出码 `1`，即使部分候选读取成功仍保留其对比并列出 `failedReads`）、`empty_bounded_candidates`（空有界候选集）、`no_match_in_checked_scope`（已完成比较但无精确匹配或冲突共享信号）与 `comparison_completed`（存在精确匹配或共享标识符冲突信号，摘要同时报告两类计数）；所有结果均声明 `coverage.globalAbsenceProven: false`。传入 `--output <file>` 时，完整报告写入文件，`stdout` 输出有界 `artifact_summary`（最多展示前 5 条候选/失败/版本组摘要及完整计数）。
 
 ## 附件下载
 
@@ -56,6 +73,7 @@ Source 可以独立提交审核，也可以作为 Process、Flow、Model 等审�
 
 ```bash
 tiangong-lca dataset source get --id <source-id> --version <version> --json
+tiangong-lca dataset source compare --input comparison-request.json --json
 tiangong-lca dataset source upload-attachments --input attachments.json --output uploaded-sources.json --json
 tiangong-lca dataset source create --input source-create.json --json
 tiangong-lca dataset source save --input source-save.json --json

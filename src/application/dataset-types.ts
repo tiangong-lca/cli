@@ -135,6 +135,7 @@ export type DatasetAction =
   | 'results'
   | 'get-result'
   | 'admit'
+  | 'compare'
   | 'download-attachments'
   | 'upload-attachments';
 export type CanonicalDatasetAction = Exclude<DatasetAction, 'aggregate'>;
@@ -198,7 +199,7 @@ export function actionsFor(type: DatasetType): DatasetAction[] {
       'calculate',
     );
   if (type === 'process') actions.push('admit', 'statistics', 'results', 'get-result');
-  if (type === 'source') actions.push('upload-attachments', 'download-attachments');
+  if (type === 'source') actions.push('compare', 'upload-attachments', 'download-attachments');
   return actions;
 }
 
