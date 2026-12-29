@@ -28,7 +28,7 @@ import {
   makeSupabaseAuthResponse,
 } from './helpers/supabase-auth.js';
 
-const OAUTH_CLIENT_ID = '123e4567-e89b-42d3-a456-426614174000';
+const FIXTURE_CLIENT_ID = '123e4567-e89b-42d3-a456-426614174000';
 const DATASET_ID = '11111111-1111-4111-8111-111111111111';
 const DATASET_ID_2 = '22222222-2222-4222-8222-222222222222';
 const DATASET_ID_3 = '33333333-3333-4333-8333-333333333333';
@@ -60,12 +60,12 @@ function makeTempSessionFile(t: TestContext): string {
   return path.join(dir, 'session.json');
 }
 
-function makeOAuthEnv(sessionFile: string): NodeJS.ProcessEnv {
+function createFixtureEnv(sessionFile: string): NodeJS.ProcessEnv {
   return {
     TIANGONG_LCA_API_BASE_URL: 'https://example.supabase.co/functions/v1',
-    TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY: 'sb-publishable-key',
+    TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY: 'fixture-pub-key',
     TIANGONG_LCA_AUTH_MODE: 'oauth',
-    TIANGONG_LCA_OAUTH_CLIENT_ID: OAUTH_CLIENT_ID,
+    TIANGONG_LCA_OAUTH_CLIENT_ID: FIXTURE_CLIENT_ID,
     TIANGONG_LCA_SESSION_FILE: sessionFile,
   };
 }
@@ -204,7 +204,7 @@ test('createSupabaseFetch notifies onAuthError and handles abortOnTimeout cleanl
 
 test('dataset get, list, and versions preserve OAuth authentication errors without remote queries (#641)', async (t) => {
   const sessionFile = makeTempSessionFile(t);
-  const env = makeOAuthEnv(sessionFile);
+  const env = createFixtureEnv(sessionFile);
   let restRequests = 0;
   const fetchImpl: FetchLike = async (url) => {
     restRequests++;
@@ -229,7 +229,7 @@ test('dataset get, list, and versions preserve OAuth authentication errors witho
 
 test('expiring OAuth session refreshes only once per dataset read even when expires_in equals freshness window (#641)', async (t) => {
   const sessionFile = makeTempSessionFile(t);
-  const env = makeOAuthEnv(sessionFile);
+  const env = createFixtureEnv(sessionFile);
   writeCachedSession(env, { expiresInSeconds: -60, accessToken: 'expired-token' });
 
   let tokenCalls = 0;
@@ -267,7 +267,7 @@ test('expiring OAuth session refreshes only once per dataset read even when expi
 
 test('dataset reads propagate 401-triggered OAuth refresh failures and distinguish access-token outages (#641)', async (t) => {
   const sessionFile = makeTempSessionFile(t);
-  const env = makeOAuthEnv(sessionFile);
+  const env = createFixtureEnv(sessionFile);
 
   // 1) invalid_grant on 401-triggered refresh -> SUPABASE_OAUTH_LOGIN_REQUIRED (single attempt)
   writeCachedSession(env, { expiresInSeconds: 3600 });
@@ -638,11 +638,11 @@ test('dataset list and versions omit json/json_tg unless --fields content and pr
 
   // 7) server-cap existence probe error paths (auth failure, remote error, malformed probe array)
   const sessionFile = makeTempSessionFile(t);
-  const oauthEnv = makeOAuthEnv(sessionFile);
-  writeCachedSession(oauthEnv, { expiresInSeconds: 3600 });
+  const fixtureEnv = createFixtureEnv(sessionFile);
+  writeCachedSession(fixtureEnv, { expiresInSeconds: 3600 });
   const probeAuthFail = await runWithFetch(
     ['flow', 'list', '--limit', '2'],
-    oauthEnv,
+    fixtureEnv,
     async (url) => {
       if (url.includes('/auth/v1/oauth/token'))
         return jsonResponse({ error: 'invalid_grant' }, 400);
