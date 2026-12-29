@@ -47,7 +47,7 @@ jobs:
         || matrix.os
       }}
     strategy:
-      fail-fast: false
+      fail-fast: ${{ github.actor == 'dependabot[bot]' }}
       matrix:
         include:
           - os: ubuntu-latest
