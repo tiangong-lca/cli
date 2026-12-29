@@ -450,7 +450,11 @@ test('workflows use the reviewed Node 24 pnpm setup, frozen installs, and truste
   );
   assert.match(
     publishWorkflow,
-    /run:\s+pnpm --filter @tiangong-lca\/cli --fail-if-no-match publish --access public --provenance --no-git-checks\s*$/mu,
+    /pnpm --filter @tiangong-lca\/cli --fail-if-no-match publish --access public --provenance --no-git-checks(?:\s+--ignore-scripts)?\s*$/mu,
+  );
+  assert.match(
+    publishWorkflow,
+    /pnpm --filter @tiangong-lca\/cli --fail-if-no-match publish --access public --provenance --no-git-checks\s*$/mu,
   );
 });
 

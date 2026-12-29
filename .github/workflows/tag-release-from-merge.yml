@@ -55,6 +55,8 @@ jobs:
             --repo "$GITHUB_REPOSITORY" \
             --workflow quality-gate.yml \
             --sha "$GITHUB_SHA" \
+            --wait-seconds 480 \
+            --poll-interval 15 \
             --require-job "quality-gate (ubuntu-latest / x64)" \
             --require-job "quality-gate (windows-latest / x64)" \
             --require-job "quality-gate (macos-latest / arm64)" \
