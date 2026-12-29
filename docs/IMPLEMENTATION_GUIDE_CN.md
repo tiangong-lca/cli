@@ -22,7 +22,7 @@ checkPaths:
   - src/**
   - test/**
 lastReviewedAt: 2026-12-29
-lastReviewedCommit: d6e8e771e8663e1a3c38dc85da1c6bad00219d3a
+lastReviewedCommit: 3b15e519ee7a4bd0944210cbff061fa6b1f798c5
 lastReviewedNote: 'Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows and added fail-closed exact-SHA release gate deduplication.'
 related:
   - ../AGENTS.md
@@ -54,7 +54,7 @@ related:
 
 Dataset 按八种类型的能力表开放命令：Flow、Process、Model、Source、Contact、Flow Property、Unit Group 和 LCIA Method。前七类支持草稿 `create`/`save`（除 Model 外均支持 `delete`，并接入 `dataset batch-apply`），`flowproperty` 与 `unitgroup` 复用 `flowPropertyDataSet`/`unitGroupDataSet` 身份提取、schema/内容/多语言/精确引用准入及服务端内容 CAS，但仍不开放独立 Review 申请或 search/translations；LCIA Method 保持只读，不把未实现能力伪装为通用成功。
 
-查询通过同一类型入口使用精确身份、明确的 latest 选择、分页和引用位置清单。`list-references` 是本地引用发现，目标是否存在由 get 确认；关系有效性由 validate 检查。`dataset source compare`（`src/application/source-comparison.ts`、`src/application/source-identifiers.ts`）提供严格离线只读的 Source 候选比较与有界覆盖报告，不选定胜出者或修改数据。`dataset flow|process identity-preflight` 与 `identity-verdict`（`src/application/identity-verdict.ts`）面向 Product/Waste Flow 与 Process（明确排除 Elementary Flow）生成内容绑定的有界身份前检与人工/显式预授权裁决回执，并接入 `dataset flow|process create`（含 `--dry-run` 与 `--require-identity-verdict`）在派发前核验漂移、时效、覆盖充分性与复用阻断，同时保留原请求无重放恢复。patch 和翻译应用产生候选内容，save 读取显式写入请求，二者不互相代替。
+查询通过同一类型入口使用精确身份、明确的 latest 选择、分页和引用位置清单。`list-references` 是本地引用发现，目标是否存在由 get 确认；关系有效性由 validate 检查。`dataset source compare`（`src/application/source-comparison.ts`、`src/application/source-identifiers.ts`）提供严格离线只读的 Source 候选比较与有界覆盖报告，不选定胜出者或修改数据。`dataset process check-elementary-directions` 与 `validate --elementary-directions`（`src/lib/validation/elementary-flow-direction*.ts`）实现离线确定性基本流角色与 Worker 单方向轴冲突校验，区分候选缺陷、背景冲突、未决语义与扫描不完整，详见 [基本流方向契约](agents/elementary-flow-direction-contract.md)。`dataset flow|process identity-preflight` 与 `identity-verdict`（`src/application/identity-verdict.ts`）面向 Product/Waste Flow 与 Process（明确排除 Elementary Flow）生成内容绑定的有界身份前检与人工/显式预授权裁决回执，并接入 `dataset flow|process create`（含 `--dry-run` 与 `--require-identity-verdict`）在派发前核验漂移、时效、覆盖充分性与复用阻断，同时保留原请求无重放恢复。patch 和翻译应用产生候选内容，save 读取显式写入请求，二者不互相代替。
 
 Flow 参考属性规则由纯模块 `src/lib/validation/flow-reference-properties.ts` 统一实现，供类型化业务校验、create/save 准入、维护计划与新写入前检、维护保存和整包校验复用。规则遵循随包公共规则来源，按唯一内部 ID 解析指针，以精确十进制判断参考因子等于 1，并检查全部因子为有限正数。诊断保留字段路径；模块不修正数据或编排工作流。既有成功记录的恢复仍只核对原结果，不重新派发历史写入。
 

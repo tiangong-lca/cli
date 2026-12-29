@@ -135,6 +135,7 @@ export type DatasetAction =
   | 'results'
   | 'get-result'
   | 'admit'
+  | 'check-elementary-directions'
   | 'identity-preflight'
   | 'identity-verdict'
   | 'compare'
@@ -147,7 +148,10 @@ export type DatasetOperation = (
       action: 'graph' | 'build-resulting-process' | 'result-group' | 'prepare' | 'calculate';
     }
   | { type: 'source'; action: 'upload-attachments' }
-  | { type: 'process'; action: 'statistics' | 'results' | 'get-result' | 'admit' }
+  | {
+      type: 'process';
+      action: 'statistics' | 'results' | 'get-result' | 'admit' | 'check-elementary-directions';
+    }
 ) & { request: JsonObject; inputPath: string };
 
 export type DatasetPorts = {
@@ -159,6 +163,7 @@ export type DatasetPorts = {
     content: JsonObject,
     checks: string[],
     referenceDocuments?: JsonObject[],
+    elementaryDirections?: JsonObject | boolean,
   ): Promise<JsonObject>;
   search(
     type: DatasetType,
@@ -202,7 +207,8 @@ export function actionsFor(type: DatasetType): DatasetAction[] {
       'calculate',
     );
   if (type === 'flow' || type === 'process') actions.push('identity-preflight', 'identity-verdict');
-  if (type === 'process') actions.push('admit', 'statistics', 'results', 'get-result');
+  if (type === 'process')
+    actions.push('admit', 'check-elementary-directions', 'statistics', 'results', 'get-result');
   if (type === 'source') actions.push('compare', 'upload-attachments', 'download-attachments');
   return actions;
 }

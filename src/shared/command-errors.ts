@@ -11,6 +11,7 @@ const modelInputDiagnostics = new Set([
   'LIFECYCLEMODEL_VARIABLE_INVENTORY_UNSUPPORTED',
   'LIFECYCLEMODEL_QUANTITY_BASIS_CONFLICT',
   'LIFECYCLEMODEL_ALLOCATION_QUANTITY_BASIS_CONFLICT',
+  'ELEMENTARY_DIRECTION_INPUT_INVALID',
 ]);
 
 export function commandFailure(error: unknown, fallbackCode: string) {

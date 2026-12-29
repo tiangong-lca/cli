@@ -1,5 +1,6 @@
 import { isObject, object, type JsonObject } from '../../application/dataset-types.js';
 import { contentDigest } from '../../application/dataset-content.js';
+import { compareSourceCandidates } from '../../application/source-comparison.js';
 import type { CommandResult } from '../../shared/command-result.js';
 
 export function validationSummary(report: JsonObject): JsonObject {
@@ -17,7 +18,33 @@ export function validationSummary(report: JsonObject): JsonObject {
   if (isObject(report.local)) summary.local = validationSummary(report.local);
   if (isObject(report.flow_reference_names))
     summary.flow_reference_names = validationSummary(report.flow_reference_names);
+  if (isObject(report.elementary_flow_directions))
+    summary.elementary_flow_directions = elementaryDirectionSummary(
+      report.elementary_flow_directions,
+    );
   return summary;
+}
+export function elementaryDirectionSummary(report: JsonObject): JsonObject {
+  const findings = report.findings as JsonObject[];
+  const flows = report.flows as JsonObject[];
+  const inputHashes = report.inputHashes as JsonObject;
+  return {
+    schemaVersion: report.schemaVersion,
+    ruleVersion: report.ruleVersion,
+    workerContractVersion: report.workerContractVersion,
+    runtimeVersion: report.runtimeVersion,
+    status: report.status,
+    calculationReadiness: report.calculationReadiness,
+    scopeIdentity: report.scopeIdentity,
+    completeness: report.completeness,
+    counts: report.counts,
+    reportInputDigest: inputHashes.reportInputDigest,
+    candidates: report.candidates,
+    flowCount: flows.length,
+    findingCount: findings.length,
+    findings: findings.slice(0, 5),
+    ...(report.freshness !== undefined ? { freshness: report.freshness } : {}),
+  };
 }
 export function comparisonSummary(report: JsonObject): JsonObject {
   const comparisons = report.comparisons as JsonObject[];
@@ -149,6 +176,12 @@ export function projectDatasetOutputData(action: string | undefined, value: Comm
     value.data = comparisonSummary(value.data);
     value.completeness.stdoutProjection = 'artifact_summary';
   }
+  if (action === 'check-elementary-directions') {
+    const full = value.data;
+    value.data = elementaryDirectionSummary(full);
+    value.completeness.stdoutProjection = 'elementary_direction_summary';
+    value.completeness.truncated = JSON.stringify(full) !== JSON.stringify(value.data);
+  }
   if (action === 'identity-preflight') {
     value.data = identityPreflightSummary(value.data);
     value.completeness.stdoutProjection = 'artifact_summary';
@@ -184,7 +217,8 @@ export function selectDatasetReplyTemplate(
   if (['create', 'save', 'delete'].includes(action!) && value.status === 'completed')
     return dryRun ? ('preview-result' as const) : ('operation-completed' as const);
   if (value.status === 'failed') return 'command-failed' as const;
-  if (action === 'validate' || action === 'admit') return 'validation-result' as const;
+  if (action === 'validate' || action === 'admit' || action === 'check-elementary-directions')
+    return 'validation-result' as const;
   if (
     [
       'diff',
@@ -204,4 +238,53 @@ export function selectDatasetReplyTemplate(
   )
     return 'decision-required' as const;
   return 'query-result' as const;
+}
+
+export function applySourceCompareAction(
+  request: JsonObject,
+  inputPath: string,
+  value: CommandResult,
+): JsonObject {
+  const { outcome, report } = compareSourceCandidates(request);
+  value.data = report;
+  value.outcome = outcome;
+  const counts = object(report.counts, 'comparison counts');
+  const coverage = object(report.coverage, 'comparison coverage');
+  value.context.effectiveInput = {
+    inputPath,
+    suppliedCandidateCount: coverage.suppliedCandidateCount,
+  };
+  value.completeness = {
+    scope: String(coverage.scope),
+    source: String(coverage.source),
+    suppliedCandidateCount: coverage.suppliedCandidateCount,
+    checkedCandidateCount: coverage.checkedCandidateCount,
+    failedReadCount: coverage.failedReadCount,
+    truncated: coverage.truncated,
+    globalAbsenceProven: false,
+    notChecked: coverage.notChecked,
+  };
+  if (outcome === 'comparison_read_failed') {
+    value.status = 'failed';
+    value.summary = `Source comparison read failed (${String(counts.failedReads)} failed read(s), ${String(coverage.checkedCandidateCount)} candidate(s) compared); absence outside checked inputs is not proven.`;
+    value.error = {
+      category: 'precondition',
+      code: 'SOURCE_COMPARISON_READ_FAILED',
+      message: value.summary,
+    };
+  } else if (outcome === 'empty_bounded_candidates') {
+    value.summary =
+      'Source comparison checked 0 supplied candidates (empty bounded set); absence outside checked scope is not proven.';
+  } else if (outcome === 'no_match_in_checked_scope') {
+    value.summary = `Source comparison checked ${String(coverage.checkedCandidateCount)} candidate(s) with no exact identifier match in the supplied scope (editionMismatch: ${String(counts.editionMismatch)}, roleAmbiguous: ${String(counts.roleAmbiguous)}, citedOnly: ${String(counts.citedOnlyNotSameWork)}); absence outside checked scope is not proven.`;
+  } else {
+    value.summary = `Source comparison checked ${String(coverage.checkedCandidateCount)} candidate(s): ${String(counts.exactIdentifierMatch)} exact identifier match(es), ${String(counts.conflictingIdentifierSignals)} conflicting signal(s); no winner selected and no dataset mutated.`;
+  }
+  value.nextActions = [
+    {
+      description:
+        'Review exact candidate UUID/version, matchBasis, fieldConflicts, and attachmentDiff before deciding reuse; comparison never selects a winner or mutates datasets.',
+    },
+  ];
+  return report;
 }

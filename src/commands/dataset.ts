@@ -2,6 +2,11 @@ import {
   ProcessFlowNameAdmissionError,
   ProcessFlowNameLookupError,
 } from '../lib/validation/process-flow-reference-names.js';
+import {
+  applyElementaryDirectionCheckResult,
+  assertValidateElementaryDirectionFlags,
+  resolveValidateElementaryDirections,
+} from './dataset/elementary-directions.js';
 import { DatasetReadError } from '../adapters/dataset-read.js';
 import {
   type DatasetAction,
@@ -25,7 +30,6 @@ import {
 import { queryCursor } from '../application/dataset-discovery.js';
 import { discoverDatasets } from './dataset-discovery.js';
 import { sourceDownloadRequest } from '../application/source-download.js';
-import { compareSourceCandidates } from '../application/source-comparison.js';
 import type { IdentityAdmissionDatasetType } from '../application/identity-verdict.js';
 import {
   applyIdentityFailureDisclosure,
@@ -62,6 +66,7 @@ import { commonFor, actionFlags, datasetHelpOutput, translationsHelp } from './d
 import {
   validationSummary,
   artifactSummary,
+  applySourceCompareAction,
   projectDatasetOutputData,
   selectDatasetReplyTemplate,
 } from './dataset/presentation.js';
@@ -159,6 +164,7 @@ export async function runDatasetCommand(
                 'force',
                 'dry-run',
                 'allow-unknown-annual',
+                'elementary-directions',
                 'require-identity-verdict',
               ].includes(name)
                 ? 'boolean'
@@ -674,6 +680,17 @@ export async function runDatasetCommand(
             'CHECKS_UNSUPPORTED',
             'LCIA Method currently supports schema checks only.',
           );
+        const elementaryDirectionsFlag = values['elementary-directions'] === true;
+        const elementaryScopePath = string('elementary-direction-scope');
+        const elementaryBindingsPath = string('elementary-direction-bindings');
+        assertValidateElementaryDirectionFlags(
+          type,
+          checks,
+          elementaryDirectionsFlag,
+          elementaryScopePath,
+          elementaryBindingsPath,
+        );
+        const canonicalContent = requireContent(type, request);
         let referenceDocuments: JsonObject[] | undefined;
         if (values['reference-documents'] !== undefined) {
           if (values.output)
@@ -696,11 +713,23 @@ export async function runDatasetCommand(
             );
           referenceDocuments = supplied as JsonObject[];
         }
+        const elementaryDirectionsOption = await resolveValidateElementaryDirections({
+          type,
+          checks,
+          canonicalContent,
+          referenceDocuments,
+          elementaryDirectionsFlag,
+          elementaryScopePath,
+          elementaryBindingsPath,
+          outputPath: values.output ? String(values.output) : undefined,
+          readInput,
+        });
         const validation = await ports.validate(
           type,
-          requireContent(type, request),
+          canonicalContent,
           checks,
           referenceDocuments,
+          ...(elementaryDirectionsOption !== undefined ? [elementaryDirectionsOption] : []),
         );
         value.data = { validation };
         artifact = validation;
@@ -716,48 +745,7 @@ export async function runDatasetCommand(
           truncated: false,
         };
       } else if (action === 'compare') {
-        const { outcome, report } = compareSourceCandidates(request);
-        value.data = report;
-        artifact = report;
-        value.outcome = outcome;
-        const counts = object(report.counts, 'comparison counts');
-        const coverage = object(report.coverage, 'comparison coverage');
-        value.context.effectiveInput = {
-          inputPath,
-          suppliedCandidateCount: coverage.suppliedCandidateCount,
-        };
-        value.completeness = {
-          scope: String(coverage.scope),
-          source: String(coverage.source),
-          suppliedCandidateCount: coverage.suppliedCandidateCount,
-          checkedCandidateCount: coverage.checkedCandidateCount,
-          failedReadCount: coverage.failedReadCount,
-          truncated: coverage.truncated,
-          globalAbsenceProven: false,
-          notChecked: coverage.notChecked,
-        };
-        if (outcome === 'comparison_read_failed') {
-          value.status = 'failed';
-          value.summary = `Source comparison read failed (${String(counts.failedReads)} failed read(s), ${String(coverage.checkedCandidateCount)} candidate(s) compared); absence outside checked inputs is not proven.`;
-          value.error = {
-            category: 'precondition',
-            code: 'SOURCE_COMPARISON_READ_FAILED',
-            message: value.summary,
-          };
-        } else if (outcome === 'empty_bounded_candidates') {
-          value.summary =
-            'Source comparison checked 0 supplied candidates (empty bounded set); absence outside checked scope is not proven.';
-        } else if (outcome === 'no_match_in_checked_scope') {
-          value.summary = `Source comparison checked ${String(coverage.checkedCandidateCount)} candidate(s) with no exact identifier match in the supplied scope (editionMismatch: ${String(counts.editionMismatch)}, roleAmbiguous: ${String(counts.roleAmbiguous)}, citedOnly: ${String(counts.citedOnlyNotSameWork)}); absence outside checked scope is not proven.`;
-        } else {
-          value.summary = `Source comparison checked ${String(coverage.checkedCandidateCount)} candidate(s): ${String(counts.exactIdentifierMatch)} exact identifier match(es), ${String(counts.conflictingIdentifierSignals)} conflicting signal(s); no winner selected and no dataset mutated.`;
-        }
-        value.nextActions = [
-          {
-            description:
-              'Review exact candidate UUID/version, matchBasis, fieldConflicts, and attachmentDiff before deciding reuse; comparison never selects a winner or mutates datasets.',
-          },
-        ];
+        artifact = applySourceCompareAction(request, inputPath, value);
       } else if (action === 'identity-preflight') {
         artifact = applyIdentityPreflightAction(
           type as IdentityAdmissionDatasetType,
@@ -860,6 +848,9 @@ export async function runDatasetCommand(
                 ? 'Some attachments failed; unsuccessful references retain their original values.'
                 : 'Selected attachments uploaded; Source content has not been saved.';
         }
+        if (action === 'check-elementary-directions') {
+          applyElementaryDirectionCheckResult(value);
+        }
         if (action === 'statistics') {
           value.context = object(value.data.context, 'statistics context');
           value.completeness = object(value.data.completeness, 'statistics completeness');
@@ -875,6 +866,7 @@ export async function runDatasetCommand(
       values.output &&
       (['completed', 'unknown', 'accepted', 'partial'].includes(value.status) ||
         action === 'admit' ||
+        action === 'check-elementary-directions' ||
         action === 'compare' ||
         action === 'identity-preflight')
     ) {
