@@ -32,7 +32,7 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-29
-lastReviewedCommit: 0958fcd5546fac0704ab4b6962e62d5d45a47a61
+lastReviewedCommit: d6e8e771e8663e1a3c38dc85da1c6bad00219d3a
 lastReviewedNote: 'Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows and added fail-closed exact-SHA release gate deduplication.'
 related:
   - ../../AGENTS.md
@@ -108,6 +108,8 @@ Support-dataset classification regressions (`test/dataset-classification.test.ts
 ## Mutation and scientific proof
 
 The positive Dataset suite uses complete synthetic Flow/Process/Model/Source/Contact/FlowProperty/UnitGroup content and default schema, business and reference admission (`test/cli-dataset-positive.test.ts` and `test/cli-support-dataset-write.test.ts`). Only HTTP responses and private intent directories are isolated; an injected passing validator is not positive-admission evidence. Preserve exact candidate bytes, identities (`flowPropertyDataSet` / `unitGroupDataSet` included), multilingual `duplicate_language_entry` and UnitGroup unit/reference checks, and readbacks through create, local patch (on five editable types), validate, save, stale-content rejection and allowed deletion, while confirming `lciamethod` remains read-only.
+
+Content-bound identity verdict admission regressions (`test/identity-verdict{,-drift,-cli,-validation}.test.ts`) verify Product Flow, Waste Flow, and Process `identity-preflight` / `identity-verdict` / `create` (`--dry-run` and `--require-identity-verdict`), Elementary Flow exclusion (`IDENTITY_ADMISSION_TYPE_EXCLUDED`), rejection of client-side `create_new` shortcuts and unsupported `dataset batch-apply` manifest/operation/nested `extraData` identity-admission fields (`CAPABILITY_UNSUPPORTED`), lowercase canonical UUID enforcement, `reuse`, unreviewed `manual_review`, and insufficient-search fail-closed refusals with complete provenance and bounded-search disclosure in both JSON and human output, all drift/TOCTOU-expiry/backward-clock/future-`reviewedAt`/tamper/already-expired-issuance guards (including through the production `datasetWriter` transport wrapper and concurrent OAuth actor-switch protection), human-by-default vs explicit Product/Waste Flow `preauthorized_agent` provenance disclosure (`hostContractPin`), and original-attempt no-replay journal recovery restoring `data.identityAdmission` while isolating different-content unresolved attempts using purely synthetic inputs.
 
 Process allocation checks use actual pinned SDK documents and exact Flow evidence. Prove Input/Output Product/Waste eligibility, Elementary refusal, stale/forged/missing evidence denial before mutation, and exact UUID/version/body binding across `--reference-documents`, online `--checks schema,business,references` (without local spoofing of unreadable remote Flows), and guarded `create`/`save` (`test/process-allocation-validate-routing.test.ts`), while verifying hard schema/authoring/content/allocation failures stay `validation_failed` alongside unresolved allocation evidence. Result generation validates emitted payloads unchanged, preserves source-instance/exchange provenance and weighted allocation conservation, and reports unavailable qualification explicitly. Three-decimal allocation uses deterministic largest remainder and reports its bounded rounding error.
 

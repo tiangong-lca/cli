@@ -26,6 +26,12 @@ import { queryCursor } from '../application/dataset-discovery.js';
 import { discoverDatasets } from './dataset-discovery.js';
 import { sourceDownloadRequest } from '../application/source-download.js';
 import { compareSourceCandidates } from '../application/source-comparison.js';
+import type { IdentityAdmissionDatasetType } from '../application/identity-verdict.js';
+import {
+  applyIdentityFailureDisclosure,
+  applyIdentityPreflightAction,
+  applyIdentityVerdictAction,
+} from './dataset/identity.js';
 import { processResultRequest } from '../application/process-results.js';
 import { statisticsRequest } from './dataset-statistics.js';
 import {
@@ -52,8 +58,13 @@ import {
   type CommandIO,
   type CommandResult,
 } from '../shared/command-result.js';
-import { commonFor, flags, datasetHelpOutput, translationsHelp } from './dataset/help.js';
-import { validationSummary, artifactSummary, comparisonSummary } from './dataset/presentation.js';
+import { commonFor, actionFlags, datasetHelpOutput, translationsHelp } from './dataset/help.js';
+import {
+  validationSummary,
+  artifactSummary,
+  projectDatasetOutputData,
+  selectDatasetReplyTemplate,
+} from './dataset/presentation.js';
 import { suggestionNextActions } from './command-suggestions.js';
 export { runDatasetHelp } from './dataset/help.js';
 
@@ -118,11 +129,20 @@ export async function runDatasetCommand(
         'CAPABILITY_UNSUPPORTED',
         `This type does not support ${action}.`,
       );
+    if (
+      !group &&
+      !(action === 'create' && (type === 'flow' || type === 'process')) &&
+      args.includes('--require-identity-verdict')
+    )
+      throw new CommandInputError(
+        'CAPABILITY_UNSUPPORTED',
+        '--require-identity-verdict is supported only for dataset flow create and dataset process create.',
+      );
     let values: Record<string, string | boolean | undefined>;
     try {
       const allowed = [
         ...commonFor(group ? undefined : action),
-        ...(group ? [] : flags[action as CanonicalDatasetAction]),
+        ...(group ? [] : actionFlags(type, action as CanonicalDatasetAction)),
       ];
       const parsed = parseArgs({
         args: args.slice(group ? 1 : start),
@@ -133,7 +153,14 @@ export async function runDatasetCommand(
           allowed.map((name) => [
             name,
             {
-              type: ['help', 'json', 'force', 'dry-run', 'allow-unknown-annual'].includes(name)
+              type: [
+                'help',
+                'json',
+                'force',
+                'dry-run',
+                'allow-unknown-annual',
+                'require-identity-verdict',
+              ].includes(name)
                 ? 'boolean'
                 : 'string',
               ...(name === 'help' ? { short: 'h' } : {}),
@@ -731,6 +758,22 @@ export async function runDatasetCommand(
               'Review exact candidate UUID/version, matchBasis, fieldConflicts, and attachmentDiff before deciding reuse; comparison never selects a winner or mutates datasets.',
           },
         ];
+      } else if (action === 'identity-preflight') {
+        artifact = applyIdentityPreflightAction(
+          type as IdentityAdmissionDatasetType,
+          request,
+          inputPath,
+          ports.now(),
+          value,
+        );
+      } else if (action === 'identity-verdict') {
+        artifact = applyIdentityVerdictAction(
+          type as IdentityAdmissionDatasetType,
+          request,
+          inputPath,
+          ports.now(),
+          value,
+        );
       } else if (action === 'diff') {
         requireContent(type, request.before);
         requireContent(type, request.after);
@@ -757,6 +800,9 @@ export async function runDatasetCommand(
           action as 'create' | 'save' | 'delete',
           request,
           values['dry-run'] === true,
+          ...(values['require-identity-verdict'] === true
+            ? [{ requireIdentityVerdict: true }]
+            : []),
         );
         datasetMutationContinuation(value);
         artifact = value;
@@ -829,7 +875,8 @@ export async function runDatasetCommand(
       values.output &&
       (['completed', 'unknown', 'accepted', 'partial'].includes(value.status) ||
         action === 'admit' ||
-        action === 'compare')
+        action === 'compare' ||
+        action === 'identity-preflight')
     ) {
       try {
         value.artifacts.push(
@@ -849,49 +896,7 @@ export async function runDatasetCommand(
         if (value.status === 'completed') value.status = 'partial';
       }
       if (value.artifacts.length) {
-        if (action === 'prepare') {
-          value.data = {
-            schemaVersion: value.data.schemaVersion,
-            datasetCount: (value.data.datasets as unknown[]).length,
-            backgroundCount: (value.data.backgrounds as unknown[]).length,
-            methods: value.data.methods,
-            amount: value.data.amount,
-          };
-        }
-        if (action === 'get-result') {
-          const details = object(value.data.data, 'result data');
-          value.data = {
-            ...value.data,
-            data: {
-              result: details.result,
-              ...(Array.isArray(details.items) ? { itemCount: details.items.length } : {}),
-              ...(Array.isArray(details.impacts) ? { impactCount: details.impacts.length } : {}),
-              ...(details.lciAvailable === undefined
-                ? {}
-                : { lciAvailable: details.lciAvailable, lciaAvailable: details.lciaAvailable }),
-            },
-          };
-        }
-        if (action === 'get') delete value.data.content;
-        if (action === 'compare') {
-          value.data = comparisonSummary(value.data);
-          value.completeness.stdoutProjection = 'artifact_summary';
-        }
-        if (
-          [
-            'get-result',
-            'diff',
-            'patch',
-            'translations extract',
-            'translations apply',
-            'graph',
-            'build-resulting-process',
-            'upload-attachments',
-          ].includes(action!)
-        ) {
-          value.data = artifactSummary(value.data);
-          value.completeness.stdoutProjection = 'artifact_summary';
-        }
+        projectDatasetOutputData(action, value);
       }
     }
     if (action === 'statistics') {
@@ -914,33 +919,7 @@ export async function runDatasetCommand(
     }
     attachReplyTemplate(
       value,
-      value.status === 'unknown'
-        ? 'outcome-unknown'
-        : value.status === 'partial'
-          ? 'partial-result'
-          : value.outcome === 'preview_completed'
-            ? 'preview-result'
-            : ['create', 'save', 'delete'].includes(action!) && value.status === 'completed'
-              ? values['dry-run']
-                ? 'preview-result'
-                : 'operation-completed'
-              : value.status === 'failed'
-                ? 'command-failed'
-                : action === 'validate' || action === 'admit'
-                  ? 'validation-result'
-                  : [
-                        'diff',
-                        'patch',
-                        'translations extract',
-                        'translations apply',
-                        'graph',
-                        'build-resulting-process',
-                        'upload-attachments',
-                      ].includes(action!)
-                    ? 'operation-completed'
-                    : action === 'search' && (value.data.candidates as unknown[]).length > 1
-                      ? 'decision-required'
-                      : 'query-result',
+      selectDatasetReplyTemplate(action, value, Boolean(values['dry-run'])),
     );
     return renderResult(
       value,
@@ -957,6 +936,7 @@ export async function runDatasetCommand(
     value.outcome = failure.category === 'input' ? 'invalid_input' : failure.category;
     value.summary = failure.message;
     value.error = { category: failure.category, code: failure.code, message: failure.message };
+    applyIdentityFailureDisclosure(value, error);
     if (error instanceof ProcessFlowNameAdmissionError) {
       value.summary = error.message;
       value.error.message = error.message;

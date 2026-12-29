@@ -31,7 +31,7 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-29
-lastReviewedCommit: 0958fcd5546fac0704ab4b6962e62d5d45a47a61
+lastReviewedCommit: d6e8e771e8663e1a3c38dc85da1c6bad00219d3a
 lastReviewedNote: 'Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows and added fail-closed exact-SHA release gate deduplication.'
 related:
   - ../../AGENTS.md
@@ -51,7 +51,7 @@ Managed-host launch selection stays in the generic CLI manager. Dedicated protoc
 
 - `src/cli-deps.ts`: internal composition dependencies, result types and shared failure projection, without package exports.
 - `src/commands/`: strict CLI argument/help handling, bounded output and local artifact coordination. Auth service, Release, admin, package tools, classification maintenance and ordinary maintenance have bounded modules; Study, PCR and runtime parsing also lives here; specialized result schemas and safety checks retain their own contracts.
-- `src/application/`: Dataset identity, query/cursor rules, statistics selection/grouping, content diff/patch, offline Source citation comparison (`source-comparison.ts`, `source-identifiers.ts`), reference discovery, supplied-translation application, and Dataset/Review write use cases with typed IO ports; no filesystem/network transport or CLI command construction.
+- `src/application/`: Dataset identity, query/cursor rules, statistics selection/grouping, content diff/patch, offline Source citation comparison (`source-comparison.ts`, `source-identifiers.ts`), content-bound Flow/Process identity preflight and verdict admission (`identity-verdict.ts`, `identity-verdict-parse.ts`, `identity-verdict-types.ts`), reference discovery, supplied-translation application, and Dataset/Review write use cases with typed IO ports; no filesystem/network transport or CLI command construction.
 - `src/adapters/`: authenticated exact reads/search, existing contract and validation helpers, Model calculations, Source attachment transfer and authenticated write dispatch. `private-mutation-journal.ts` shares private-file/locking primitives while each operation retains its own receipt, unknown-outcome and readback policy.
 - `src/shared/`: result types, safe file IO, platform-aware continuation quoting, error projection and installed template lookup.
 - `assets/reply-templates/`: Markdown guidance selected by actual outcome.

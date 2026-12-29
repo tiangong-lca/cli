@@ -45,6 +45,7 @@ const helpManifest = {
   limitations: [
     'Concurrency is bounded to 1..8 and operations sharing the same (type, id, version) serialize automatically.',
     'Already-succeeded checkpoint entries are skipped on resume; unknown/dispatched checkpoint entries are blocked rather than blindly replayed.',
+    'Content-bound identity verdict admission (identityPreflight, identityVerdict, --require-identity-verdict) is not supported in dataset batch-apply; use dataset flow|process create for verdict-governed new drafts.',
     'Model delete is unsupported.',
   ],
   errors: {

@@ -133,6 +133,56 @@ function nonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null;
 }
 
+const UNSUPPORTED_BATCH_IDENTITY_FIELDS = [
+  'identityPreflight',
+  'identityVerdict',
+  'allowPreauthorizedAgentProfile',
+  'requireIdentityVerdict',
+  'create_new',
+  'skipIdentityCheck',
+  'admission',
+];
+
+function scanUnsupportedBatchIdentityValue(value: unknown, label: string): void {
+  if (Array.isArray(value)) {
+    for (let i = 0; i < value.length; i++) {
+      scanUnsupportedBatchIdentityValue(value[i], `${label}[${i}]`);
+    }
+    return;
+  }
+  if (!isObject(value)) return;
+  for (const [key, entry] of Object.entries(value)) {
+    if (UNSUPPORTED_BATCH_IDENTITY_FIELDS.includes(key) && entry !== undefined) {
+      throw new CommandInputError(
+        'CAPABILITY_UNSUPPORTED',
+        `${label}: ${key} is not supported in dataset batch-apply; use single-dataset dataset flow|process create for content-bound identity admission.`,
+        'capability_unsupported',
+      );
+    }
+    scanUnsupportedBatchIdentityValue(entry, `${label}.${key}`);
+  }
+}
+
+export function assertNoUnsupportedBatchIdentityFields(
+  record: JsonObject,
+  label: string,
+  recursive = false,
+): void {
+  if (recursive) {
+    scanUnsupportedBatchIdentityValue(record, label);
+    return;
+  }
+  for (const [key, entry] of Object.entries(record)) {
+    if (UNSUPPORTED_BATCH_IDENTITY_FIELDS.includes(key) && entry !== undefined) {
+      throw new CommandInputError(
+        'CAPABILITY_UNSUPPORTED',
+        `${label}: ${key} is not supported in dataset batch-apply; use single-dataset dataset flow|process create for content-bound identity admission.`,
+        'capability_unsupported',
+      );
+    }
+  }
+}
+
 function normalizeOperations(
   rawOperations: readonly BatchManifestRawOperation[],
   defaultReadback: boolean,
@@ -152,6 +202,7 @@ function normalizeOperations(
         `Manifest entry ${index} must be a JSON object.`,
       );
     }
+    assertNoUnsupportedBatchIdentityFields(raw as JsonObject, `Manifest entry ${index}`);
     const type = raw.type;
     if (typeof type !== 'string' || !writableDatasetTypes.includes(type as WritableDatasetType)) {
       throw new CommandInputError(
@@ -181,10 +232,17 @@ function normalizeOperations(
         `Manifest entry ${index}: verifyReadback must be boolean.`,
       );
     }
-    if (raw.extraData !== undefined && !isObject(raw.extraData)) {
-      throw new CommandInputError(
-        'BATCH_MANIFEST_INVALID',
-        `Manifest entry ${index}: extraData must be a JSON object.`,
+    if (raw.extraData !== undefined) {
+      if (!isObject(raw.extraData)) {
+        throw new CommandInputError(
+          'BATCH_MANIFEST_INVALID',
+          `Manifest entry ${index}: extraData must be a JSON object.`,
+        );
+      }
+      assertNoUnsupportedBatchIdentityFields(
+        raw.extraData,
+        `Manifest entry ${index}.extraData`,
+        true,
       );
     }
 

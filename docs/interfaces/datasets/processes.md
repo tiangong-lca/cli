@@ -22,7 +22,8 @@ language: zh-CN
 | `get-result` | 读取对应结果的 overview、完整 LCI 或 LCIA；有歧义时显式选择结果 ID。 |
 | `statistics` | 在明确可见范围内按状态、分类等已声明维度汇总数量，返回范围、观察时间和扫描完整性。 |
 | `validate` | 检查结构、交换项身份、参考项、引用及适用的业务规则。 |
-| `create` / `save` / `delete` | 创建新草稿、保存或删除已有草稿，禁止隐式创建或覆盖。 |
+| `identity-preflight` / `identity-verdict` | 生成只读的内容绑定身份前检快照与人工 `distinct`/`reuse` 裁决回执，显式披露有界搜索范围（`completeCatalogueSearched: false`、`globalAbsenceProven: false`）；Process 仅接受人工裁决。 |
+| `create` / `save` / `delete` | 创建新草稿、保存或删除已有草稿，禁止隐式创建或覆盖；`create` 可绑定 `identityPreflight`、`identityVerdict` 与 `--require-identity-verdict` 并在派发前核验漂移与复用阻断。 |
 | `diff` / `patch` | 比较或修改明确内容，补丁定位到具体交换项或字段。 |
 | `list-references` | 列出当前内容的出向数据集引用，包含类型、ID、版本及出现位置；不逐一查询引用目标。 |
 | `translations extract` / `translations apply` | 提取多语言字段或回填给定译文。 |
