@@ -55,6 +55,45 @@ export function comparisonSummary(report: JsonObject): JsonObject {
     versionGroups: versionGroups.slice(0, 5),
   };
 }
+export function identityPreflightSummary(report: JsonObject): JsonObject {
+  const candidates = report.candidates as JsonObject[];
+  return {
+    schemaVersion: report.schemaVersion,
+    type: report.type,
+    flowType: report.flowType,
+    targetId: report.targetId,
+    targetVersion: report.targetVersion,
+    targetContentDigest: report.targetContentDigest,
+    decisionStatus: report.decisionStatus,
+    preflightDigest: report.preflightDigest,
+    candidateSetDigest: report.candidateSetDigest,
+    candidateCount: candidates.length,
+    issuedAt: report.issuedAt,
+    expiresAt: report.expiresAt,
+    searchCoverage: report.searchCoverage,
+    checkedInputsOnly: report.checkedInputsOnly,
+    mutatesData: report.mutatesData,
+  };
+}
+export function identityVerdictSummary(report: JsonObject): JsonObject {
+  const preflight = report.preflight as JsonObject;
+  const dispositions = report.candidateDispositions as JsonObject[];
+  return {
+    schemaVersion: report.schemaVersion,
+    type: report.type,
+    flowType: report.flowType,
+    decision: report.decision,
+    reusedTarget: report.reusedTarget,
+    preflightDigest: preflight.preflightDigest,
+    verdictDigest: report.verdictDigest,
+    candidateSetDigest: preflight.candidateSetDigest,
+    candidateDispositionCount: dispositions.length,
+    reviewer: report.reviewer,
+    provenanceDisclosure: report.provenanceDisclosure,
+    authorizesCreate: report.authorizesCreate,
+    mutatesData: report.mutatesData,
+  };
+}
 export function artifactSummary(data: JsonObject): JsonObject {
   const summary = { ...data };
   for (const name of ['content', 'bundle', 'projection', 'graphs']) {

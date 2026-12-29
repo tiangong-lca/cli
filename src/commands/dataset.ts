@@ -26,6 +26,11 @@ import { queryCursor } from '../application/dataset-discovery.js';
 import { discoverDatasets } from './dataset-discovery.js';
 import { sourceDownloadRequest } from '../application/source-download.js';
 import { compareSourceCandidates } from '../application/source-comparison.js';
+import {
+  buildIdentityPreflight,
+  buildIdentityVerdict,
+  type IdentityAdmissionDatasetType,
+} from '../application/identity-verdict.js';
 import { processResultRequest } from '../application/process-results.js';
 import { statisticsRequest } from './dataset-statistics.js';
 import {
@@ -52,8 +57,14 @@ import {
   type CommandIO,
   type CommandResult,
 } from '../shared/command-result.js';
-import { commonFor, flags, datasetHelpOutput, translationsHelp } from './dataset/help.js';
-import { validationSummary, artifactSummary, comparisonSummary } from './dataset/presentation.js';
+import { commonFor, actionFlags, datasetHelpOutput, translationsHelp } from './dataset/help.js';
+import {
+  validationSummary,
+  artifactSummary,
+  comparisonSummary,
+  identityPreflightSummary,
+  identityVerdictSummary,
+} from './dataset/presentation.js';
 import { suggestionNextActions } from './command-suggestions.js';
 export { runDatasetHelp } from './dataset/help.js';
 
@@ -118,11 +129,21 @@ export async function runDatasetCommand(
         'CAPABILITY_UNSUPPORTED',
         `This type does not support ${action}.`,
       );
+    if (
+      action === 'create' &&
+      type !== 'flow' &&
+      type !== 'process' &&
+      args.includes('--require-identity-verdict')
+    )
+      throw new CommandInputError(
+        'CAPABILITY_UNSUPPORTED',
+        '--require-identity-verdict is supported only for dataset flow create and dataset process create.',
+      );
     let values: Record<string, string | boolean | undefined>;
     try {
       const allowed = [
         ...commonFor(group ? undefined : action),
-        ...(group ? [] : flags[action as CanonicalDatasetAction]),
+        ...(group ? [] : actionFlags(type, action as CanonicalDatasetAction)),
       ];
       const parsed = parseArgs({
         args: args.slice(group ? 1 : start),
@@ -133,7 +154,14 @@ export async function runDatasetCommand(
           allowed.map((name) => [
             name,
             {
-              type: ['help', 'json', 'force', 'dry-run', 'allow-unknown-annual'].includes(name)
+              type: [
+                'help',
+                'json',
+                'force',
+                'dry-run',
+                'allow-unknown-annual',
+                'require-identity-verdict',
+              ].includes(name)
                 ? 'boolean'
                 : 'string',
               ...(name === 'help' ? { short: 'h' } : {}),
@@ -731,6 +759,105 @@ export async function runDatasetCommand(
               'Review exact candidate UUID/version, matchBasis, fieldConflicts, and attachmentDiff before deciding reuse; comparison never selects a winner or mutates datasets.',
           },
         ];
+      } else if (action === 'identity-preflight') {
+        const preflight = buildIdentityPreflight(
+          type as IdentityAdmissionDatasetType,
+          request,
+          ports.now(),
+        );
+        value.data = preflight;
+        artifact = preflight;
+        value.outcome = `identity_preflight_${preflight.decisionStatus}`;
+        value.context.effectiveInput = {
+          inputPath,
+          targetId: preflight.targetId,
+          targetVersion: preflight.targetVersion,
+          candidateCount: preflight.candidates.length,
+        };
+        value.completeness = {
+          scope: preflight.searchCoverage.scope,
+          returned: preflight.searchCoverage.returned,
+          total: preflight.searchCoverage.total,
+          truncated: preflight.searchCoverage.truncated,
+          sufficientForAdmission: preflight.searchCoverage.sufficientForAdmission,
+          completeCatalogueSearched: false,
+          globalAbsenceProven: false,
+          checkedInputsOnly: true,
+        };
+        if (preflight.decisionStatus === 'insufficient_search') {
+          value.status = 'failed';
+          value.summary = `${type} identity preflight failed closed: bounded search coverage is insufficient for identity admission (absence outside checked scope is not proven).`;
+          value.error = {
+            category: 'precondition',
+            code: 'IDENTITY_SEARCH_INSUFFICIENT',
+            message: value.summary,
+          };
+          value.nextActions = [
+            {
+              description:
+                'Broaden bounded search coverage until sufficientForAdmission is true, then run identity-preflight again.',
+            },
+          ];
+        } else if (preflight.decisionStatus === 'manual_review') {
+          value.summary = `${type} identity preflight requires manual review (${preflight.candidates.length} candidate(s), truncated=${String(preflight.searchCoverage.truncated)}); supply a content-bound identity-verdict before create.`;
+          value.nextActions = [
+            {
+              description:
+                'Review every candidate and issue a content-bound distinct or reuse verdict receipt with identity-verdict before dataset create.',
+              command: `tiangong-lca dataset ${type} identity-verdict --input verdict-request.json --output verdict.json --json`,
+            },
+          ];
+        } else {
+          value.summary = `${type} identity preflight found 0 candidates in checked scope (completeCatalogueSearched=false, globalAbsenceProven=false); no dataset was mutated.`;
+          value.nextActions = [
+            {
+              description:
+                'Attach this preflight artifact (or an explicit identity-verdict receipt when --require-identity-verdict is used) to dataset create --dry-run.',
+            },
+          ];
+        }
+      } else if (action === 'identity-verdict') {
+        const verdict = buildIdentityVerdict(
+          type as IdentityAdmissionDatasetType,
+          request,
+          ports.now(),
+        );
+        value.data = verdict;
+        artifact = verdict;
+        value.outcome =
+          verdict.decision === 'distinct' ? 'identity_verdict_distinct' : 'identity_verdict_reuse';
+        value.context.effectiveInput = {
+          inputPath,
+          preflightDigest: verdict.preflight.preflightDigest,
+          decision: verdict.decision,
+          reviewerKind: verdict.reviewer.kind,
+        };
+        value.completeness = {
+          scope: verdict.preflight.searchCoverage.scope,
+          candidateCount: verdict.preflight.candidates.length,
+          completeCatalogueSearched: false,
+          globalAbsenceProven: false,
+          checkedInputsOnly: true,
+          mutatesData: false,
+        };
+        if (verdict.decision === 'distinct') {
+          value.summary = `${type} identity verdict recorded distinct (${verdict.provenanceDisclosure}) for ${verdict.preflight.targetId}@${verdict.preflight.targetVersion}; no dataset was mutated.`;
+          value.nextActions = [
+            {
+              description:
+                'Pass this content-bound verdict receipt to dataset create --dry-run and then create.',
+            },
+          ];
+        } else {
+          const reused = verdict.reusedTarget!;
+          value.summary = `${type} identity verdict selected reuse of ${reused.id}@${reused.version}; create is blocked and no dataset was mutated.`;
+          value.nextActions = [
+            {
+              description: 'Inspect and reuse the selected existing dataset identity.',
+              command: `tiangong-lca dataset ${type} get --id ${shellArgument(reused.id)} --version ${shellArgument(reused.version)} --json`,
+            },
+          ];
+        }
       } else if (action === 'diff') {
         requireContent(type, request.before);
         requireContent(type, request.after);
@@ -757,6 +884,9 @@ export async function runDatasetCommand(
           action as 'create' | 'save' | 'delete',
           request,
           values['dry-run'] === true,
+          ...(values['require-identity-verdict'] === true
+            ? [{ requireIdentityVerdict: true }]
+            : []),
         );
         datasetMutationContinuation(value);
         artifact = value;
@@ -829,7 +959,8 @@ export async function runDatasetCommand(
       values.output &&
       (['completed', 'unknown', 'accepted', 'partial'].includes(value.status) ||
         action === 'admit' ||
-        action === 'compare')
+        action === 'compare' ||
+        action === 'identity-preflight')
     ) {
       try {
         value.artifacts.push(
@@ -875,6 +1006,14 @@ export async function runDatasetCommand(
         if (action === 'get') delete value.data.content;
         if (action === 'compare') {
           value.data = comparisonSummary(value.data);
+          value.completeness.stdoutProjection = 'artifact_summary';
+        }
+        if (action === 'identity-preflight') {
+          value.data = identityPreflightSummary(value.data);
+          value.completeness.stdoutProjection = 'artifact_summary';
+        }
+        if (action === 'identity-verdict') {
+          value.data = identityVerdictSummary(value.data);
           value.completeness.stdoutProjection = 'artifact_summary';
         }
         if (
@@ -936,9 +1075,12 @@ export async function runDatasetCommand(
                         'graph',
                         'build-resulting-process',
                         'upload-attachments',
+                        'identity-verdict',
                       ].includes(action!)
                     ? 'operation-completed'
-                    : action === 'search' && (value.data.candidates as unknown[]).length > 1
+                    : (action === 'search' && (value.data.candidates as unknown[]).length > 1) ||
+                        (action === 'identity-preflight' &&
+                          value.outcome === 'identity_preflight_manual_review')
                       ? 'decision-required'
                       : 'query-result',
     );

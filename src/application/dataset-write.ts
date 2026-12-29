@@ -2,6 +2,10 @@ import { applyServiceRejection, ServiceRejectedError } from './service-rejection
 import { isDeepStrictEqual } from 'node:util';
 import { contentDigest } from './dataset-content.js';
 import {
+  parseIdentityAdmissionRequest,
+  verifyIdentityAdmissionForCreate,
+} from './identity-verdict.js';
+import {
   requireContent,
   text,
   object,
@@ -58,12 +62,18 @@ export type DatasetWritePorts = {
 const createIdPattern =
   /^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/u;
 
+export type DatasetWriteOptions = {
+  requireIdentityVerdict?: boolean;
+  now?: () => string;
+};
+
 export async function executeDatasetWrite(
   type: DatasetType,
   action: DatasetMutationAction,
   request: JsonObject,
   dryRun: boolean,
   ports: DatasetWritePorts,
+  options?: DatasetWriteOptions,
 ): Promise<CommandResult> {
   const allowed = [
     'id',
@@ -73,6 +83,9 @@ export async function executeDatasetWrite(
     'requestId',
     'expectedActor',
     'expectedEnvironment',
+    ...(action === 'create' && (type === 'flow' || type === 'process')
+      ? ['identityPreflight', 'identityVerdict', 'allowPreauthorizedAgentProfile']
+      : []),
   ];
   if (Object.keys(request).some((key) => !allowed.includes(key)))
     throw new CommandInputError(
@@ -111,6 +124,14 @@ export async function executeDatasetWrite(
       'IDENTITY_INVALID',
       'id must be a UUID accepted by the create service. Generate a standard UUID for a new dataset.',
     );
+  const requireIdentityVerdict = options?.requireIdentityVerdict === true;
+  const parsedIdentityAdmission = parseIdentityAdmissionRequest({
+    type,
+    action,
+    content,
+    request,
+    requireIdentityVerdict,
+  });
   const expected = action !== 'create' ? object(request.expectedContent, 'expectedContent') : null;
   const { environment, actor } = await ports.identity();
   if (environment !== expectedEnvironment || actor.userId !== expectedActor)
@@ -171,6 +192,15 @@ export async function executeDatasetWrite(
     return value;
   };
   const preflight = async () => {
+    if (parsedIdentityAdmission !== null) {
+      value.data.identityAdmission = verifyIdentityAdmissionForCreate(parsedIdentityAdmission, {
+        id,
+        version,
+        actorId: actor.userId,
+        environment,
+        nowIso: options?.now ? options.now() : new Date().toISOString(),
+      });
+    }
     if (action !== 'delete') {
       const warnings = await ports.qualify(type, content);
       if (warnings) value.warnings.push(...warnings);
@@ -214,7 +244,14 @@ export async function executeDatasetWrite(
     };
     return value;
   }
-  const binding = contentDigest({ action, type, request, actor: actor.userId, environment });
+  const binding = contentDigest({
+    action,
+    type,
+    request,
+    actor: actor.userId,
+    environment,
+    ...(requireIdentityVerdict ? { requireIdentityVerdict: true } : {}),
+  });
   return ports.withJournal(
     requestId,
     { type, id, version, environment, actor: actor.userId },
