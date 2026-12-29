@@ -1,8 +1,8 @@
 version: 1
 layout: repo
-lastReviewedAt: "2026-12-29"
-lastReviewedCommit: "423c4538b1ca0a3916939771085adc24b2b74cdf"
-lastReviewedNote: "Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows and added fail-closed exact-SHA release gate deduplication."
+lastReviewedAt: '2026-12-29'
+lastReviewedCommit: '3b15e519ee7a4bd0944210cbff061fa6b1f798c5'
+lastReviewedNote: 'Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows and added fail-closed exact-SHA release gate deduplication.'
 
 catalog:
   repos:
@@ -339,6 +339,7 @@ docInventory:
     - docs/agents/study-cli-contract.md
     - docs/agents/dependency-maintenance.md
     - docs/agents/exact-reference-intent-contract.md
+    - docs/agents/elementary-flow-direction-contract.md
     - docs/agents/runtime-distribution-contract.md
     - docs/agents/live-case-testing.md
     - AGENTS.md
@@ -769,6 +770,21 @@ rules:
       - path: docs/agents/exact-reference-intent-contract.md
         mode: review_or_update
     reason: Exact-reference exceptions must retain consumer, actor, content and review binding without changing root or default policy.
+
+  - id: cli-elementary-flow-direction-contract
+    scope: repo
+    repo: cli
+    triggers:
+      - path: docs/agents/elementary-flow-direction-contract.md
+        kind: doc-contract
+      - path: src/lib/validation/elementary-flow-direction*.ts
+        kind: command-logic
+      - path: test/elementary-flow-direction.test.ts
+        kind: validation
+    requiredDocs:
+      - path: docs/agents/elementary-flow-direction-contract.md
+        mode: review_or_update
+    reason: Canonical elementary-flow role/direction rules, Worker observation alignment, frozen scope manifests, and Foundry/Skills boundaries must stay versioned and explicit.
 
   - id: cli-pcr-snapshot-contract
     scope: repo

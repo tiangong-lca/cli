@@ -14,7 +14,7 @@ checkPaths:
   - README.md
   - src/commands/**
 lastReviewedAt: 2026-12-29
-lastReviewedCommit: 0958fcd5546fac0704ab4b6962e62d5d45a47a61
+lastReviewedCommit: 3b15e519ee7a4bd0944210cbff061fa6b1f798c5
 lastReviewedNote: 'CLI #634 reviewed state-lock EEXIST acquisition scoping and pinned-fd stale .reclaim cleanup; remaining contracts unchanged.'
 ---
 
@@ -39,7 +39,7 @@ tiangong-lca --help --json
 | 范围 | 当前状态 |
 | --- | --- |
 | 环境与认证 | `doctor` 提供本地诊断及显式在线健康检查；Auth 返回统一上下文，并保留原始身份/会话回执。`runtime` 保留独立运行协议。 |
-| Dataset 查询与内容处理 | 八种对象按能力表提供类型入口；包含契约、精确读取、分页、引用清单、校验、离线 Source 引用比较（`dataset source compare`）、离线结构化清单诊断（`dataset process | flow triage`及`validate --inventory-triage`）及可编辑对象的本地处理。 |
+| Dataset 查询与内容处理 | 八种对象按能力表提供类型入口；包含契约、精确读取、分页、引用清单、校验、离线 Source 引用比较（`dataset source compare`）、离线结构化清单诊断（`dataset process\|flow triage` 及 `validate --inventory-triage`）、离线基本流角色与方向冲突校验（`dataset process check-elementary-directions` 及 `validate --elementary-directions`）、Product/Waste Flow 与 Process 的内容绑定身份前检/裁决（`identity-preflight` / `identity-verdict`）及可编辑对象的本地处理。 |
 | Dataset 写入与 Review | 适配现有业务服务：七类对象（`flow`/`process`/`model`/`source`/`contact`/`flowproperty`/`unitgroup`）支持分离的 `create`/`save` 与（除 `model` 外的）草稿 `delete`；`lciamethod` 保持只读；五类可审核对象支持关联审核提交、服务端能力发现（`review capabilities`）、对齐 Web `v6` 队列的只读列表（`review list --role ... --queue ...`）、审核闭包与审稿人脱敏负载查询（`review package` / `review workload`）、受修订号与待审状态保护的草稿保存（`review draft save`）以及保留兼容的 `review comment` / `review decide`。服务边界见下文。 |
 | Model 结果生成 | `build-resulting-process` 为主命令，`aggregate` 为同实现别名；显式输入生成候选，不自动写入。 |
 | Model 结果组 | `result-group` 在支持的服务上读取、计算并保存完整结果组，也可查询原保存操作。 |

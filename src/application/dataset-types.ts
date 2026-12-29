@@ -135,6 +135,9 @@ export type DatasetAction =
   | 'results'
   | 'get-result'
   | 'admit'
+  | 'check-elementary-directions'
+  | 'identity-preflight'
+  | 'identity-verdict'
   | 'compare'
   | 'triage'
   | 'download-attachments'
@@ -147,8 +150,22 @@ export type DatasetOperation = (
     }
   | { type: 'source'; action: 'upload-attachments' }
   | { type: 'flow'; action: 'triage' }
-  | { type: 'process'; action: 'statistics' | 'results' | 'get-result' | 'admit' | 'triage' }
+  | {
+      type: 'process';
+      action:
+        | 'statistics'
+        | 'results'
+        | 'get-result'
+        | 'admit'
+        | 'triage'
+        | 'check-elementary-directions';
+    }
 ) & { request: JsonObject; inputPath: string };
+
+export type DatasetValidateExtras = {
+  inventoryTriage?: JsonObject | boolean;
+  elementaryDirections?: JsonObject | boolean;
+};
 
 export type DatasetPorts = {
   downloadSourceAttachments: import('./source-download.js').DownloadSourceAttachments;
@@ -159,7 +176,7 @@ export type DatasetPorts = {
     content: JsonObject,
     checks: string[],
     referenceDocuments?: JsonObject[],
-    inventoryTriage?: JsonObject | boolean,
+    extras?: DatasetValidateExtras,
   ): Promise<JsonObject>;
   search(
     type: DatasetType,
@@ -175,6 +192,7 @@ export type DatasetPorts = {
     action: 'create' | 'save' | 'delete',
     request: JsonObject,
     dryRun: boolean,
+    options?: { requireIdentityVerdict?: boolean; now?: () => string },
   ): Promise<CommandResult>;
   now(): string;
 };
@@ -201,8 +219,17 @@ export function actionsFor(type: DatasetType): DatasetAction[] {
       'prepare',
       'calculate',
     );
+  if (type === 'flow' || type === 'process') actions.push('identity-preflight', 'identity-verdict');
   if (type === 'flow') actions.push('triage');
-  if (type === 'process') actions.push('admit', 'triage', 'statistics', 'results', 'get-result');
+  if (type === 'process')
+    actions.push(
+      'admit',
+      'triage',
+      'check-elementary-directions',
+      'statistics',
+      'results',
+      'get-result',
+    );
   if (type === 'source') actions.push('compare', 'upload-attachments', 'download-attachments');
   return actions;
 }

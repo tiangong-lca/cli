@@ -2,6 +2,7 @@ import { validateProcessPayload } from '../validation/process-payload-validation
 import { distinctReferenceDocuments } from '../validation/process-flow-reference-names.js';
 import {
   semanticContextFromInput,
+  type ProcessElementaryDirectionContext,
   type ProcessSemanticContext,
 } from '../validation/process-semantic-validation.js';
 import path from 'node:path';
@@ -34,6 +35,12 @@ import {
   type NormalizedTriageSelection,
   type TidasInventoryTriageRunOptions,
 } from '../validation/inventory-triage.js';
+import {
+  analyzeElementaryFlowDirections,
+  assertNoCompetingDatasetWrapper,
+  normalizeEvidenceEnvelope,
+  type ElementaryFlowDirectionReport,
+} from '../validation/elementary-flow-direction.js';
 
 type DatasetValidateType = 'auto' | DatasetKind;
 
@@ -55,6 +62,7 @@ export type DatasetValidateRowReport = {
   payload_sha256?: string;
   validation_layers?: DatasetValidationLayers;
   inventory_triage?: InventoryTriageReport;
+  elementary_flow_directions?: ElementaryFlowDirectionReport;
   annual_volume?: ReturnType<typeof validateProcessPayload>['annual_volume'];
   allocation_semantics?: ReturnType<typeof validateProcessPayload>['allocation_semantics'];
   flow_reference_names?: ReturnType<typeof validateProcessPayload>['flow_reference_names'];
@@ -86,6 +94,7 @@ export type RunDatasetValidateOptions = {
     | NormalizedTriageSelection
     | TidasInventoryTriageRunOptions
     | boolean;
+  elementaryDirections?: ProcessElementaryDirectionContext | boolean;
   referenceDocuments?: readonly Record<string, unknown>[];
   flowDocuments?: readonly Record<string, unknown>[];
   inputPath: string;
@@ -406,24 +415,48 @@ export async function runDatasetValidate(
   options: RunDatasetValidateOptions,
 ): Promise<DatasetValidateReport> {
   const requestedType = normalizeType(options.type);
+  if (
+    options.elementaryDirections &&
+    isRecord(options.rawInput) &&
+    Object.hasOwn(options.rawInput, 'processDataSet')
+  ) {
+    assertNoCompetingDatasetWrapper(options.rawInput, 'candidate');
+  }
   const rows = materializeDatasetRows(options.inputPath, options.rawInput);
+  const decodeForLocalChecks = (docs: readonly Record<string, unknown>[] | undefined) =>
+    docs?.map((doc) => {
+      if (!options.elementaryDirections) return doc;
+      const decoded = normalizeEvidenceEnvelope(doc);
+      return decoded.ambiguous ? doc : decoded.payload;
+    });
+  const localRefDocs = decodeForLocalChecks(options.referenceDocuments);
+  const localFlowDocs = decodeForLocalChecks(options.flowDocuments);
   const suppliedFlowDocuments =
-    options.flowDocuments !== undefined
-      ? distinctReferenceDocuments(options.flowDocuments)
-      : (options.referenceDocuments ?? []).filter((document) => isRecord(document.flowDataSet));
+    localFlowDocs !== undefined
+      ? distinctReferenceDocuments(localFlowDocs)
+      : (localRefDocs ?? []).filter((document) => isRecord(document.flowDataSet));
   const reports = rows.map((row) => {
     const semanticContext = semanticContextFromInput(row.row);
     const flowDocuments =
-      options.flowDocuments !== undefined
+      localFlowDocs !== undefined
         ? suppliedFlowDocuments
         : distinctReferenceDocuments([
             ...suppliedFlowDocuments,
             ...(semanticContext.flow_documents ?? []),
           ]);
+    const elementaryDirectionContext: ProcessElementaryDirectionContext | undefined =
+      options.elementaryDirections === true
+        ? { enabled: true }
+        : isRecord(options.elementaryDirections)
+          ? {
+              ...(options.elementaryDirections as ProcessElementaryDirectionContext),
+              enabled: true,
+            }
+          : undefined;
     const report = validateRow(row, requestedType, options.schemas, {
       ...semanticContext,
-      reference_documents: options.referenceDocuments,
-      ...(options.flowDocuments !== undefined || flowDocuments.length > 0
+      reference_documents: localRefDocs,
+      ...(localFlowDocs !== undefined || flowDocuments.length > 0
         ? { flow_documents: flowDocuments }
         : {}),
     });
@@ -452,6 +485,68 @@ export async function runDatasetValidate(
           referenceDocuments: options.referenceDocuments,
           ...extraOptions,
         });
+      }
+    }
+    if (report.type === 'process' && elementaryDirectionContext) {
+      const directionReport = analyzeElementaryFlowDirections({
+        candidates: [
+          {
+            payload: row.row,
+            ...(elementaryDirectionContext.expected_sha256
+              ? { expectedSha256: elementaryDirectionContext.expected_sha256 }
+              : {}),
+            ...(elementaryDirectionContext.intended_roles
+              ? { intendedRoles: elementaryDirectionContext.intended_roles }
+              : {}),
+            ...(elementaryDirectionContext.reviewed_decisions
+              ? { reviewedDecisions: elementaryDirectionContext.reviewed_decisions }
+              : {}),
+          },
+        ],
+        flowDocuments: options.flowDocuments,
+        referenceDocuments: options.referenceDocuments,
+        scope: elementaryDirectionContext.scope ?? null,
+        ...(elementaryDirectionContext.expected_rule_version
+          ? { expectedRuleVersion: elementaryDirectionContext.expected_rule_version }
+          : {}),
+        ...(elementaryDirectionContext.expected_worker_contract_version
+          ? {
+              expectedWorkerContractVersion:
+                elementaryDirectionContext.expected_worker_contract_version,
+            }
+          : {}),
+        ...(elementaryDirectionContext.prior_report
+          ? { priorReport: elementaryDirectionContext.prior_report }
+          : {}),
+      });
+      report.elementary_flow_directions = directionReport;
+      const hardIssues = directionReport.findings
+        .filter(
+          (finding) =>
+            finding.category === 'candidate_semantic_defect' ||
+            finding.category === 'background_conflict',
+        )
+        .map((finding) => {
+          const primary = finding.locators[0]!;
+          const pathLabel =
+            finding.category === 'candidate_semantic_defect'
+              ? (primary.exchangePath ?? 'processDataSet')
+              : `scope:background/${primary.processId}@${primary.processVersion}${primary.exchangePath}`;
+          return {
+            path: pathLabel,
+            message: finding.message,
+            code: finding.code,
+          };
+        });
+      if (hardIssues.length > 0) {
+        report.status = 'invalid';
+        report.issues = [...report.issues, ...hardIssues];
+        report.issue_count = report.issues.length;
+      } else if (directionReport.status !== 'ready') {
+        report.status = 'invalid';
+      }
+      if (directionReport.status !== 'ready' && 'ok' in report) {
+        (report as Record<string, unknown>).ok = false;
       }
     }
     return report;

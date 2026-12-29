@@ -23,7 +23,7 @@ export function createDatasetPorts(env: NodeJS.ProcessEnv, fetchImpl: FetchLike)
     read: datasetReader(env, fetchImpl),
     search: datasetSearcher(env, fetchImpl),
     contract: datasetContract,
-    validate: async (type, content, checks, referenceDocuments, inventoryTriage) => {
+    validate: async (type, content, checks, referenceDocuments, extras) => {
       const suppliedNames = suppliedFlowNameEvidence(referenceDocuments ?? []);
       const remoteFlowEvidence =
         type === 'process' && checks.includes('references')
@@ -84,7 +84,7 @@ export function createDatasetPorts(env: NodeJS.ProcessEnv, fetchImpl: FetchLike)
             localChecks,
             localReferenceDocuments,
             localFlowDocuments,
-            inventoryTriage as boolean | Record<string, unknown> | undefined,
+            extras as Parameters<typeof datasetValidation>[5],
           )
         : null;
       if (!checks.includes('references')) return local!;

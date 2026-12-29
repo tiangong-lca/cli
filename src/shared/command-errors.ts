@@ -13,6 +13,7 @@ const modelInputDiagnostics = new Set([
   'LIFECYCLEMODEL_ALLOCATION_QUANTITY_BASIS_CONFLICT',
   'TRIAGE_INPUT_INVALID',
   'TRIAGE_APPLY_DOCUMENT_REQUIRED',
+  'ELEMENTARY_DIRECTION_INPUT_INVALID',
 ]);
 
 export function commandFailure(error: unknown, fallbackCode: string) {

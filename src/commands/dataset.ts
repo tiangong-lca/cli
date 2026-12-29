@@ -3,11 +3,16 @@ import {
   ProcessFlowNameLookupError,
 } from '../lib/validation/process-flow-reference-names.js';
 import {
-  TRIAGE_RUN_OPTION_KEYS,
-  canonicalTriageSubjectIdentity,
-  extractTidasTriageRunOptions,
-  validateNormalizedTriageInput,
-} from '../lib/validation/inventory-triage.js';
+  applyInventoryTriageResult,
+  assertValidateInventoryTriageFlags,
+  buildValidateExtras,
+  resolveValidateReferencesAndTriage,
+} from './dataset/triage.js';
+import {
+  applyElementaryDirectionCheckResult,
+  assertValidateElementaryDirectionFlags,
+  resolveValidateElementaryDirections,
+} from './dataset/elementary-directions.js';
 import { DatasetReadError } from '../adapters/dataset-read.js';
 import {
   type DatasetAction,
@@ -23,7 +28,6 @@ import {
   requireContent,
   text,
   object,
-  isObject,
   type DatasetType,
   type DatasetPorts,
   type JsonObject,
@@ -31,7 +35,12 @@ import {
 import { queryCursor } from '../application/dataset-discovery.js';
 import { discoverDatasets } from './dataset-discovery.js';
 import { sourceDownloadRequest } from '../application/source-download.js';
-import { compareSourceCandidates } from '../application/source-comparison.js';
+import type { IdentityAdmissionDatasetType } from '../application/identity-verdict.js';
+import {
+  applyIdentityFailureDisclosure,
+  applyIdentityPreflightAction,
+  applyIdentityVerdictAction,
+} from './dataset/identity.js';
 import { processResultRequest } from '../application/process-results.js';
 import { statisticsRequest } from './dataset-statistics.js';
 import {
@@ -58,12 +67,13 @@ import {
   type CommandIO,
   type CommandResult,
 } from '../shared/command-result.js';
-import { commonFor, flags, datasetHelpOutput, translationsHelp } from './dataset/help.js';
+import { commonFor, actionFlags, datasetHelpOutput, translationsHelp } from './dataset/help.js';
 import {
   validationSummary,
   artifactSummary,
-  comparisonSummary,
-  triageCommandSummary,
+  applySourceCompareAction,
+  projectDatasetOutputData,
+  selectDatasetReplyTemplate,
 } from './dataset/presentation.js';
 import { suggestionNextActions } from './command-suggestions.js';
 export { runDatasetHelp } from './dataset/help.js';
@@ -129,11 +139,20 @@ export async function runDatasetCommand(
         'CAPABILITY_UNSUPPORTED',
         `This type does not support ${action}.`,
       );
+    if (
+      !group &&
+      !(action === 'create' && (type === 'flow' || type === 'process')) &&
+      args.includes('--require-identity-verdict')
+    )
+      throw new CommandInputError(
+        'CAPABILITY_UNSUPPORTED',
+        '--require-identity-verdict is supported only for dataset flow create and dataset process create.',
+      );
     let values: Record<string, string | boolean | undefined>;
     try {
       const allowed = [
         ...commonFor(group ? undefined : action),
-        ...(group ? [] : flags[action as CanonicalDatasetAction]),
+        ...(group ? [] : actionFlags(type, action as CanonicalDatasetAction)),
       ];
       const parsed = parseArgs({
         args: args.slice(group ? 1 : start),
@@ -152,6 +171,8 @@ export async function runDatasetCommand(
                 'allow-unknown-annual',
                 'inventory-triage',
                 'apply',
+                'elementary-directions',
+                'require-identity-verdict',
               ].includes(name)
                 ? 'boolean'
                 : 'string',
@@ -668,97 +689,50 @@ export async function runDatasetCommand(
           );
         const inventoryTriageFlag = values['inventory-triage'] === true;
         const triageInputPath = string('inventory-triage-input');
-        if (triageInputPath && !inventoryTriageFlag)
-          throw new CommandInputError(
-            'TRIAGE_INPUT_INVALID',
-            '--inventory-triage-input requires --inventory-triage.',
-          );
-        if (inventoryTriageFlag && type !== 'process' && type !== 'flow')
-          throw new CommandInputError(
-            'CAPABILITY_UNSUPPORTED',
-            '--inventory-triage is supported only for process and flow validation.',
-          );
-        if (inventoryTriageFlag && !checks.includes('schema') && !checks.includes('business'))
-          throw new CommandInputError(
-            'CHECKS_UNSUPPORTED',
-            '--inventory-triage requires local schema or business checks.',
-          );
+        assertValidateInventoryTriageFlags(type, checks, inventoryTriageFlag, triageInputPath);
+        const elementaryDirectionsFlag = values['elementary-directions'] === true;
+        const elementaryScopePath = string('elementary-direction-scope');
+        const elementaryBindingsPath = string('elementary-direction-bindings');
+        assertValidateElementaryDirectionFlags(
+          type,
+          checks,
+          elementaryDirectionsFlag,
+          elementaryScopePath,
+          elementaryBindingsPath,
+        );
         const canonicalContent = requireContent(type, request);
-        let referenceDocuments: JsonObject[] | undefined;
-        let inventoryTriageOption: JsonObject | boolean | undefined = inventoryTriageFlag
-          ? true
-          : undefined;
-        if (triageInputPath) {
-          if (values.output) assertSeparateCommandFiles(String(values.output), triageInputPath);
-          const triagePayload = await readInput(triageInputPath);
-          const triageKeys = Object.keys(triagePayload);
-          if (triageKeys.length !== 1 || triagePayload.normalized === undefined)
-            throw new CommandInputError(
-              'TRIAGE_INPUT_INVALID',
-              '--inventory-triage-input must be a JSON object with only a "normalized" InventoryTriageInput field.',
-            );
-          const normalized = validateNormalizedTriageInput(
-            type as 'process' | 'flow',
-            triagePayload.normalized,
-          );
-          const canonicalIdentity = canonicalTriageSubjectIdentity(
-            type as 'process' | 'flow',
+        const { referenceDocuments, inventoryTriageOption } =
+          await resolveValidateReferencesAndTriage({
+            type,
+            checks,
             canonicalContent,
-          );
-          if (
-            normalized.subject.id !== canonicalIdentity.id ||
-            normalized.subject.version !== canonicalIdentity.version
-          )
-            throw new CommandInputError(
-              'TRIAGE_INPUT_INVALID',
-              'Normalized inventory triage subject id and version must match the canonical candidate dataset.',
-            );
-          inventoryTriageOption = { normalized };
-        }
-        if (values['reference-documents'] !== undefined) {
-          if (values.output)
-            assertSeparateCommandFiles(
-              String(values.output),
-              String(values['reference-documents']),
-            );
-          const refPayload = await readInput(
-            text(values['reference-documents'], '--reference-documents'),
-          );
-          const supplied = refPayload.documents;
-          const allowedForRefs =
-            (type === 'process' && checks.includes('business')) || inventoryTriageFlag;
-          if (!allowedForRefs || !Array.isArray(supplied) || supplied.some((x) => !isObject(x)))
-            throw new CommandInputError(
-              'ANNUAL_REFERENCE_INPUT_INVALID',
-              'Process business validation or --inventory-triage accepts --reference-documents as {documents: [...]} of exact Flow, FlowProperty and UnitGroup datasets.',
-            );
-          referenceDocuments = supplied as JsonObject[];
-          if (inventoryTriageFlag) {
-            for (const key of Object.keys(refPayload)) {
-              if (key !== 'documents' && !TRIAGE_RUN_OPTION_KEYS.has(key)) {
-                throw new CommandInputError(
-                  'TRIAGE_INPUT_INVALID',
-                  `Unsupported triage option "${key}" in --reference-documents. Use --inventory-triage-input for normalized evidence.`,
-                );
-              }
-            }
-            const extra = extractTidasTriageRunOptions(refPayload);
-            if (Object.keys(extra).length > 0) {
-              if (triageInputPath)
-                throw new CommandInputError(
-                  'TRIAGE_INPUT_INVALID',
-                  'Raw triage options in --reference-documents cannot be combined with --inventory-triage-input.',
-                );
-              inventoryTriageOption = extra as JsonObject;
-            }
-          }
-        }
+            inventoryTriageFlag,
+            triageInputPath,
+            referenceDocumentsFlag: values['reference-documents'],
+            outputPath: values.output ? String(values.output) : undefined,
+            readInput,
+          });
+        const elementaryDirectionsOption = await resolveValidateElementaryDirections({
+          type,
+          checks,
+          canonicalContent,
+          referenceDocuments,
+          elementaryDirectionsFlag,
+          elementaryScopePath,
+          elementaryBindingsPath,
+          outputPath: values.output ? String(values.output) : undefined,
+          readInput,
+        });
+        const validateExtras = buildValidateExtras(
+          inventoryTriageOption,
+          elementaryDirectionsOption,
+        );
         const validation = await ports.validate(
           type,
           canonicalContent,
           checks,
           referenceDocuments,
-          ...(inventoryTriageOption !== undefined ? [inventoryTriageOption] : []),
+          ...(validateExtras !== undefined ? [validateExtras] : []),
         );
         value.data = { validation };
         artifact = validation;
@@ -774,48 +748,23 @@ export async function runDatasetCommand(
           truncated: false,
         };
       } else if (action === 'compare') {
-        const { outcome, report } = compareSourceCandidates(request);
-        value.data = report;
-        artifact = report;
-        value.outcome = outcome;
-        const counts = object(report.counts, 'comparison counts');
-        const coverage = object(report.coverage, 'comparison coverage');
-        value.context.effectiveInput = {
+        artifact = applySourceCompareAction(request, inputPath, value);
+      } else if (action === 'identity-preflight') {
+        artifact = applyIdentityPreflightAction(
+          type as IdentityAdmissionDatasetType,
+          request,
           inputPath,
-          suppliedCandidateCount: coverage.suppliedCandidateCount,
-        };
-        value.completeness = {
-          scope: String(coverage.scope),
-          source: String(coverage.source),
-          suppliedCandidateCount: coverage.suppliedCandidateCount,
-          checkedCandidateCount: coverage.checkedCandidateCount,
-          failedReadCount: coverage.failedReadCount,
-          truncated: coverage.truncated,
-          globalAbsenceProven: false,
-          notChecked: coverage.notChecked,
-        };
-        if (outcome === 'comparison_read_failed') {
-          value.status = 'failed';
-          value.summary = `Source comparison read failed (${String(counts.failedReads)} failed read(s), ${String(coverage.checkedCandidateCount)} candidate(s) compared); absence outside checked inputs is not proven.`;
-          value.error = {
-            category: 'precondition',
-            code: 'SOURCE_COMPARISON_READ_FAILED',
-            message: value.summary,
-          };
-        } else if (outcome === 'empty_bounded_candidates') {
-          value.summary =
-            'Source comparison checked 0 supplied candidates (empty bounded set); absence outside checked scope is not proven.';
-        } else if (outcome === 'no_match_in_checked_scope') {
-          value.summary = `Source comparison checked ${String(coverage.checkedCandidateCount)} candidate(s) with no exact identifier match in the supplied scope (editionMismatch: ${String(counts.editionMismatch)}, roleAmbiguous: ${String(counts.roleAmbiguous)}, citedOnly: ${String(counts.citedOnlyNotSameWork)}); absence outside checked scope is not proven.`;
-        } else {
-          value.summary = `Source comparison checked ${String(coverage.checkedCandidateCount)} candidate(s): ${String(counts.exactIdentifierMatch)} exact identifier match(es), ${String(counts.conflictingIdentifierSignals)} conflicting signal(s); no winner selected and no dataset mutated.`;
-        }
-        value.nextActions = [
-          {
-            description:
-              'Review exact candidate UUID/version, matchBasis, fieldConflicts, and attachmentDiff before deciding reuse; comparison never selects a winner or mutates datasets.',
-          },
-        ];
+          ports.now(),
+          value,
+        );
+      } else if (action === 'identity-verdict') {
+        artifact = applyIdentityVerdictAction(
+          type as IdentityAdmissionDatasetType,
+          request,
+          inputPath,
+          ports.now(),
+          value,
+        );
       } else if (action === 'diff') {
         requireContent(type, request.before);
         requireContent(type, request.after);
@@ -842,6 +791,9 @@ export async function runDatasetCommand(
           action as 'create' | 'save' | 'delete',
           request,
           values['dry-run'] === true,
+          ...(values['require-identity-verdict'] === true
+            ? [{ requireIdentityVerdict: true }]
+            : []),
         );
         datasetMutationContinuation(value);
         artifact = value;
@@ -902,32 +854,10 @@ export async function runDatasetCommand(
                 : 'Selected attachments uploaded; Source content has not been saved.';
         }
         if (action === 'triage') {
-          const triage = object(value.data.triage, 'triage');
-          if (value.data.applyRejected === true) {
-            value.status = 'failed';
-            value.outcome = 'triage_apply_rejected';
-            value.summary = `Inventory triage hint application rejected (${String(value.data.reason)}); no dataset was mutated.`;
-            value.error = {
-              category: 'precondition',
-              code: 'TRIAGE_PREIMAGE_FAILED',
-              message: value.summary,
-            };
-          } else if (value.data.hintsApplied === true) {
-            value.outcome = 'triage_hints_applied';
-            value.summary = `Applied ${String(value.data.appliedFindingCount)} deterministic inventory triage hint(s) (${String(value.data.appliedOperations)} operation(s)) locally; remote dataset was not saved.`;
-          } else if (value.data.reason === 'no_deterministic_hints') {
-            value.outcome = 'triage_no_deterministic_hints';
-            value.summary = `${type} inventory triage (${String(triage.state)}): no deterministic fix hints to apply; document unchanged.`;
-          } else {
-            value.outcome = 'triage_completed';
-            value.summary = `${type} inventory triage completed (${String(triage.state)}); read-only diagnostic performed no save.`;
-          }
-          value.completeness = {
-            scope: 'local_inventory_triage',
-            contract: String(triage.contract),
-            networkUsed: false,
-            truncated: false,
-          };
+          applyInventoryTriageResult(type, value);
+        }
+        if (action === 'check-elementary-directions') {
+          applyElementaryDirectionCheckResult(value);
         }
         if (action === 'statistics') {
           value.context = object(value.data.context, 'statistics context');
@@ -944,7 +874,9 @@ export async function runDatasetCommand(
       values.output &&
       (['completed', 'unknown', 'accepted', 'partial'].includes(value.status) ||
         action === 'admit' ||
-        action === 'compare')
+        action === 'check-elementary-directions' ||
+        action === 'compare' ||
+        action === 'identity-preflight')
     ) {
       try {
         value.artifacts.push(
@@ -964,55 +896,7 @@ export async function runDatasetCommand(
         if (value.status === 'completed') value.status = 'partial';
       }
       if (value.artifacts.length) {
-        if (action === 'prepare') {
-          value.data = {
-            schemaVersion: value.data.schemaVersion,
-            datasetCount: (value.data.datasets as unknown[]).length,
-            backgroundCount: (value.data.backgrounds as unknown[]).length,
-            methods: value.data.methods,
-            amount: value.data.amount,
-          };
-        }
-        if (action === 'get-result') {
-          const details = object(value.data.data, 'result data');
-          value.data = {
-            ...value.data,
-            data: {
-              result: details.result,
-              ...(Array.isArray(details.items) ? { itemCount: details.items.length } : {}),
-              ...(Array.isArray(details.impacts) ? { impactCount: details.impacts.length } : {}),
-              ...(details.lciAvailable === undefined
-                ? {}
-                : { lciAvailable: details.lciAvailable, lciaAvailable: details.lciaAvailable }),
-            },
-          };
-        }
-        if (action === 'get') delete value.data.content;
-        if (action === 'compare') {
-          value.data = comparisonSummary(value.data);
-          value.completeness.stdoutProjection = 'artifact_summary';
-        }
-        if (action === 'triage') {
-          const full = value.data;
-          value.data = triageCommandSummary(full);
-          value.completeness.stdoutProjection = 'triage_summary';
-          value.completeness.truncated = JSON.stringify(full) !== JSON.stringify(value.data);
-        }
-        if (
-          [
-            'get-result',
-            'diff',
-            'patch',
-            'translations extract',
-            'translations apply',
-            'graph',
-            'build-resulting-process',
-            'upload-attachments',
-          ].includes(action!)
-        ) {
-          value.data = artifactSummary(value.data);
-          value.completeness.stdoutProjection = 'artifact_summary';
-        }
+        projectDatasetOutputData(action, value);
       }
     }
     if (action === 'statistics') {
@@ -1035,33 +919,7 @@ export async function runDatasetCommand(
     }
     attachReplyTemplate(
       value,
-      value.status === 'unknown'
-        ? 'outcome-unknown'
-        : value.status === 'partial'
-          ? 'partial-result'
-          : value.outcome === 'preview_completed'
-            ? 'preview-result'
-            : ['create', 'save', 'delete'].includes(action!) && value.status === 'completed'
-              ? values['dry-run']
-                ? 'preview-result'
-                : 'operation-completed'
-              : value.status === 'failed'
-                ? 'command-failed'
-                : action === 'validate' || action === 'admit' || action === 'triage'
-                  ? 'validation-result'
-                  : [
-                        'diff',
-                        'patch',
-                        'translations extract',
-                        'translations apply',
-                        'graph',
-                        'build-resulting-process',
-                        'upload-attachments',
-                      ].includes(action!)
-                    ? 'operation-completed'
-                    : action === 'search' && (value.data.candidates as unknown[]).length > 1
-                      ? 'decision-required'
-                      : 'query-result',
+      selectDatasetReplyTemplate(action, value, Boolean(values['dry-run'])),
     );
     return renderResult(
       value,
@@ -1078,6 +936,7 @@ export async function runDatasetCommand(
     value.outcome = failure.category === 'input' ? 'invalid_input' : failure.category;
     value.summary = failure.message;
     value.error = { category: failure.category, code: failure.code, message: failure.message };
+    applyIdentityFailureDisclosure(value, error);
     if (error instanceof ProcessFlowNameAdmissionError) {
       value.summary = error.message;
       value.error.message = error.message;

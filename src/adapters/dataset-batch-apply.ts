@@ -12,6 +12,7 @@ import {
 } from 'node:fs';
 import path from 'node:path';
 import {
+  assertNoUnsupportedBatchIdentityFields,
   DATASET_BATCH_CHECKPOINT_SCHEMA,
   type BatchCheckpointEntry,
   type BatchManifestRawOperation,
@@ -84,6 +85,7 @@ export function loadBatchManifest(manifestPath: string): LoadedBatchManifest {
     };
   }
   if (isObject(parsed)) {
+    assertNoUnsupportedBatchIdentityFields(parsed, 'Batch manifest');
     const list = Array.isArray(parsed.operations)
       ? parsed.operations
       : Array.isArray(parsed.items)
