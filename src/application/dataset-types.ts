@@ -139,6 +139,7 @@ export type DatasetAction =
   | 'identity-preflight'
   | 'identity-verdict'
   | 'compare'
+  | 'triage'
   | 'download-attachments'
   | 'upload-attachments';
 export type CanonicalDatasetAction = Exclude<DatasetAction, 'aggregate'>;
@@ -148,11 +149,23 @@ export type DatasetOperation = (
       action: 'graph' | 'build-resulting-process' | 'result-group' | 'prepare' | 'calculate';
     }
   | { type: 'source'; action: 'upload-attachments' }
+  | { type: 'flow'; action: 'triage' }
   | {
       type: 'process';
-      action: 'statistics' | 'results' | 'get-result' | 'admit' | 'check-elementary-directions';
+      action:
+        | 'statistics'
+        | 'results'
+        | 'get-result'
+        | 'admit'
+        | 'triage'
+        | 'check-elementary-directions';
     }
 ) & { request: JsonObject; inputPath: string };
+
+export type DatasetValidateExtras = {
+  inventoryTriage?: JsonObject | boolean;
+  elementaryDirections?: JsonObject | boolean;
+};
 
 export type DatasetPorts = {
   downloadSourceAttachments: import('./source-download.js').DownloadSourceAttachments;
@@ -163,7 +176,7 @@ export type DatasetPorts = {
     content: JsonObject,
     checks: string[],
     referenceDocuments?: JsonObject[],
-    elementaryDirections?: JsonObject | boolean,
+    extras?: DatasetValidateExtras,
   ): Promise<JsonObject>;
   search(
     type: DatasetType,
@@ -207,8 +220,16 @@ export function actionsFor(type: DatasetType): DatasetAction[] {
       'calculate',
     );
   if (type === 'flow' || type === 'process') actions.push('identity-preflight', 'identity-verdict');
+  if (type === 'flow') actions.push('triage');
   if (type === 'process')
-    actions.push('admit', 'check-elementary-directions', 'statistics', 'results', 'get-result');
+    actions.push(
+      'admit',
+      'triage',
+      'check-elementary-directions',
+      'statistics',
+      'results',
+      'get-result',
+    );
   if (type === 'source') actions.push('compare', 'upload-attachments', 'download-attachments');
   return actions;
 }

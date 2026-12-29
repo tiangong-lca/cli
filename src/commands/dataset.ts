@@ -3,6 +3,12 @@ import {
   ProcessFlowNameLookupError,
 } from '../lib/validation/process-flow-reference-names.js';
 import {
+  applyInventoryTriageResult,
+  assertValidateInventoryTriageFlags,
+  buildValidateExtras,
+  resolveValidateReferencesAndTriage,
+} from './dataset/triage.js';
+import {
   applyElementaryDirectionCheckResult,
   assertValidateElementaryDirectionFlags,
   resolveValidateElementaryDirections,
@@ -22,7 +28,6 @@ import {
   requireContent,
   text,
   object,
-  isObject,
   type DatasetType,
   type DatasetPorts,
   type JsonObject,
@@ -164,6 +169,8 @@ export async function runDatasetCommand(
                 'force',
                 'dry-run',
                 'allow-unknown-annual',
+                'inventory-triage',
+                'apply',
                 'elementary-directions',
                 'require-identity-verdict',
               ].includes(name)
@@ -680,6 +687,9 @@ export async function runDatasetCommand(
             'CHECKS_UNSUPPORTED',
             'LCIA Method currently supports schema checks only.',
           );
+        const inventoryTriageFlag = values['inventory-triage'] === true;
+        const triageInputPath = string('inventory-triage-input');
+        assertValidateInventoryTriageFlags(type, checks, inventoryTriageFlag, triageInputPath);
         const elementaryDirectionsFlag = values['elementary-directions'] === true;
         const elementaryScopePath = string('elementary-direction-scope');
         const elementaryBindingsPath = string('elementary-direction-bindings');
@@ -691,28 +701,17 @@ export async function runDatasetCommand(
           elementaryBindingsPath,
         );
         const canonicalContent = requireContent(type, request);
-        let referenceDocuments: JsonObject[] | undefined;
-        if (values['reference-documents'] !== undefined) {
-          if (values.output)
-            assertSeparateCommandFiles(
-              String(values.output),
-              String(values['reference-documents']),
-            );
-          const supplied = (
-            await readInput(text(values['reference-documents'], '--reference-documents'))
-          ).documents;
-          if (
-            type !== 'process' ||
-            !checks.includes('business') ||
-            !Array.isArray(supplied) ||
-            supplied.some((x) => !isObject(x))
-          )
-            throw new CommandInputError(
-              'ANNUAL_REFERENCE_INPUT_INVALID',
-              'Process business validation accepts --reference-documents as {documents: [...]} of exact Flow, FlowProperty and UnitGroup datasets.',
-            );
-          referenceDocuments = supplied as JsonObject[];
-        }
+        const { referenceDocuments, inventoryTriageOption } =
+          await resolveValidateReferencesAndTriage({
+            type,
+            checks,
+            canonicalContent,
+            inventoryTriageFlag,
+            triageInputPath,
+            referenceDocumentsFlag: values['reference-documents'],
+            outputPath: values.output ? String(values.output) : undefined,
+            readInput,
+          });
         const elementaryDirectionsOption = await resolveValidateElementaryDirections({
           type,
           checks,
@@ -724,12 +723,16 @@ export async function runDatasetCommand(
           outputPath: values.output ? String(values.output) : undefined,
           readInput,
         });
+        const validateExtras = buildValidateExtras(
+          inventoryTriageOption,
+          elementaryDirectionsOption,
+        );
         const validation = await ports.validate(
           type,
           canonicalContent,
           checks,
           referenceDocuments,
-          ...(elementaryDirectionsOption !== undefined ? [elementaryDirectionsOption] : []),
+          ...(validateExtras !== undefined ? [validateExtras] : []),
         );
         value.data = { validation };
         artifact = validation;
@@ -801,7 +804,9 @@ export async function runDatasetCommand(
           request:
             action === 'upload-attachments'
               ? { ...request, dryRun: values['dry-run'] === true }
-              : request,
+              : action === 'triage'
+                ? { ...request, apply: values.apply === true }
+                : request,
           inputPath,
         } as DatasetOperation);
         if (value.data.status === 'partial' || value.data.status === 'completed_with_findings')
@@ -847,6 +852,9 @@ export async function runDatasetCommand(
               : value.status === 'partial'
                 ? 'Some attachments failed; unsuccessful references retain their original values.'
                 : 'Selected attachments uploaded; Source content has not been saved.';
+        }
+        if (action === 'triage') {
+          applyInventoryTriageResult(type, value);
         }
         if (action === 'check-elementary-directions') {
           applyElementaryDirectionCheckResult(value);

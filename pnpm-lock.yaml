@@ -19,8 +19,8 @@ importers:
         specifier: ^2.112.4
         version: 2.120.0
       '@tiangong-lca/tidas-sdk':
-        specifier: 0.9.0
-        version: 0.9.0
+        specifier: 0.10.1
+        version: 0.10.1
     devDependencies:
       '@types/node':
         specifier: ^24.13.3
@@ -456,8 +456,8 @@ packages:
       '@opentelemetry/api':
         optional: true
 
-  '@tiangong-lca/tidas-sdk@0.9.0':
-    resolution: {integrity: sha512-xjJC9bGAq08PcSL8pghPRqbK18nPuzRQHGaWBTgBnLKEfawdFR31FFAUWTqgUd9XaEIj0A29JrxRFtoNSwe34w==}
+  '@tiangong-lca/tidas-sdk@0.10.1':
+    resolution: {integrity: sha512-IgzdqTtsVnyAlDVug6N8aBmiqrqDiZF725f2sQGRsKPt8WbNrlAxUIgXZh6v83xO8L70qT4JmvK88Vi1QBjWqg==}
     engines: {node: 24.19.0}
 
   '@tufjs/canonical-json@2.0.0':
@@ -1276,7 +1276,7 @@ snapshots:
       '@supabase/realtime-js': 2.120.0
       '@supabase/storage-js': 2.120.0
 
-  '@tiangong-lca/tidas-sdk@0.9.0':
+  '@tiangong-lca/tidas-sdk@0.10.1':
     dependencies:
       jsonschema: 1.5.0
       xmltodict: 1.0.5

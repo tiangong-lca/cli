@@ -14,6 +14,13 @@ import {
   type SafeParseSchema,
   type SdkValidationFactory,
 } from '../lib/validation/tidas-sdk-validation.js';
+import {
+  analyzeInventoryTriage,
+  analyzeTidasInventoryTriage,
+  isNormalizedTriageSelection,
+  type NormalizedTriageSelection,
+  type TidasInventoryTriageRunOptions,
+} from '../lib/validation/inventory-triage.js';
 
 const schemas = {
   flow: 'Flow',
@@ -52,8 +59,13 @@ export const datasetValidation = async (
   checks: string[],
   referenceDocuments?: JsonObject[],
   flowDocuments?: JsonObject[],
-  elementaryDirections?: ProcessElementaryDirectionContext | boolean,
+  extras?: {
+    inventoryTriage?: NormalizedTriageSelection | TidasInventoryTriageRunOptions | boolean;
+    elementaryDirections?: ProcessElementaryDirectionContext | boolean;
+  },
 ): Promise<JsonObject> => {
+  const inventoryTriage = extras?.inventoryTriage;
+  const elementaryDirections = extras?.elementaryDirections;
   requireContent(type, content);
   if (checks.includes('business') && type !== 'lciamethod') {
     const report = await runDatasetValidate({
@@ -62,6 +74,7 @@ export const datasetValidation = async (
       rawInput: content,
       referenceDocuments,
       ...(flowDocuments !== undefined ? { flowDocuments } : {}),
+      ...(inventoryTriage ? { inventoryTriage } : {}),
       ...(elementaryDirections ? { elementaryDirections } : {}),
     });
     const row = report.rows[0]!;
@@ -116,11 +129,22 @@ export const datasetValidation = async (
     structuredClone(content),
     exports[`create${schemas[type]}`] as SdkValidationFactory,
   );
+  const triage =
+    inventoryTriage && (type === 'process' || type === 'flow')
+      ? isNormalizedTriageSelection(inventoryTriage)
+        ? analyzeInventoryTriage(inventoryTriage.normalized)
+        : analyzeTidasInventoryTriage({
+            document: content,
+            referenceDocuments,
+            ...(typeof inventoryTriage === 'object' ? inventoryTriage : {}),
+          })
+      : undefined;
   return {
     status: parsed.success ? 'passed' : 'failed',
     validator: `@tiangong-lca/tidas-sdk/${schemas[type]}Schema`,
     checks,
     issues: parsed.success ? [] : parsed.issues,
+    ...(triage ? { inventory_triage: triage } : {}),
     notChecked: [
       'business',
       'remote_references',

@@ -18,10 +18,47 @@ export function validationSummary(report: JsonObject): JsonObject {
   if (isObject(report.local)) summary.local = validationSummary(report.local);
   if (isObject(report.flow_reference_names))
     summary.flow_reference_names = validationSummary(report.flow_reference_names);
+  if (isObject(report.inventory_triage))
+    summary.inventory_triage = triageReportSummary(report.inventory_triage);
   if (isObject(report.elementary_flow_directions))
     summary.elementary_flow_directions = elementaryDirectionSummary(
       report.elementary_flow_directions,
     );
+  return summary;
+}
+export function triageReportSummary(report: JsonObject): JsonObject {
+  const findings = report.findings as JsonObject[];
+  const countsByState = {
+    review_required: 0,
+    deterministic_fix_hint: 0,
+    advisory_log: 0,
+  };
+  for (const finding of findings) {
+    countsByState[finding.state as keyof typeof countsByState] += 1;
+  }
+  return {
+    contract: report.contract,
+    subject: report.subject,
+    state: report.state,
+    findingCount: findings.length,
+    countsByState,
+    findings: findings.slice(0, 5).map((finding) => {
+      const evidence = finding.evidence as JsonObject;
+      const operations = finding.operations as unknown[];
+      return {
+        rule: finding.rule,
+        state: finding.state,
+        subject: finding.subject,
+        exchangeIds: evidence.exchange_ids,
+        detail: evidence.detail,
+        operationCount: operations.length,
+      };
+    }),
+  };
+}
+export function triageCommandSummary(data: JsonObject): JsonObject {
+  const summary = artifactSummary(data);
+  summary.triage = triageReportSummary(summary.triage as JsonObject);
   return summary;
 }
 export function elementaryDirectionSummary(report: JsonObject): JsonObject {
@@ -124,7 +161,7 @@ export function identityVerdictSummary(report: JsonObject): JsonObject {
 }
 export function artifactSummary(data: JsonObject): JsonObject {
   const summary = { ...data };
-  for (const name of ['content', 'bundle', 'projection', 'graphs']) {
+  for (const name of ['content', 'document', 'bundle', 'projection', 'graphs']) {
     if (Object.hasOwn(summary, name)) {
       summary[`${name}Digest`] = contentDigest(summary[name]);
       delete summary[name];
@@ -176,6 +213,12 @@ export function projectDatasetOutputData(action: string | undefined, value: Comm
     value.data = comparisonSummary(value.data);
     value.completeness.stdoutProjection = 'artifact_summary';
   }
+  if (action === 'triage') {
+    const full = value.data;
+    value.data = triageCommandSummary(full);
+    value.completeness.stdoutProjection = 'triage_summary';
+    value.completeness.truncated = JSON.stringify(full) !== JSON.stringify(value.data);
+  }
   if (action === 'check-elementary-directions') {
     const full = value.data;
     value.data = elementaryDirectionSummary(full);
@@ -217,7 +260,12 @@ export function selectDatasetReplyTemplate(
   if (['create', 'save', 'delete'].includes(action!) && value.status === 'completed')
     return dryRun ? ('preview-result' as const) : ('operation-completed' as const);
   if (value.status === 'failed') return 'command-failed' as const;
-  if (action === 'validate' || action === 'admit' || action === 'check-elementary-directions')
+  if (
+    action === 'validate' ||
+    action === 'admit' ||
+    action === 'triage' ||
+    action === 'check-elementary-directions'
+  )
     return 'validation-result' as const;
   if (
     [

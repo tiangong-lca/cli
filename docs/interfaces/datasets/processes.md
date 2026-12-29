@@ -21,7 +21,8 @@ language: zh-CN
 | `results` | 按精确 Process ID 与版本查询对应的已发布直接结果候选。 |
 | `get-result` | 读取对应结果的 overview、完整 LCI 或 LCIA；有歧义时显式选择结果 ID。 |
 | `statistics` | 在明确可见范围内按状态、分类等已声明维度汇总数量，返回范围、观察时间和扫描完整性。 |
-| `validate` | 检查结构、交换项身份、参考项、引用及适用的业务规则；可选 `--elementary-directions`（可配 `--elementary-direction-scope` 与 `--elementary-direction-bindings`）运行离线确定性基本流角色与单方向轴校验（`tiangong.cli.elementary-flow-direction.v1`）。 |
+| `validate` | 检查结构、交换项身份、参考项、引用及适用的业务规则；可选 `--inventory-triage` 附加来自 `@tiangong-lca/tidas-sdk` 的只读 `inventory_triage.v1` 诊断而不改变原有校验状态；可选 `--elementary-directions`（可配 `--elementary-direction-scope` 与 `--elementary-direction-bindings`）运行离线确定性基本流角色与单方向轴校验（`tiangong.cli.elementary-flow-direction.v1`）。 |
+| `triage` | 严格本地运行 `@tiangong-lca/tidas-sdk` `inventory_triage.v1` 四态结构化清单诊断；默认只读不写入，显式 `--apply` 仅在全部 JSON-Pointer 前像原子验证通过后修改本地候选副本且绝不远程保存。 |
 | `check-elementary-directions` | 严格离线只读校验多候选 Process 与冻结的 `editor` / `public_release` 范围清单中的基本流角色与跨版本 Flow UUID 单方向一致性（对齐 Worker 约束），保留原方向与符号，不声称发布引用闭包或替代调用方门禁；契约见 [elementary-flow-direction-contract.md](../../agents/elementary-flow-direction-contract.md)。 |
 | `identity-preflight` / `identity-verdict` | 生成只读的内容绑定身份前检快照与人工 `distinct`/`reuse` 裁决回执，显式披露有界搜索范围（`completeCatalogueSearched: false`、`globalAbsenceProven: false`）；Process 仅接受人工裁决。 |
 | `create` / `save` / `delete` | 创建新草稿、保存或删除已有草稿，禁止隐式创建或覆盖；`create` 可绑定 `identityPreflight`、`identityVerdict` 与 `--require-identity-verdict` 并在派发前核验漂移与复用阻断。 |

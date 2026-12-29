@@ -12,6 +12,7 @@ import { CliError } from '../../shared/errors.js';
 import { collectFlowReferencePropertyIssues } from '../validation/flow-reference-properties.js';
 import { collectUnitGroupContentIssues } from '../validation/unitgroup-content-validation.js';
 import {
+  datasetIdentity,
   isRecord,
   materializeDatasetRows,
   type DatasetKind,
@@ -25,6 +26,15 @@ import {
 } from '../validation/tidas-sdk-validation.js';
 import { withOptionalReviewReportReference } from '../validation/tidas-review-report-optionality.js';
 import { buildDatasetValidationLayers, type DatasetValidationLayers } from './validation-layers.js';
+import {
+  analyzeTidasInventoryTriage,
+  evaluateBoundNormalizedTriage,
+  isNormalizedTriageSelection,
+  type InventoryTriageInput,
+  type InventoryTriageReport,
+  type NormalizedTriageSelection,
+  type TidasInventoryTriageRunOptions,
+} from '../validation/inventory-triage.js';
 import {
   analyzeElementaryFlowDirections,
   assertNoCompetingDatasetWrapper,
@@ -51,6 +61,7 @@ export type DatasetValidateRowReport = {
   issues: DatasetValidateIssue[];
   payload_sha256?: string;
   validation_layers?: DatasetValidationLayers;
+  inventory_triage?: InventoryTriageReport;
   elementary_flow_directions?: ElementaryFlowDirectionReport;
   annual_volume?: ReturnType<typeof validateProcessPayload>['annual_volume'];
   allocation_semantics?: ReturnType<typeof validateProcessPayload>['allocation_semantics'];
@@ -77,6 +88,12 @@ export type DatasetValidateReport = {
 };
 
 export type RunDatasetValidateOptions = {
+  /** Optional opt-in `inventory_triage.v1`: row-keyed normalized evidence, single normalized selection, or TIDAS adapter options. */
+  inventoryTriage?:
+    | ReadonlyMap<number, InventoryTriageInput>
+    | NormalizedTriageSelection
+    | TidasInventoryTriageRunOptions
+    | boolean;
   elementaryDirections?: ProcessElementaryDirectionContext | boolean;
   referenceDocuments?: readonly Record<string, unknown>[];
   flowDocuments?: readonly Record<string, unknown>[];
@@ -443,6 +460,33 @@ export async function runDatasetValidate(
         ? { flow_documents: flowDocuments }
         : {}),
     });
+    if (report.type === 'process' || report.type === 'flow') {
+      if (options.inventoryTriage instanceof Map) {
+        const evidence = options.inventoryTriage.get(report.index);
+        if (evidence) {
+          report.inventory_triage = evaluateBoundNormalizedTriage({
+            type: report.type,
+            payloadIdentity: datasetIdentity({}, row.payload, report.type),
+            outerIdentity: { id: row.id, version: row.version },
+            evidence,
+          });
+        }
+      } else if (isNormalizedTriageSelection(options.inventoryTriage)) {
+        report.inventory_triage = evaluateBoundNormalizedTriage({
+          type: report.type,
+          payloadIdentity: datasetIdentity({}, row.payload, report.type),
+          outerIdentity: { id: row.id, version: row.version },
+          evidence: options.inventoryTriage.normalized,
+        });
+      } else if (options.inventoryTriage) {
+        const extraOptions = isRecord(options.inventoryTriage) ? options.inventoryTriage : {};
+        report.inventory_triage = analyzeTidasInventoryTriage({
+          document: row.payload,
+          referenceDocuments: options.referenceDocuments,
+          ...extraOptions,
+        });
+      }
+    }
     if (report.type === 'process' && elementaryDirectionContext) {
       const directionReport = analyzeElementaryFlowDirections({
         candidates: [
