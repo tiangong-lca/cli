@@ -2,6 +2,7 @@ import {
   ProcessFlowNameAdmissionError,
   ProcessFlowNameLookupError,
 } from '../lib/validation/process-flow-reference-names.js';
+import { DatasetReadError } from '../adapters/dataset-read.js';
 import {
   type DatasetAction,
   type CanonicalDatasetAction,
@@ -91,6 +92,7 @@ export async function runDatasetCommand(
   if (action === 'aggregate') action = 'build-resulting-process';
   const json = args.includes('--json');
   const operation = `dataset ${type}${action && !action.startsWith('--') ? ` ${action}` : ''}`;
+  let parsedOwner: string | undefined;
   try {
     if (!datasetTypes.includes(type))
       throw new CommandInputError('TYPE_UNSUPPORTED', 'Select a supported Dataset type.');
@@ -228,11 +230,24 @@ export async function runDatasetCommand(
         ...(fields ? { fields: fields.join(',') } : {}),
         limit,
       };
+      const owner = string('owner');
+      parsedOwner = owner;
+      const includeContent = action === 'get' || Boolean(fields?.includes('content'));
+      const omitExactCount = action === 'list';
       const offset = queryCursor(string('cursor'), binding);
       value = await discoverDatasets(
         type,
         action as 'get',
-        { id, version, state, owner: string('owner'), limit, offset },
+        {
+          id,
+          version,
+          state,
+          owner,
+          limit,
+          offset,
+          includeContent,
+          omitExactCount,
+        },
         binding,
         ports,
       );
@@ -900,6 +915,38 @@ export async function runDatasetCommand(
       value.summary = error.message;
       value.error.message = error.message;
       value.data.validation = validationSummary(error.validation);
+    } else if (error instanceof DatasetReadError) {
+      if (error.httpStatus !== undefined) value.error.httpStatus = error.httpStatus;
+      if (error.serviceCode !== undefined) value.error.serviceCode = error.serviceCode;
+      if (error.timedOut) {
+        value.error.timedOut = true;
+        if (action === 'list') {
+          value.summary =
+            'Dataset list read timed out. Narrow the query with --owner, a smaller --limit, omitting --fields content, or switch to the public-only --state 100 scope.';
+          value.error.message = value.summary;
+          const scopeCommand = [
+            `tiangong-lca dataset ${type} list`,
+            ...(parsedOwner ? [`--owner ${shellArgument(parsedOwner)}`] : []),
+            '--state 100',
+            '--limit 20',
+            '--json',
+          ].join(' ');
+          value.nextActions.push({
+            description:
+              'Narrow the list query with --owner <uuid>, a smaller --limit, omitting --fields content, or switch to the public-only --state 100 scope.',
+            command: scopeCommand,
+          });
+        } else {
+          value.summary = 'Dataset read timed out before the remote service responded.';
+          value.error.message = value.summary;
+          value.nextActions.push({
+            description:
+              action === 'versions'
+                ? 'Retry with a smaller --limit or omit --fields content.'
+                : 'Retry the read or verify remote service health with doctor.',
+          });
+        }
+      }
     }
     if (action && !action.startsWith('-') && datasetTypes.includes(type)) {
       const supported = actionsFor(type);

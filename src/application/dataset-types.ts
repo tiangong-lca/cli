@@ -68,17 +68,20 @@ export function requireContent(type: DatasetType, value: unknown): JsonObject {
   object(content[datasetWrappers[type]], datasetWrappers[type]);
   return content;
 }
-export type DatasetRecord = {
+export type DatasetSummaryRecord = {
   type: DatasetType;
   id: string;
   version: string;
   modifiedAt: string | null;
   stateCode: number | null;
   owner: string | null;
-  content: JsonObject;
+  content?: JsonObject;
   modelGraph?: JsonObject;
   model_id?: string | null;
   model_version?: string | null;
+};
+export type DatasetRecord = DatasetSummaryRecord & {
+  content: JsonObject;
 };
 export type DatasetQuery = {
   id?: string;
@@ -87,8 +90,26 @@ export type DatasetQuery = {
   state?: number;
   limit: number;
   offset: number;
+  includeContent?: boolean;
+  omitExactCount?: boolean;
 };
-export type DatasetPage = { records: DatasetRecord[]; total: number | null; environment: string };
+export type DatasetPage<RecordType extends DatasetSummaryRecord = DatasetRecord> = {
+  records: RecordType[];
+  total: number | null;
+  hasMore?: boolean | null;
+  environment: string;
+};
+export type DatasetRead = {
+  (
+    type: DatasetType,
+    query: DatasetQuery & { includeContent: false },
+  ): Promise<DatasetPage<DatasetSummaryRecord>>;
+  (
+    type: DatasetType,
+    query: DatasetQuery & { includeContent?: true },
+  ): Promise<DatasetPage<DatasetRecord>>;
+  (type: DatasetType, query: DatasetQuery): Promise<DatasetPage<DatasetSummaryRecord>>;
+};
 export type DatasetAction =
   | 'get'
   | 'list'
@@ -128,7 +149,7 @@ export type DatasetOperation = (
 
 export type DatasetPorts = {
   downloadSourceAttachments: import('./source-download.js').DownloadSourceAttachments;
-  read(type: DatasetType, query: DatasetQuery): Promise<DatasetPage>;
+  read: DatasetRead;
   contract(type: DatasetType, include: string[]): Promise<JsonObject>;
   validate(
     type: DatasetType,

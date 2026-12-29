@@ -272,12 +272,27 @@ async function resolveExplicitAccessToken(options: {
     options.timeoutMs,
   );
   const { data, error } = await authClient.auth.getUser(accessToken);
-  const userEmail = trimToken(data.user?.email);
-  if (error || !data.user?.id || data.user.role !== 'authenticated' || !userEmail) {
+  if (error) {
+    const status = error.status;
+    if (!status || status === 429 || status >= 500) {
+      throw new CliError('Access-token verification could not complete. Retry the command later.', {
+        code: 'SUPABASE_ACCESS_TOKEN_VERIFICATION_UNAVAILABLE',
+        exitCode: 1,
+        details: { status: status || null },
+      });
+    }
     throw new CliError('TIANGONG_LCA_ACCESS_TOKEN did not resolve to an authenticated user.', {
       code: 'SUPABASE_ACCESS_TOKEN_INVALID',
       exitCode: 1,
-      details: error?.message ?? 'Authenticated user identity missing from access token.',
+      details: { status },
+    });
+  }
+  const userEmail = trimToken(data.user?.email);
+  if (!data.user?.id || data.user.role !== 'authenticated' || !userEmail) {
+    throw new CliError('TIANGONG_LCA_ACCESS_TOKEN did not resolve to an authenticated user.', {
+      code: 'SUPABASE_ACCESS_TOKEN_INVALID',
+      exitCode: 1,
+      details: 'Authenticated user identity missing from access token.',
     });
   }
 

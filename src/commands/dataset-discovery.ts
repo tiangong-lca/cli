@@ -34,7 +34,12 @@ export async function discoverDatasets(
     effectiveInput: binding,
     defaultedInputs: {},
   };
-  const more = page.total === null ? null : query.offset + records.length < page.total;
+  const more =
+    page.hasMore !== undefined
+      ? page.hasMore
+      : page.total === null
+        ? null
+        : query.offset + records.length < page.total;
   value.completeness = {
     scope: 'current_visible_query',
     returned: records.length,
