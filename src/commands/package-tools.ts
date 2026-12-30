@@ -47,7 +47,7 @@ Outputs written under --output-dir:
 Runtime contract:
   - Linux x86_64/ARM64, macOS Apple Silicon (arm64), and Windows x86_64 are supported.
   - Windows ARM64 is unsupported.
-  - The binary must report tidas.operation-report.v1 and a stable 0.2.x version.
+  - The binary must report tidas.operation-report.v1 and a stable 0.2.x or 0.3.x version.
   - Import publication, cancellation cleanup, and domain validation remain owned by Rust tidas.
 `.trim();
 }
