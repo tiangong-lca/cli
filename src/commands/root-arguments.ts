@@ -1,3 +1,18 @@
+/** Extract global --offline before `--` without altering child arguments after `--`. */
+export function extractOfflineFlag(input: readonly string[]): {
+  argv: string[];
+  offline: boolean;
+} {
+  const separator = input.indexOf('--');
+  const head = separator < 0 ? input : input.slice(0, separator);
+  const tail = separator < 0 ? [] : input.slice(separator);
+  if (!head.includes('--offline')) return { argv: [...input], offline: false };
+  return {
+    argv: [...head.filter((arg) => arg !== '--offline'), ...tail],
+    offline: true,
+  };
+}
+
 /** Normalize only outer options. Never move a wrapper flag across child argv's `--`. */
 export function normalizeRootArguments(input: readonly string[]): string[] {
   const args = [...input];
@@ -11,7 +26,7 @@ export function normalizeRootArguments(input: readonly string[]): string[] {
 
 /** Runtime/PCR never load a task's dotenv file, regardless of outer option position. */
 export function usesTaskEnvironment(input: readonly string[]): boolean {
-  const args = normalizeRootArguments(input);
+  const args = normalizeRootArguments(extractOfflineFlag(input).argv);
   let index = 0;
   while (['--help', '-h', '--version', '-v'].includes(args[index] ?? '')) index++;
   if (args[index] === '--') index++;

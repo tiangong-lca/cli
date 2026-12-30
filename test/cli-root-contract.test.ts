@@ -42,6 +42,7 @@ test('outer JSON and separator normalization never rewrites a child argument str
 
 test('core and retained help accept outer JSON without changing specialized output protocols', async () => {
   for (const name of [
+    'library',
     'doctor',
     'auth',
     'dataset',

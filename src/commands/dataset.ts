@@ -76,6 +76,7 @@ import {
   selectDatasetReplyTemplate,
 } from './dataset/presentation.js';
 import { suggestionNextActions } from './command-suggestions.js';
+import { runDatasetModelAction } from './dataset/model.js';
 export { runDatasetHelp } from './dataset/help.js';
 
 export const positiveLimit = (value: unknown) => {
@@ -395,129 +396,18 @@ export async function runDatasetCommand(
               : 'Use this result as evidence; full LCI can be prepared as an explicit background input.',
         },
       ];
-    } else if (action === 'calculate' || action === 'prepare') {
-      let inputPath: string;
-      let requestPayload: JsonObject;
-      let isBatch = false;
-      if (action === 'prepare') {
-        inputPath = text(values.input, '--input');
-        if (!values.output)
-          throw new CommandInputError(
-            'OUTPUT_REQUIRED',
-            'prepare requires --output for the complete calculation input.',
-          );
-        requestPayload = await readInput(inputPath);
-      } else {
-        const hasFile = values.file !== undefined;
-        const hasBatch = values.batch !== undefined;
-        if (hasFile === hasBatch)
-          throw new CommandInputError(
-            'ARGUMENTS_INVALID',
-            'Specify exactly one of --file or --batch for calculate.',
-          );
-        isBatch = hasBatch;
-        if (isBatch) {
-          if (values['output-dir'] !== undefined)
-            throw new CommandInputError(
-              'ARGUMENTS_INVALID',
-              '--output-dir cannot be combined with --batch; declare outputDir on each batch item.',
-            );
-          inputPath = text(values.batch, '--batch');
-          requestPayload = {
-            batch: await readInput(inputPath),
-            batchPath: inputPath,
-            engine: string('engine'),
-            staticCache: string('static-cache'),
-            ...(values['timeout-ms'] === undefined
-              ? {}
-              : { timeoutMs: Number(values['timeout-ms']) }),
-            ...(values.jobs === undefined ? {} : { jobs: Number(values.jobs) }),
-            ...(values.threads === undefined ? {} : { threads: Number(values.threads) }),
-          };
-        } else {
-          if (values.jobs !== undefined)
-            throw new CommandInputError(
-              'ARGUMENTS_INVALID',
-              '--jobs applies only to --batch calculations.',
-            );
-          inputPath = text(values.file, '--file');
-          requestPayload = {
-            content: await readInput(inputPath),
-            engine: string('engine'),
-            staticCache: string('static-cache'),
-            outputDir: text(values['output-dir'], '--output-dir'),
-            ...(values['timeout-ms'] === undefined
-              ? {}
-              : { timeoutMs: Number(values['timeout-ms']) }),
-            ...(values.threads === undefined ? {} : { threads: Number(values.threads) }),
-          };
-        }
-      }
-      value = local;
-      value.data = await ports.operations({
-        type: 'model',
+    } else if (action === 'calculate' || action === 'prepare' || action === 'preflight') {
+      const outcome = await runDatasetModelAction({
         action,
-        inputPath,
-        request: requestPayload,
+        values,
+        local,
+        json,
+        ports,
+        readInput,
       });
-      artifact = value.data;
-      const partialBatch = isBatch && value.data.partialFailure === true;
-      value.status = partialBatch ? 'failed' : 'completed';
-      value.outcome =
-        action === 'prepare'
-          ? 'calculation_input_prepared'
-          : partialBatch
-            ? 'calculation_partial_failure'
-            : 'calculation_completed';
-      value.summary =
-        action === 'prepare'
-          ? 'Calculation input assembled; numerical validation and calculation have not run.'
-          : isBatch
-            ? `Local batch calculation ${partialBatch ? 'partially failed' : 'completed'} (${String(value.data.completedCount)}/${String(value.data.totalCount)} scenarios).`
-            : 'Local calculation completed; input, results and diagnostics saved in the new Run directory.';
-      value.completeness = {
-        scope: action === 'prepare' ? 'numerical_dependencies' : 'local_calculation',
-        remoteMutation: false,
-      };
-      if (action === 'calculate') {
-        value.context.effectiveInput = {
-          execution: 'local',
-          engine: value.data.engine,
-          engineVersion: value.data.engineVersion,
-          ...(isBatch ? { mode: 'batch' } : { outputDirectory: value.data.outputDirectory }),
-        };
-        value.artifacts.push(...(value.data.artifacts as CommandResult['artifacts']));
-        delete value.data.artifacts;
-        value.nextActions = isBatch
-          ? [
-              {
-                description:
-                  'Read the saved results for each completed scenario directory with calculation result --kind all.',
-              },
-            ]
-          : [
-              {
-                description:
-                  'Read the saved inventory and method results. Compare independent runs without changing the input snapshot.',
-                command: `tiangong-lca calculation get --dir ${shellArgument(String(value.data.outputDirectory))} --json`,
-              },
-            ];
-        if (partialBatch) {
-          value.error = {
-            code: 'CALCULATION_EXECUTION_FAILED',
-            category: 'precondition',
-            message: value.summary,
-          };
-          attachReplyTemplate(value, 'command-failed');
-          return renderResult(value, json, 1);
-        }
-      } else
-        value.nextActions = [
-          {
-            description:
-              'Configure the local engine and LCIA factor cache, then calculate the prepared input.',
-          },
-        ];
+      if (outcome.early) return outcome.early;
+      value = outcome.value;
+      artifact = outcome.artifact;
     } else if (action === 'contract') {
       const include = csv(
         string('include') ?? 'schema,methodology,ruleset',

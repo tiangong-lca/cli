@@ -1,4 +1,5 @@
 import { reviewActions } from './review.js';
+import { libraryActions } from './library.js';
 import { datasetTypes, actionsFor } from '../application/dataset-types.js';
 import type { CommandIO } from '../shared/command-result.js';
 
@@ -23,6 +24,19 @@ export function rootHelp(usage: string): CommandIO {
       subcommands: ['get', 'result', 'compare'],
       machineHelp: true,
       examples: ['tiangong-lca calculation result --dir ./run-1 --kind lcia --json'],
+    },
+    library: {
+      description:
+        'Stateless local SQLite background library indexing, offline EN/CJK search, inspection, LCI export, and public TianGong pull.',
+      subcommands: [...libraryActions],
+      machineHelp: true,
+      examples: [
+        'tiangong-lca library import --input ./source.zip --library-dir ./lib --json',
+        'tiangong-lca library search --library-dir ./lib --query electricity --json',
+        'tiangong-lca library inspect --library-dir ./lib --process-id <uuid> --json',
+        'tiangong-lca library export-lci --library-dir ./lib --process-id <uuid> --output ./bg.json --json',
+        'tiangong-lca library pull-tiangong --output-dir ./lib --process-id <uuid> --json',
+      ],
     },
     report: {
       description: 'Render explicit research JSON into an offline interactive HTML report.',
@@ -196,15 +210,22 @@ export function rootHelp(usage: string): CommandIO {
     'tiangong-lca dataset maintenance plan --scope ./scope.json --operation delete_drafts --out-dir ./plan --json',
     'tiangong-lca dataset import-lca convert --input ./source.zip --output-dir ./imported --json',
     'tiangong-lca dataset model aggregate --help --json',
+    'tiangong-lca dataset model preflight --input input.json --static-cache ./lcia-cache --json',
+    'tiangong-lca library search --library-dir ./lib --query electricity --json',
     'tiangong-lca review --help --json',
   ];
 
   const manifest = {
     schemaVersion: 1,
     command: 'tiangong-lca',
+    globalOptions: {
+      '--offline':
+        'Block all remote HTTP/Supabase network requests and fail closed with CLI_OFFLINE_NETWORK_BLOCKED (exit code 69).',
+    },
     commands: {
       setup: ['model-calculation'],
       calculation: ['get', 'result', 'compare'],
+      library: [...libraryActions],
       report: ['render'],
       doctor: ['local diagnostics', '--online selected Auth health'],
       auth: ['login', 'status', 'whoami', 'doctor-auth', 'logout', 'identity-receipt'],
@@ -230,7 +251,16 @@ export function rootHelp(usage: string): CommandIO {
     packageTools: ['dataset import-lca convert', 'validation run'],
     outputProtocols: {
       core: {
-        commands: ['setup', 'calculation', 'report', 'doctor', 'auth', 'dataset', 'review'],
+        commands: [
+          'setup',
+          'calculation',
+          'library',
+          'report',
+          'doctor',
+          'auth',
+          'dataset',
+          'review',
+        ],
         machineHelp: true,
         results: 'Shared result on stdout; stable structured errors.',
       },

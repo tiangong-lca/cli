@@ -31,8 +31,8 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-30
-lastReviewedCommit: c8d6a21dbd48bec8f0f41dcc64ada64fbde4fa3e
-lastReviewedNote: 'Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows and added fail-closed exact-SHA release gate deduplication.'
+lastReviewedCommit: 5d9c8e2e594b1bd978866d85c84879c1ad92a610
+lastReviewedNote: 'Added global --offline hard guard (CLI_OFFLINE_NETWORK_BLOCKED), dataset model preflight, and stateless library commands backed by Node 24 node:sqlite (CLI #667).'
 related:
   - ../../AGENTS.md
   - ../../.docpact/config.yaml
@@ -105,7 +105,7 @@ The stable launcher composes current command/application/adapter layers and the 
 | `src/lib/auth/oauth-loopback.ts` | exact literal-loopback callback, state/code validation, self-contained localized callback HTML (`en-US`/`zh-CN`/`de-DE`/`fr-FR` via `Accept-Language` and zero-JS CSS switching), and shell-free platform browser launch |
 | `src/lib/locks/**` | shared lock, lock identity/types/errors and state-file locking, independent of Batch scheduling |
 | `src/lib/{auth,config,transport}/` | identity/session, public configuration and remote protocol owners |
-| `src/lib/{dataset,validation,model,maintenance}/` | object content, scientific checks, model calculation and ordinary maintenance |
+| `src/lib/{dataset,library,validation,model,maintenance}/` | object content, local SQLite background library indexing/search/LCI export, scientific checks, model calculation and ordinary maintenance |
 | `src/lib/{study,pcr,release,runtime}/` | separate service/runtime protocols |
 | `src/lib/platform/` | artifacts, filesystem, run identity, package version and hash facilities |
 | `test/**` | unit and launcher tests that back the coverage gate |
@@ -264,7 +264,13 @@ Study P4 adds `assets/study-contract/v5/` and an independent `assets/study-rende
 
 ## Local Model calculation
 
-`application/model-calculation.ts` resolves only explicit numerical dependency identities through ports. `adapters/model-calculation.ts` loads selected files/authenticated exact reads and invokes the explicitly configured native executable with bounded, shell-free IO. The local child receives system runtime variables rather than CLI authentication credentials. Commands distinguish dependency preparation, numerical completion and invalid or missing numerical inputs; normal method-specific sparse characterization is not a coverage gap. Worker owns `lca.model-input.v1`, native scientific rules and Run artifacts; no server SourceInput authorization or StudyBinding is fabricated.
+`application/model-calculation.ts` resolves only explicit numerical dependency identities through ports. `adapters/model-calculation.ts` loads selected files/authenticated exact reads and invokes the explicitly configured native executable with bounded, shell-free IO (`--input`, `--batch`, and `--preflight` via `preflightLocalModel`, which surfaces structured `ready`/`blocked` status, `blockers`, and `unmatchedByMethod` without creating Run directories). `src/commands/dataset/model.ts` owns `prepare`, `calculate`, and `preflight` argument validation and presentation. The local child receives system runtime variables rather than CLI authentication credentials. Commands distinguish dependency preparation, preflight readiness, numerical completion and invalid or missing numerical inputs; normal method-specific sparse characterization is not a coverage gap. Worker owns `lca.model-input.v1`, native scientific rules and Run artifacts; no server SourceInput authorization or StudyBinding is fabricated.
+
+## Global `--offline` guard and stateless `library` commands
+
+`src/commands/root-arguments.ts` extracts global `--offline` strictly before `--` (preserving child arguments after `--`), and `src/cli-composition.ts` wraps `fetchImpl` with `createOfflineFetchGuard()` from `src/lib/transport/http.ts`. Both direct `fetchImpl` invocations and Supabase client / `datasetReader` entrypoints (`assertOnlineFetch`) fail closed immediately with `CLI_OFFLINE_NETWORK_BLOCKED` (exit code `69`, category `'environment'`) and zero network calls.
+
+The stateless `library` command group (`src/commands/library.ts`, `src/adapters/library.ts`, `src/lib/library/store.ts`, `src/lib/library/tidas-parse.ts`) uses Node 24 built-in `node:sqlite` (`DatabaseSync`, zero new dependencies) to index converted TIDAS packages (`library import`, reusing `runDatasetImportLcaConvert`) or explicit public TianGong Process snapshots (`library pull-tiangong`, `state_code=100`, rejected under `--offline`) into `<dir>/library.sqlite` and atomic `<dir>/manifest.json`. `library.sqlite` maintains `libraries` (with `license` and `allow_export`), `processes`, `exchanges`, `processes_fts` (`fts5` `unicode61`), and `processes_trigram` (`fts5` `trigram`) synchronized via SQLite triggers; `library search` combines FTS5 `unicode61`, `trigram` (3+ code points), and an `INSTR()` fallback for 1–2 character CJK or empty-FTS queries; `library inspect` returns projected process metadata and exchanges; and `library export-lci` enforces `allow_export` and single non-zero reference exchange validity before atomically writing a `schemaVersion: 1, kind: "lci", complete: true` background artifact.
 
 ## Local report presentation
 

@@ -16,7 +16,7 @@ import {
 import os from 'node:os';
 import path from 'node:path';
 import { prepareModel, type CalculationReference } from '../application/model-calculation.js';
-import { object, text, type JsonObject } from '../application/dataset-types.js';
+import { isObject, object, text, type JsonObject } from '../application/dataset-types.js';
 import { CommandInputError } from '../shared/command-result.js';
 import { datasetReader } from './dataset-read.js';
 import { resolveRequestFile } from './model-input.js';
@@ -28,6 +28,7 @@ const KNOWN_ENGINE_CODES = new Set([
   'local_output_required',
   'local_output_exists',
   'local_input_bytes_limit',
+  'local_preflight_blocked',
   'local_static_cache_required',
   'local_jobs_invalid',
   'local_batch_manifest_invalid',
@@ -571,4 +572,75 @@ export function calculateLocalModel(
   } finally {
     rmSync(staging, { recursive: true, force: true });
   }
+}
+
+export function preflightLocalModel(
+  request: JsonObject,
+  env: NodeJS.ProcessEnv,
+  execute: typeof spawnSync = spawnSync,
+): JsonObject {
+  const inputPath = path.resolve(text(request.inputPath, '--input'));
+  if (!existsSync(inputPath) || !statSync(inputPath).isFile())
+    throw new CommandInputError(
+      'CALCULATION_INPUT_INVALID',
+      `Preflight input file not found or not a regular file: ${inputPath}.`,
+    );
+  const { engine, staticCache: cache } = resolveModelRuntime(request, env);
+  const { timeout, maxBytes } = validateRunLimits(
+    request.timeoutMs ?? 120000,
+    request.maxInputBytes ?? 4 * 1024 * 1024,
+  );
+  const execution = execute(
+    engine,
+    [
+      '--preflight',
+      '--input',
+      inputPath,
+      '--static-cache',
+      cache,
+      '--max-input-bytes',
+      String(maxBytes),
+    ],
+    {
+      encoding: 'utf8',
+      shell: false,
+      timeout,
+      killSignal: 'SIGKILL',
+      maxBuffer: 4 * 1024 * 1024,
+      env: modelRuntimeEnvironment(env),
+    },
+  );
+  let payload: JsonObject | undefined;
+  if (!execution.error) {
+    try {
+      payload = object(JSON.parse(execution.stdout), 'preflight report');
+    } catch {
+      payload = undefined;
+    }
+  }
+  const isReady =
+    payload !== undefined &&
+    execution.status === 0 &&
+    payload.status === 'ready' &&
+    isObject(payload.report) &&
+    Array.isArray(payload.blockers);
+  const isBlocked =
+    payload !== undefined && payload.status === 'blocked' && Array.isArray(payload.blockers);
+  if (!isReady && !isBlocked) {
+    const diagnostic = calculationDiagnostic(execution.stderr);
+    const suffix = diagnostic.detail ? ` (${diagnostic.detail})` : '';
+    throw new CommandInputError(
+      'CALCULATION_PREFLIGHT_FAILED',
+      `Local Model preflight did not complete${suffix}. Inspect the engine installation, input and resource limits.`,
+      'precondition',
+    );
+  }
+  return {
+    ...payload,
+    execution: 'local',
+    inputPath,
+    timeoutMs: timeout,
+    maxInputBytes: maxBytes,
+    runDirectoryCreated: false,
+  };
 }

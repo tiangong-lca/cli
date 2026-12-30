@@ -1,7 +1,7 @@
 import { createClient, type PostgrestError } from '@supabase/supabase-js';
 import { CliError } from '../../shared/errors.js';
 import { hasProductionProfileMismatch, resolveProductionRuntimeEnv } from '../config/env.js';
-import type { FetchLike, ResponseLike } from './http.js';
+import { assertOnlineFetch, type FetchLike, type ResponseLike } from './http.js';
 import {
   DEFAULT_OAUTH_REDIRECT_URI,
   requireOAuthLoopbackRedirectUri,
@@ -522,6 +522,7 @@ export function createSupabaseDataClient(
   timeoutMs: number,
   options?: SupabaseFetchOptions,
 ) {
+  assertOnlineFetch(fetchImpl);
   const projectBaseUrl = deriveSupabaseProjectBaseUrl(runtime.apiBaseUrl);
 
   return {

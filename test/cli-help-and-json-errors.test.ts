@@ -28,6 +28,7 @@ test('root --help --json exposes complete commandMetadata and copy-pasteable exa
   assert.ok(manifest.examples.some((cmd: string) => cmd.includes('dataset batch-apply')));
 
   for (const key of [
+    'library',
     'auth',
     'dataset',
     'dataset process admit',

@@ -14,8 +14,8 @@ checkPaths:
   - README.md
   - src/commands/**
 lastReviewedAt: 2026-12-30
-lastReviewedCommit: c8d6a21dbd48bec8f0f41dcc64ada64fbde4fa3e
-lastReviewedNote: 'CLI #634 reviewed state-lock EEXIST acquisition scoping and pinned-fd stale .reclaim cleanup; remaining contracts unchanged.'
+lastReviewedCommit: 5d9c8e2e594b1bd978866d85c84879c1ad92a610
+lastReviewedNote: 'Added global --offline hard guard (CLI_OFFLINE_NETWORK_BLOCKED), dataset model preflight, and stateless library commands backed by Node 24 node:sqlite (CLI #667).'
 ---
 
 # TianGong LCA CLI
@@ -38,7 +38,8 @@ tiangong-lca --help --json
 
 | 范围 | 当前状态 |
 | --- | --- |
-| 环境与认证 | `doctor` 提供本地诊断及显式在线健康检查；Auth 返回统一上下文，并保留原始身份/会话回执。`runtime` 保留独立运行协议。 |
+| 环境与认证 | `doctor` 提供本地诊断及显式在线健康检查；Auth 返回统一上下文，并保留原始身份/会话回执。全局 `--offline` 开关在所有远端 HTTP/Supabase 请求前失败关闭（`CLI_OFFLINE_NETWORK_BLOCKED`，退出码 69，零网络调用）。`runtime` 保留独立运行协议。 |
+| 本地背景库（`library`） | 无状态本地 SQLite（Node 24 内置 `node:sqlite`，双 FTS5 `unicode61` + `trigram` 与 1–2 字 CJK 回退）命令组：`library import`（调用 Rust `tidas import` 并写入 `library.sqlite` 与 `manifest.json`，记录许可与 `allowExport`）、`library search`、`library inspect`、`library export-lci`（按许可门控导出 `schemaVersion: 1, kind: "lci"` 背景输入）及 `library pull-tiangong`（拉取显式公开过程，`--offline` 下失败关闭）。 |
 | Dataset 查询与内容处理 | 八种对象按能力表提供类型入口；包含契约、精确读取、分页、引用清单、校验、离线 Source 引用比较（`dataset source compare`）、离线结构化清单诊断（`dataset process\|flow triage` 及 `validate --inventory-triage`）、离线基本流角色与方向冲突校验（`dataset process check-elementary-directions` 及 `validate --elementary-directions`）、Product/Waste Flow 与 Process 的内容绑定身份前检/裁决（`identity-preflight` / `identity-verdict`）及可编辑对象的本地处理。 |
 | Dataset 写入与 Review | 适配现有业务服务：七类对象（`flow`/`process`/`model`/`source`/`contact`/`flowproperty`/`unitgroup`）支持分离的 `create`/`save` 与（除 `model` 外的）草稿 `delete`；`lciamethod` 保持只读；五类可审核对象支持关联审核提交、服务端能力发现（`review capabilities`）、对齐 Web `v6` 队列的只读列表（`review list --role ... --queue ...`）、审核闭包与审稿人脱敏负载查询（`review package` / `review workload`）、受修订号与待审状态保护的草稿保存（`review draft save`）以及保留兼容的 `review comment` / `review decide`。服务边界见下文。 |
 | Model 结果生成 | `build-resulting-process` 为主命令，`aggregate` 为同实现别名；显式输入生成候选，不自动写入。 |
@@ -102,8 +103,21 @@ tiangong-lca dataset process get-result --id <process-id> --version <version> --
 ```bash
 tiangong-lca dataset model prepare --input request.json --output input.json --json
 tiangong-lca setup model-calculation --install ./model-runtime-package --json
+tiangong-lca dataset model preflight --input input.json --static-cache ./lcia-cache --json
 tiangong-lca dataset model calculate --file input.json --output-dir ./run-1 --json
 tiangong-lca calculation result --dir ./run-1 --kind lcia --json
+```
+
+`dataset model preflight` 调用原生 `model_calculate --preflight`，在不创建 Run 目录的情况下返回可计算性状态（`ready`/`blocked`）、阻断项与各方法未匹配基本流统计；当模型受阻或调用失败时返回非零退出码。
+
+无状态本地背景库命令组 `library` 示例：
+
+```bash
+tiangong-lca library import --input ./source.zip --library-dir ./lib --name my-lib --license CC-BY-4.0 --allow-export --json
+tiangong-lca --offline library search --library-dir ./lib --query 电力 --location CN --json
+tiangong-lca --offline library inspect --library-dir ./lib --process-id <process-id> --json
+tiangong-lca --offline library export-lci --library-dir ./lib --process-id <process-id> --output ./background-lci.json --json
+tiangong-lca library pull-tiangong --output-dir ./lib --process-id <process-id> --json
 ```
 
 输入字段和预算见 [Model 计算契约](docs/interfaces/calculations.md#本地文件契约)。结果保存本次输入、数值轴、方法和数值诊断。某个 Flow 在所选 LCIA 方法中没有定义因子时，对该方法不产生贡献，这是正常的稀疏适用性，不作为因子缺口或分数不完整报告。方法文件损坏、输入缺失和结果读取不完整仍是错误。独立线上 Model 计算以实际服务能力为准，不因本地运行时发布而自动可用。

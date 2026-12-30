@@ -7,7 +7,9 @@ import { result, type CommandIO } from '../../shared/command-result.js';
 
 export const common = ['help', 'json', 'output', 'force'];
 export const commonFor = (action?: string) =>
-  action === 'calculate' || action === 'download-attachments' ? ['help', 'json'] : common;
+  action === 'calculate' || action === 'preflight' || action === 'download-attachments'
+    ? ['help', 'json']
+    : common;
 export function runDatasetHelp(args: string[]): CommandIO {
   try {
     const { values } = parseArgs({
@@ -85,6 +87,7 @@ export const flags: Record<CanonicalDatasetAction, string[]> = {
     'jobs',
     'threads',
   ],
+  preflight: ['input', 'engine', 'static-cache', 'timeout-ms', 'max-input-bytes'],
   'build-resulting-process': ['input'],
   'result-group': ['input'],
   create: ['input', 'dry-run'],
@@ -282,6 +285,13 @@ export const requestShapes: Partial<Record<CanonicalDatasetAction, unknown>> = {
     outputDir: 'new local Run directory',
     timeoutMs: 'whole-process deadline; default 120000',
   },
+  preflight: {
+    input: 'complete lca.model-input.v1 JSON path',
+    engine: 'native executable; or TIANGONG_LCA_MODEL_ENGINE',
+    staticCache: 'LCIA factor directory; environment or saved setup configuration',
+    timeoutMs: 'whole-process deadline; default 120000',
+    maxInputBytes: 'maximum input byte budget; default 4194304',
+  },
   graph: { content: 'canonical Model content' },
   'build-resulting-process': {
     source_model: 'explicit model content or json_ordered_path',
@@ -312,6 +322,8 @@ function actionExample(type: DatasetType, action: CanonicalDatasetAction): strin
       return `${command} --input request.json --output input.json --json`;
     case 'calculate':
       return `${command} --file input.json --engine model_calculate --static-cache ./lcia-cache --output-dir ./run-1 --json`;
+    case 'preflight':
+      return `${command} --input input.json --static-cache ./lcia-cache --json`;
     case 'results':
     case 'get-result':
     case 'get':
@@ -433,55 +445,59 @@ export function help(type: DatasetType, action?: CanonicalDatasetAction) {
         ? [
             'Local complete inputs only; no login, network lookup, upload or retry. Use setup model-calculation to verify and save installed engine/cache paths. Explicit flags override environment then saved configuration. Source input is copied into the new Run. timeout-ms is a whole-process deadline; limits.timeoutMs bounds numerical preparation/execution.',
           ]
-        : action === 'prepare'
+        : action === 'preflight'
           ? [
-              'Requires --output. File selections are relative to the request file. Preparation resolves numerical dependencies, without calculating or selecting providers. Methods/factors are checked by the explicitly configured engine at calculation time. Backgrounds replace original Process inventories.',
+              'Local preflight only; invokes model_calculate --preflight without creating any Run directory or performing network access. Reports readiness, blockers, and per-method unmatched elementary flows; returns non-zero when blocked.',
             ]
-          : action === 'get-result'
+          : action === 'prepare'
             ? [
-                'Read overview (default), lci or lcia. LCI requires --output and reads all pages; --max-items defaults to 100000. Use --result-id only to disambiguate results. Service bindings and one bounded whole-read restart are automatic.',
+                'Requires --output. File selections are relative to the request file. Preparation resolves numerical dependencies, without calculating or selecting providers. Methods/factors are checked by the explicitly configured engine at calculation time. Backgrounds replace original Process inventories.',
               ]
-            : action === 'results'
+            : action === 'get-result'
               ? [
-                  'List published direct results for one exact Process version. No calculation is started.',
+                  'Read overview (default), lci or lcia. LCI requires --output and reads all pages; --max-items defaults to 100000. Use --result-id only to disambiguate results. Service bindings and one bounded whole-read restart are automatic.',
                 ]
-              : action === 'search'
+              : action === 'results'
                 ? [
-                    'Search scope: current-user (default) or public (state 100). Flow/Process search matches exact versions; other types use the service candidate version policy. Cursors are not supported; narrow the query.',
+                    'List published direct results for one exact Process version. No calculation is started.',
                   ]
-                : action === 'validate'
+                : action === 'search'
                   ? [
-                      'Remote reference relationship checks require independently selected evidence.',
+                      'Search scope: current-user (default) or public (state 100). Flow/Process search matches exact versions; other types use the service candidate version policy. Cursors are not supported; narrow the query.',
                     ]
-                  : action === 'admit'
+                  : action === 'validate'
                     ? [
-                        'Strictly offline with zero network calls. Evaluates schema, content hygiene, flow-name admission (against --reference-documents), batch duplicate/version collisions, and annualSupplyOrProductionVolume. --allow-unknown-annual enables process-metadata-unknown-annual.v1 only for explicit [] and emits ruleVerification: false.',
+                        'Remote reference relationship checks require independently selected evidence.',
                       ]
-                    : action === 'compare'
+                    : action === 'admit'
                       ? [
-                          'Operates only on supplied canonical Source documents and declared bounded coverage metadata. Matches apply only to the exact compared candidate version and never transfer silently to other versions. Never claims absence outside the checked scope, selects a winner, merges records, or changes create semantics.',
+                          'Strictly offline with zero network calls. Evaluates schema, content hygiene, flow-name admission (against --reference-documents), batch duplicate/version collisions, and annualSupplyOrProductionVolume. --allow-unknown-annual enables process-metadata-unknown-annual.v1 only for explicit [] and emits ruleVerification: false.',
                         ]
-                      : action === 'triage'
+                      : action === 'compare'
                         ? [
-                            'Delegates directly to @tiangong-lca/tidas-sdk inventory_triage.v1 so normalized inputs yield identical rule, state, evidence, and pointers across SDK and CLI. Explicit --apply requires raw document input and rejects stale references, missing paths, or preimage drift with zero writes.',
+                            'Operates only on supplied canonical Source documents and declared bounded coverage metadata. Matches apply only to the exact compared candidate version and never transfer silently to other versions. Never claims absence outside the checked scope, selects a winner, merges records, or changes create semantics.',
                           ]
-                        : action === 'check-elementary-directions'
+                        : action === 'triage'
                           ? [
-                              'Requires explicit exact Flow evidence and a frozen editor or public_release scope manifest to certify readiness; never defaults to newest/public-only rows, reads foreign drafts, or flips directions/signs. Direction QA passing never proves publication reference closure.',
+                              'Delegates directly to @tiangong-lca/tidas-sdk inventory_triage.v1 so normalized inputs yield identical rule, state, evidence, and pointers across SDK and CLI. Explicit --apply requires raw document input and rejects stale references, missing paths, or preimage drift with zero writes.',
                             ]
-                          : action === 'identity-preflight'
+                          : action === 'check-elementary-directions'
                             ? [
-                                'Supports Product flow, Waste flow, and Process only; Elementary flow is explicitly excluded. Bounded search coverage always declares completeCatalogueSearched: false and globalAbsenceProven: false. Validity windows are capped at 86400 seconds.',
+                                'Requires explicit exact Flow evidence and a frozen editor or public_release scope manifest to certify readiness; never defaults to newest/public-only rows, reads foreign drafts, or flips directions/signs. Direction QA passing never proves publication reference closure.',
                               ]
-                            : action === 'identity-verdict'
+                            : action === 'identity-preflight'
                               ? [
-                                  'Supports Product flow, Waste flow, and Process only; Elementary flow is explicitly excluded. Fails closed on insufficient search coverage. Requires human provenance by default; preauthorized_agent requires explicit Product/Waste Flow opt-in with authorizationRef, agentId, and hostContractPin and never masquerades as human. reuse verdicts never authorize create.',
+                                  'Supports Product flow, Waste flow, and Process only; Elementary flow is explicitly excluded. Bounded search coverage always declares completeCatalogueSearched: false and globalAbsenceProven: false. Validity windows are capped at 86400 seconds.',
                                 ]
-                              : action && ['create', 'save', 'delete'].includes(action)
+                              : action === 'identity-verdict'
                                 ? [
-                                    'Unavailable server protections fail explicitly before mutation.',
+                                    'Supports Product flow, Waste flow, and Process only; Elementary flow is explicitly excluded. Fails closed on insufficient search coverage. Requires human provenance by default; preauthorized_agent requires explicit Product/Waste Flow opt-in with authorizationRef, agentId, and hostContractPin and never masquerades as human. reuse verdicts never authorize create.',
                                   ]
-                                : [],
+                                : action && ['create', 'save', 'delete'].includes(action)
+                                  ? [
+                                      'Unavailable server protections fail explicitly before mutation.',
+                                    ]
+                                  : [],
     errors: {
       0: 'completed or accepted',
       1: 'business failure, partial/incomplete or unknown result',

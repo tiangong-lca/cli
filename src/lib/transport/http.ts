@@ -15,6 +15,30 @@ export type ResponseLike = {
 
 export type FetchLike = (input: string, init?: RequestInit) => Promise<ResponseLike>;
 
+const OFFLINE_FETCH_GUARD = Symbol('tiangong.offlineFetchGuard');
+
+type GuardedFetchLike = FetchLike & { [OFFLINE_FETCH_GUARD]?: true };
+
+export function createOfflineFetchGuard(): FetchLike {
+  const guarded: GuardedFetchLike = async () => {
+    throw new CliError('Network access is blocked in --offline mode.', {
+      code: 'CLI_OFFLINE_NETWORK_BLOCKED',
+      exitCode: 69,
+    });
+  };
+  guarded[OFFLINE_FETCH_GUARD] = true;
+  return guarded;
+}
+
+export function assertOnlineFetch(fetchImpl: FetchLike): void {
+  if ((fetchImpl as GuardedFetchLike)[OFFLINE_FETCH_GUARD]) {
+    throw new CliError('Network access is blocked in --offline mode.', {
+      code: 'CLI_OFFLINE_NETWORK_BLOCKED',
+      exitCode: 69,
+    });
+  }
+}
+
 function isRecord(value: unknown): value is JsonObject {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }

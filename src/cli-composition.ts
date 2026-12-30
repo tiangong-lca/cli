@@ -14,12 +14,16 @@ import { runAuthIdentityReceipt } from './lib/auth/auth-identity-receipt.js';
 import { loginWithSupabaseOAuth } from './lib/auth/supabase-session.js';
 import { logoutSupabaseUserSession } from './lib/auth/supabase-session.js';
 import { inspectSupabaseAuthStatus } from './lib/auth/supabase-session.js';
+import { createOfflineFetchGuard } from './lib/transport/http.js';
 import type { CliDeps, ResolvedCliDeps } from './cli-deps.js';
 
 /** Select production adapters once; callers may override explicit ports for isolated tests. */
 export function composeCliDeps(deps: CliDeps): ResolvedCliDeps {
+  const offline = deps.offline === true;
   return {
     ...deps,
+    offline,
+    fetchImpl: offline ? createOfflineFetchGuard() : deps.fetchImpl,
     writeResearchReportImpl: deps.writeResearchReportImpl ?? writeResearchReport,
     runDatasetClassificationChildrenImpl:
       deps.runDatasetClassificationChildrenImpl ?? runDatasetClassificationChildren,

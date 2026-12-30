@@ -40,6 +40,7 @@ export type CliDeps = {
   env: NodeJS.ProcessEnv;
   dotEnvStatus: DotEnvLoadResult;
   fetchImpl: FetchLike;
+  offline?: boolean;
   runAuthIdentityReceiptImpl?: (
     options: RunAuthIdentityReceiptOptions,
   ) => Promise<AuthIdentityReceipt>;

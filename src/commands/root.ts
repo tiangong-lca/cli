@@ -12,10 +12,15 @@ Unified TianGong command entrypoint.
 
 Usage:
   tiangong-lca <command> [subcommand] [options]
+  tiangong-lca --offline <command> [subcommand] [options]
+
+Global Options:
+  --offline  block all remote HTTP/Supabase requests (fail closed with CLI_OFFLINE_NETWORK_BLOCKED)
 
 Implemented Commands:
   setup      model-calculation environment preparation
   calculation get | result | compare
+  library    import | search | inspect | export-lci | pull-tiangong
   report     render (local JSON to interactive HTML; browser PDF printing)
   doctor     environment diagnostics
   auth       login | status | whoami | doctor-auth | logout | identity-receipt
@@ -29,7 +34,7 @@ Dataset discovery and content:
   get | list | search | versions | contract | list-references | validate
   diff | patch | translations extract/apply
   create | save | delete (type-specific, existing service safeguards)
-  model graph | model build-resulting-process (alias aggregate)
+  model graph | model preflight | model build-resulting-process (alias aggregate)
   process admit | process/flow triage | process statistics | source compare | source upload-attachments | source download-attachments
   dataset batch-apply --manifest <path> [--concurrency 1..8] [--checkpoint <path>] [--dry-run] [--readback]
   Actions are type-specific. Use dataset <type> <action> --help --json.
@@ -55,6 +60,8 @@ Examples:
   tiangong-lca dataset maintenance plan --scope ./scope.json --operation delete_drafts --out-dir ./plan --json
   tiangong-lca dataset import-lca convert --input ./source.zip --output-dir ./imported --json
   tiangong-lca dataset model aggregate --help --json
+  tiangong-lca dataset model preflight --input input.json --static-cache ./lcia-cache --json
+  tiangong-lca library search --library-dir ./lib --query electricity --json
   tiangong-lca review --help --json
 
 Use --json for one machine-readable result and --output for complete content/artifacts.
