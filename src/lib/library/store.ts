@@ -3,12 +3,21 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { CliError } from '../../shared/errors.js';
-import type { IndexedExchange, IndexedProcess, JsonRecord } from './tidas-parse.js';
+import {
+  parseFiniteNumber,
+  UNRESOLVED_FLOW_TYPE,
+  type IndexedExchange,
+  type IndexedProcess,
+  type JsonRecord,
+} from './tidas-parse.js';
 
 export {
+  buildTidasFlowContext,
+  extractFlowPropertyUnitGroupRef,
   loadTidasFlowContext,
   loadTidasProcessesFromDir,
   parseTidasProcessDocument,
+  UNRESOLVED_FLOW_TYPE,
   type FlowUnitContext,
   type IndexedExchange,
   type IndexedProcess,
@@ -105,7 +114,7 @@ CREATE TABLE IF NOT EXISTS exchanges (
   flow_id TEXT NOT NULL,
   flow_version TEXT NOT NULL,
   flow_name TEXT NOT NULL DEFAULT '',
-  flow_type TEXT NOT NULL DEFAULT '',
+  flow_type TEXT NOT NULL DEFAULT 'Unresolved',
   direction TEXT NOT NULL,
   mean_amount REAL,
   resulting_amount REAL,
@@ -365,7 +374,7 @@ function rowToSearchHit(
     location: String(row.location),
     referenceYear: row.reference_year === null ? null : Number(row.reference_year),
     referenceFlowName: String(row.reference_flow_name),
-    referenceAmount: row.reference_amount === null ? null : Number(row.reference_amount),
+    referenceAmount: parseFiniteNumber(row.reference_amount),
     referenceUnit: String(row.reference_unit),
     typeOfDataset: String(row.type_of_dataset),
     matchSource,
@@ -529,7 +538,7 @@ export function inspectLibraryProcess(
         referenceFlowVersion: String(row.reference_flow_version),
         referenceFlowName: String(row.reference_flow_name),
         referenceDirection: String(row.reference_direction),
-        referenceAmount: row.reference_amount === null ? null : Number(row.reference_amount),
+        referenceAmount: parseFiniteNumber(row.reference_amount),
         referenceUnit: String(row.reference_unit),
         referenceFlowPropertyId: String(row.reference_flow_property_id),
         referenceFlowPropertyVersion: String(row.reference_flow_property_version),
@@ -545,11 +554,10 @@ export function inspectLibraryProcess(
         flowId: String(exchange.flow_id),
         flowVersion: String(exchange.flow_version),
         flowName: String(exchange.flow_name),
-        flowType: String(exchange.flow_type),
+        flowType: String(exchange.flow_type).trim() || UNRESOLVED_FLOW_TYPE,
         direction: String(exchange.direction),
-        meanAmount: exchange.mean_amount === null ? null : Number(exchange.mean_amount),
-        resultingAmount:
-          exchange.resulting_amount === null ? null : Number(exchange.resulting_amount),
+        meanAmount: parseFiniteNumber(exchange.mean_amount),
+        resultingAmount: parseFiniteNumber(exchange.resulting_amount),
         unitName: String(exchange.unit_name),
         flowPropertyId: String(exchange.flow_property_id),
         flowPropertyVersion: String(exchange.flow_property_version),
@@ -565,6 +573,9 @@ export function inspectLibraryProcess(
   }
 }
 
+const LCI_AGGREGATE_DATASET_TYPES = new Set(['LCI result', 'LCI']);
+const NON_ELEMENTARY_FLOW_TYPES = new Set(['Product flow', 'Waste flow']);
+
 function hasCompleteUnitIdentity(exchange: IndexedExchange): boolean {
   return Boolean(
     exchange.unitName &&
@@ -577,12 +588,12 @@ function hasCompleteUnitIdentity(exchange: IndexedExchange): boolean {
 
 function exchangeUnitObject(exchange: IndexedExchange) {
   return {
-    flowPropertyId: exchange.flowPropertyId || null,
-    flowPropertyVersion: exchange.flowPropertyVersion || null,
-    unitGroupId: exchange.unitGroupId || null,
-    unitGroupVersion: exchange.unitGroupVersion || null,
+    flowPropertyId: exchange.flowPropertyId,
+    flowPropertyVersion: exchange.flowPropertyVersion,
+    unitGroupId: exchange.unitGroupId,
+    unitGroupVersion: exchange.unitGroupVersion,
     internalId: exchange.unitInternalId,
-    name: exchange.unitName || null,
+    name: exchange.unitName,
   };
 }
 
@@ -598,7 +609,7 @@ export function buildLibraryLciArtifact(
     license: string;
     referenceFlowId: string;
     referenceAmount: number;
-    referenceUnit: string | null;
+    referenceUnit: string;
     nonzeroCount: number;
     skippedNonElementaryCount: number;
     unitResolutionComplete: boolean;
@@ -615,6 +626,7 @@ export function buildLibraryLciArtifact(
     );
   }
 
+  const processLabel = `${inspected.process.processId}@${inspected.process.version}`;
   const references = inspected.exchanges.filter((exchange) => exchange.isReference);
   const reference = references.length === 1 ? references[0]! : null;
   const refAmount = reference ? (reference.resultingAmount ?? reference.meanAmount) : null;
@@ -627,7 +639,7 @@ export function buildLibraryLciArtifact(
     refAmount === 0
   ) {
     throw new CliError(
-      `Process ${inspected.process.processId}@${inspected.process.version} lacks a single valid non-zero reference exchange.`,
+      `Process ${processLabel} lacks a single valid non-zero reference exchange.`,
       {
         code: 'LIBRARY_REFERENCE_EXCHANGE_INVALID',
         exitCode: 1,
@@ -635,26 +647,66 @@ export function buildLibraryLciArtifact(
     );
   }
 
-  let unitResolutionComplete = hasCompleteUnitIdentity(reference);
+  const nonReferenceExchanges = inspected.exchanges.filter((exchange) => !exchange.isReference);
+  const isQualifiedAggregate = LCI_AGGREGATE_DATASET_TYPES.has(
+    inspected.process.typeOfDataset.trim(),
+  );
+  if (
+    !isQualifiedAggregate &&
+    nonReferenceExchanges.some((exchange) => NON_ELEMENTARY_FLOW_TYPES.has(exchange.flowType))
+  ) {
+    throw new CliError(
+      `Process ${processLabel} is not a qualified LCI result (typeOfDataset='${inspected.process.typeOfDataset}') and contains unexpanded technosphere exchanges. Compile and solve the UPR library with model_calculate --library-compile / --library-export-lci first.`,
+      {
+        code: 'LIBRARY_UPR_REQUIRES_SOLVE',
+        exitCode: 1,
+      },
+    );
+  }
+
+  if (!hasCompleteUnitIdentity(reference)) {
+    throw new CliError(
+      `Process ${processLabel} reference exchange ${reference.internalId} (${reference.flowId}) is missing complete unit identity.`,
+      {
+        code: 'LIBRARY_LCI_INCOMPLETE_EXCHANGES',
+        exitCode: 1,
+      },
+    );
+  }
+
   let skippedNonElementaryCount = 0;
   const aggregated = new Map<string, { key: JsonRecord; amount: number }>();
 
-  for (const exchange of inspected.exchanges) {
-    if (exchange.isReference) continue;
-    if (exchange.flowType === 'Product flow' || exchange.flowType === 'Waste flow') {
+  for (const exchange of nonReferenceExchanges) {
+    if (NON_ELEMENTARY_FLOW_TYPES.has(exchange.flowType)) {
       skippedNonElementaryCount += 1;
       continue;
+    }
+    if (exchange.flowType !== 'Elementary flow') {
+      throw new CliError(
+        `Process ${processLabel} exchange ${exchange.internalId} (${exchange.flowId}) has unresolved or non-elementary flowType '${exchange.flowType}'. Resolve Flow datasets or solve the UPR library with model_calculate --library-compile / --library-export-lci first.`,
+        {
+          code: 'LIBRARY_LCI_INCOMPLETE_EXCHANGES',
+          exitCode: 1,
+        },
+      );
     }
     const amount = exchange.resultingAmount ?? exchange.meanAmount;
     if (
       amount === null ||
       !exchange.flowId ||
       !exchange.flowVersion ||
-      (exchange.direction !== 'Input' && exchange.direction !== 'Output')
+      (exchange.direction !== 'Input' && exchange.direction !== 'Output') ||
+      !hasCompleteUnitIdentity(exchange)
     ) {
-      continue;
+      throw new CliError(
+        `Process ${processLabel} elementary exchange ${exchange.internalId} (${exchange.flowId}) is incomplete (missing finite amount, flow identity, valid direction, or unit identity).`,
+        {
+          code: 'LIBRARY_LCI_INCOMPLETE_EXCHANGES',
+          exitCode: 1,
+        },
+      );
     }
-    unitResolutionComplete &&= hasCompleteUnitIdentity(exchange);
     const key: JsonRecord = {
       flowId: exchange.flowId,
       flowVersion: exchange.flowVersion,
@@ -712,10 +764,10 @@ export function buildLibraryLciArtifact(
       license: inspected.library.license,
       referenceFlowId: reference.flowId,
       referenceAmount: refAmount,
-      referenceUnit: reference.unitName || null,
+      referenceUnit: reference.unitName,
       nonzeroCount: items.length,
       skippedNonElementaryCount,
-      unitResolutionComplete,
+      unitResolutionComplete: true,
     },
   };
 }

@@ -4,6 +4,8 @@ import { CliError } from '../../shared/errors.js';
 
 export type JsonRecord = Record<string, unknown>;
 
+export const UNRESOLVED_FLOW_TYPE = 'Unresolved';
+
 export type IndexedExchange = {
   internalId: string;
   flowId: string;
@@ -79,7 +81,7 @@ function trimString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
 }
 
-function parseFiniteNumber(value: unknown): number | null {
+export function parseFiniteNumber(value: unknown): number | null {
   if (typeof value === 'number') return Number.isFinite(value) ? value : null;
   if (typeof value === 'string' && value.trim()) {
     const parsed = Number(value);
@@ -135,9 +137,27 @@ function readJsonDir(directory: string): JsonRecord[] {
   });
 }
 
-export function loadTidasFlowContext(tidasDir: string): Map<string, FlowUnitContext> {
+export function extractFlowPropertyUnitGroupRef(
+  document: JsonRecord,
+): { id: string; version: string } | null {
+  const ref = field(
+    document.flowPropertyDataSet,
+    'flowPropertiesInformation',
+    'quantitativeReference',
+    'referenceToReferenceUnitGroup',
+  );
+  const id = trimString(field(ref, '@refObjectId'));
+  const version = trimString(field(ref, '@version'));
+  return id && version ? { id, version } : null;
+}
+
+export function buildTidasFlowContext(documents: {
+  flows: readonly JsonRecord[];
+  flowProperties: readonly JsonRecord[];
+  unitGroups: readonly JsonRecord[];
+}): Map<string, FlowUnitContext> {
   const unitGroups = new Map<string, { internalId: string; name: string }>();
-  for (const doc of readJsonDir(path.join(tidasDir, 'unitgroups'))) {
+  for (const doc of documents.unitGroups) {
     const root = doc.unitGroupDataSet;
     const id = trimString(field(root, 'unitGroupInformation', 'dataSetInformation', 'common:UUID'));
     const version = trimString(
@@ -157,7 +177,7 @@ export function loadTidasFlowContext(tidasDir: string): Map<string, FlowUnitCont
   }
 
   const flowProperties = new Map<string, { unitGroupId: string; unitGroupVersion: string }>();
-  for (const doc of readJsonDir(path.join(tidasDir, 'flowproperties'))) {
+  for (const doc of documents.flowProperties) {
     const root = doc.flowPropertyDataSet;
     const id = trimString(
       field(root, 'flowPropertiesInformation', 'dataSetInformation', 'common:UUID'),
@@ -165,30 +185,26 @@ export function loadTidasFlowContext(tidasDir: string): Map<string, FlowUnitCont
     const version = trimString(
       field(root, 'administrativeInformation', 'publicationAndOwnership', 'common:dataSetVersion'),
     );
-    const ref = field(
-      root,
-      'flowPropertiesInformation',
-      'quantitativeReference',
-      'referenceToReferenceUnitGroup',
-    );
-    const unitGroupId = trimString(field(ref, '@refObjectId'));
-    const unitGroupVersion = trimString(field(ref, '@version'));
-    if (id && version && unitGroupId && unitGroupVersion) {
-      flowProperties.set(`${id}@${version}`, { unitGroupId, unitGroupVersion });
+    const unitGroupRef = extractFlowPropertyUnitGroupRef(doc);
+    if (id && version && unitGroupRef) {
+      flowProperties.set(`${id}@${version}`, {
+        unitGroupId: unitGroupRef.id,
+        unitGroupVersion: unitGroupRef.version,
+      });
     }
   }
 
   const flows = new Map<string, FlowUnitContext>();
-  for (const doc of readJsonDir(path.join(tidasDir, 'flows'))) {
+  for (const doc of documents.flows) {
     const root = doc.flowDataSet;
     const id = trimString(field(root, 'flowInformation', 'dataSetInformation', 'common:UUID'));
     const version = trimString(
       field(root, 'administrativeInformation', 'publicationAndOwnership', 'common:dataSetVersion'),
     );
     if (!id || !version) continue;
-    const flowType = trimString(
-      field(root, 'modellingAndValidation', 'LCIMethod', 'typeOfDataSet'),
-    );
+    const flowType =
+      trimString(field(root, 'modellingAndValidation', 'LCIMethod', 'typeOfDataSet')) ||
+      UNRESOLVED_FLOW_TYPE;
     const refFpInternalId = String(
       field(root, 'flowInformation', 'quantitativeReference', 'referenceToReferenceFlowProperty') ??
         '',
@@ -214,6 +230,14 @@ export function loadTidasFlowContext(tidasDir: string): Map<string, FlowUnitCont
     });
   }
   return flows;
+}
+
+export function loadTidasFlowContext(tidasDir: string): Map<string, FlowUnitContext> {
+  return buildTidasFlowContext({
+    unitGroups: readJsonDir(path.join(tidasDir, 'unitgroups')),
+    flowProperties: readJsonDir(path.join(tidasDir, 'flowproperties')),
+    flows: readJsonDir(path.join(tidasDir, 'flows')),
+  });
 }
 
 export function parseTidasProcessDocument(
@@ -292,7 +316,7 @@ export function parseTidasProcessDocument(
       flowId,
       flowVersion,
       flowName,
-      flowType: resolved?.flowType ?? '',
+      flowType: resolved?.flowType || UNRESOLVED_FLOW_TYPE,
       direction,
       meanAmount,
       resultingAmount,

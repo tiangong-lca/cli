@@ -17,18 +17,22 @@ export async function runDatasetModelAction(options: {
   json: boolean;
   ports: DatasetPorts;
   readInput: (file: string) => JsonObject | Promise<JsonObject>;
+  offline: boolean;
 }): Promise<ModelActionResult> {
-  const { action, values, local, json, ports, readInput } = options;
+  const { action, values, local, json, ports, readInput, offline } = options;
   const string = (name: string) =>
     values[name] === undefined ? undefined : text(values[name], `--${name}`);
 
   if (action === 'preflight') {
     const inputPath = text(values.input, '--input');
+    const engine = string('engine');
+    const staticCache = string('static-cache');
+    const timeoutMs = string('timeout-ms');
     const requestPayload: JsonObject = {
       inputPath,
-      engine: string('engine'),
-      staticCache: string('static-cache'),
-      ...(values['timeout-ms'] === undefined ? {} : { timeoutMs: Number(values['timeout-ms']) }),
+      engine,
+      staticCache,
+      ...(timeoutMs === undefined ? {} : { timeoutMs: Number(timeoutMs) }),
       ...(values['max-input-bytes'] === undefined
         ? {}
         : { maxInputBytes: Number(values['max-input-bytes']) }),
@@ -70,10 +74,21 @@ export async function runDatasetModelAction(options: {
       attachReplyTemplate(local, 'command-failed');
       return { early: renderResult(local, json, 1) };
     }
+    const nextCommandParts = [
+      'tiangong-lca',
+      ...(offline ? ['--offline'] : []),
+      'dataset model calculate',
+      `--file ${shellArgument(inputPath)}`,
+      ...(engine === undefined ? [] : [`--engine ${shellArgument(engine)}`]),
+      ...(staticCache === undefined ? [] : [`--static-cache ${shellArgument(staticCache)}`]),
+      ...(timeoutMs === undefined ? [] : [`--timeout-ms ${shellArgument(timeoutMs)}`]),
+      '--output-dir run-1',
+      '--json',
+    ];
     local.nextActions = [
       {
         description: 'Run local calculation when ready.',
-        command: `tiangong-lca dataset model calculate --file ${shellArgument(inputPath)} --output-dir run-1 --json`,
+        command: nextCommandParts.join(' '),
       },
     ];
     return { value: local, artifact: local.data };

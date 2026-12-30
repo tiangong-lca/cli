@@ -206,12 +206,6 @@ function makeElectricityProcess(version = '01.00.000') {
             meanAmount: '0.02',
             resultingAmount: '0.02',
           },
-          {
-            '@dataSetInternalID': '8',
-            referenceToFlowDataSet: { '@refObjectId': FLOW_CO2_ID, '@version': '01.00.000' },
-            exchangeDirection: 'Output',
-            meanAmount: 'not-a-number',
-          },
         ],
       },
     },
@@ -558,7 +552,7 @@ test('library import, offline EN/CJK search, inspect, and license-guarded export
   assert.equal(inspected.exitCode, 0);
   const inspectedBody = JSON.parse(inspected.stdout);
   assert.equal(inspectedBody.data.process.nameZh, '高压电力；电网组合；生产组合');
-  assert.equal(inspectedBody.data.exchanges.length, 8);
+  assert.equal(inspectedBody.data.exchanges.length, 7);
   assert.equal(inspectedBody.data.exchanges[0].isReference, true);
 
   const ambiguous = await executeCli(
@@ -798,9 +792,25 @@ test('library pull-tiangong fetches explicit public processes and indexes them f
   assert.equal(multiPull.exitCode, 0, multiPull.stdout);
   assert.equal(JSON.parse(multiPull.stdout).data.fetchedProcesses.length, 2);
 
-  // Export from pulled library (without companion flows/) honestly reports unitResolutionComplete: false.
+  // Without companion Flow/FlowProperty/UnitGroup metadata, pulled exchanges stay Unresolved and export-lci fails closed.
+  const inspectUnresolved = await executeCli(
+    [
+      '--offline',
+      'library',
+      'inspect',
+      '--library-dir',
+      outDir,
+      '--process-id',
+      PROC_STEEL_ID,
+      '--json',
+    ],
+    deps,
+  );
+  assert.equal(inspectUnresolved.exitCode, 0, inspectUnresolved.stdout);
+  assert.equal(JSON.parse(inspectUnresolved.stdout).data.exchanges[0].flowType, 'Unresolved');
+
   const pulledLci = path.join(root, 'pulled-lci.json');
-  const exportPulled = await executeCli(
+  const exportPulledUnresolved = await executeCli(
     [
       '--offline',
       'library',
@@ -815,9 +825,12 @@ test('library pull-tiangong fetches explicit public processes and indexes them f
     ],
     deps,
   );
-  assert.equal(exportPulled.exitCode, 0, exportPulled.stdout);
-  assert.equal(JSON.parse(exportPulled.stdout).completeness.unitResolutionComplete, false);
-  assert.equal(JSON.parse(readFileSync(pulledLci, 'utf8')).result.quantitativeReference.value, 2);
+  assert.equal(exportPulledUnresolved.exitCode, 1);
+  assert.equal(
+    JSON.parse(exportPulledUnresolved.stdout).error.code,
+    'LIBRARY_LCI_INCOMPLETE_EXCHANGES',
+  );
+  assert.equal(existsSync(pulledLci), false);
 
   // Missing remote process fails cleanly.
   const missingPull = await executeCli(

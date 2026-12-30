@@ -102,6 +102,7 @@ export async function runDatasetCommand(
   args: string[],
   ports: DatasetPorts,
   readInput: (file: string) => JsonObject | Promise<JsonObject> = readCommandInput,
+  offline = false,
 ): Promise<CommandIO> {
   const type = args[0] as DatasetType;
   let action = args[1] as DatasetAction | undefined;
@@ -404,6 +405,7 @@ export async function runDatasetCommand(
         json,
         ports,
         readInput,
+        offline,
       });
       if (outcome.early) return outcome.early;
       value = outcome.value;
