@@ -1,4 +1,8 @@
-import { prepareModelInput, calculateLocalModel } from './model-calculation.js';
+import {
+  prepareModelInput,
+  calculateLocalModel,
+  preflightLocalModel,
+} from './model-calculation.js';
 import { loadModelInput } from './model-input.js';
 import { stageModelProcesses } from './model-process-inputs.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -55,6 +59,7 @@ export function datasetOperations(
     if (type === 'model' && action === 'prepare')
       return prepareModelInput(request, inputPath, env, fetchImpl);
     if (type === 'model' && action === 'calculate') return calculateLocalModel(request, env);
+    if (type === 'model' && action === 'preflight') return preflightLocalModel(request, env);
     const directory = mkdtempSync(path.join(os.tmpdir(), 'tiangong-dataset-'));
     const input = path.join(directory, 'input.json');
     const read = (file: string) => JSON.parse(readFileSync(file, 'utf8'));

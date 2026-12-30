@@ -16,7 +16,7 @@ import {
   requireSupabaseRestRuntime,
 } from '../lib/transport/supabase-client.js';
 import { createSupabaseDataRuntime } from '../lib/auth/supabase-session.js';
-import type { FetchLike } from '../lib/transport/http.js';
+import { assertOnlineFetch, type FetchLike } from '../lib/transport/http.js';
 import { normalizeSupabaseProcessPayload } from '../lib/transport/supabase-rest.js';
 import { CliError } from '../shared/errors.js';
 
@@ -97,6 +97,7 @@ type DatasetPageConnection = ReturnType<typeof createSupabaseDataClient> & {
 
 export function datasetReader(env: NodeJS.ProcessEnv, fetchImpl: FetchLike): DatasetRead {
   return datasetPageReader(() => {
+    assertOnlineFetch(fetchImpl);
     const runtime = createSupabaseDataRuntime({
       runtime: requireSupabaseRestRuntime(env),
       fetchImpl,

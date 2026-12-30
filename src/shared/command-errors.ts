@@ -5,6 +5,7 @@ import { commandErrorCategories } from './command-error-categories.js';
 // These local builder diagnostics identify user-supplied inventory fields. Other legacy
 // errors may contain transport or service details, so continue to redact them.
 const modelInputDiagnostics = new Set([
+  'CLI_OFFLINE_NETWORK_BLOCKED',
   'LIFECYCLEMODEL_PROCESS_IDENTITY_MISMATCH',
   'LIFECYCLEMODEL_CONNECTION_MAPPING_UNSUPPORTED',
   'LIFECYCLEMODEL_CONNECTION_VERSION_MISMATCH',
@@ -33,16 +34,20 @@ export function commandFailure(error: unknown, fallbackCode: string) {
         : category === 'authentication'
           ? 'Authentication or identity verification failed. Inspect auth doctor-auth in the selected environment.'
           : 'Operation failed. Inspect the command contract, target service and authentication.',
-    exitCode: [
-      'conflict',
-      'authentication',
-      'precondition',
-      'not_found_or_not_visible',
-      'environment',
-    ].includes(category)
-      ? 1
-      : invalidInput
-        ? 2
-        : 1,
+    exitCode:
+      code === 'CLI_OFFLINE_NETWORK_BLOCKED'
+        ? 69
+        : [
+              'conflict',
+              'authentication',
+              'authorization',
+              'precondition',
+              'not_found_or_not_visible',
+              'environment',
+            ].includes(category)
+          ? 1
+          : invalidInput
+            ? 2
+            : 1,
   };
 }

@@ -22,8 +22,8 @@ checkPaths:
   - src/**
   - test/**
 lastReviewedAt: 2026-12-30
-lastReviewedCommit: c8d6a21dbd48bec8f0f41dcc64ada64fbde4fa3e
-lastReviewedNote: 'Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows and added fail-closed exact-SHA release gate deduplication.'
+lastReviewedCommit: 5d9c8e2e594b1bd978866d85c84879c1ad92a610
+lastReviewedNote: 'Added global --offline hard guard (CLI_OFFLINE_NETWORK_BLOCKED), dataset model preflight, and stateless library commands backed by Node 24 node:sqlite (CLI #667).'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml

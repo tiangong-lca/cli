@@ -5,6 +5,7 @@ import { result, CommandInputError, type CommandIO } from '../shared/command-res
 import { attachReplyTemplate, renderResult } from '../shared/command-presentation.js';
 import { writeCommandOutput } from '../shared/command-files.js';
 import { commandFailure } from '../shared/command-errors.js';
+import { CliError } from '../shared/errors.js';
 
 type DoctorPorts = {
   local(): { report: DoctorReport; conflicts: string[]; target: string | null };
@@ -144,7 +145,9 @@ export async function runDoctorCommand(args: string[], ports: DoctorPorts): Prom
           value.data.connection = probe;
           value.context.environment = probe.environment;
           if (!probe.passed) value.status = 'failed';
-        } catch {
+        } catch (error) {
+          if (error instanceof CliError && error.code === 'CLI_OFFLINE_NETWORK_BLOCKED')
+            throw error;
           value.status = 'failed';
           value.data.connection = {
             passed: false,

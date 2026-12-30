@@ -125,6 +125,7 @@ export type DatasetAction =
   | 'graph'
   | 'prepare'
   | 'calculate'
+  | 'preflight'
   | 'build-resulting-process'
   | 'result-group'
   | 'aggregate'
@@ -146,7 +147,13 @@ export type CanonicalDatasetAction = Exclude<DatasetAction, 'aggregate'>;
 export type DatasetOperation = (
   | {
       type: 'model';
-      action: 'graph' | 'build-resulting-process' | 'result-group' | 'prepare' | 'calculate';
+      action:
+        | 'graph'
+        | 'build-resulting-process'
+        | 'result-group'
+        | 'prepare'
+        | 'calculate'
+        | 'preflight';
     }
   | { type: 'source'; action: 'upload-attachments' }
   | { type: 'flow'; action: 'triage' }
@@ -218,6 +225,7 @@ export function actionsFor(type: DatasetType): DatasetAction[] {
       'result-group',
       'prepare',
       'calculate',
+      'preflight',
     );
   if (type === 'flow' || type === 'process') actions.push('identity-preflight', 'identity-verdict');
   if (type === 'flow') actions.push('triage');

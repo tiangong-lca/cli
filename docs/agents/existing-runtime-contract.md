@@ -14,8 +14,8 @@ checkPaths:
   - AGENTS.md
   - src/lib/**
 lastReviewedAt: 2026-12-30
-lastReviewedCommit: c8d6a21dbd48bec8f0f41dcc64ada64fbde4fa3e
-lastReviewedNote: 'CLI #634 scoped state-lock EEXIST retries to exclusive acquisition and hardened stale .reclaim cleanup with fd pinning and error propagation.'
+lastReviewedCommit: 5d9c8e2e594b1bd978866d85c84879c1ad92a610
+lastReviewedNote: 'Added global --offline hard guard (CLI_OFFLINE_NETWORK_BLOCKED), dataset model preflight, and stateless library commands backed by Node 24 node:sqlite (CLI #667).'
 ---
 
 # Existing runtime safeguards
@@ -65,6 +65,7 @@ Read-side exact-reference verification follows `docs/agents/exact-reference-inte
 - Release tagging is guarded in `.github/workflows/tag-release-from-merge.yml` so only the upstream repository can execute the merge-tag flow. Its detector runs under exact Node 24.19.0; it calls the reusable four-platform `.github/workflows/quality-gate.yml` only for a CLI release, every job asserts exact runtime platform/architecture, and `cli-v<version>` tag creation depends on all four. `.github/workflows/publish.yml` publishes from that tag and also supports `workflow_dispatch` for existing-tag recovery/backfill.
 - CLI package releases must go through a version-bump PR merged to upstream `main`; routine publication must not originate from a local workstation. The release-prep PR updates `package.json`; the sole root `pnpm-lock.yaml` remains frozen and unchanged unless an explicitly reviewed dependency change requires pnpm regeneration. Issue #230's only graph exception is exact dev-only `sigstore@5.0.0`; published runtime dependencies stay unchanged. Merge creates `cli-v<version>`, and GitHub Actions uses pinned `pnpm/setup` v3.2.0 plus native pnpm OIDC/provenance publication through Trusted Publishing.
 - Managed Node host context uses the explicit manifest protocol and one-use inherited IPC receiver. It retains the original trusted manifest and validates actual host/cache/cwd/executable state; task/env/ordinary argv values and cache receipts cannot replace its trust anchor. Host/application inputs are snapshotted before installation, cancellation ends new handshake admission, and leases remain until child/output closure. Product task/account authorization remains separate.
+- Global `--offline` guard (`src/commands/root-arguments.ts`, `src/cli-composition.ts`, `src/lib/transport/http.ts`) extracts `--offline` strictly before `--` and replaces `fetchImpl` with a fail-closed guard (`CLI_OFFLINE_NETWORK_BLOCKED`, exit code `69`) enforced before any HTTP or Supabase request (zero network calls). `dataset model preflight` (`src/adapters/model-calculation.ts`, `src/commands/dataset/model.ts`) delegates shell-free to `model_calculate --preflight` without creating Run directories and returns non-zero when `blocked`. Stateless `library` commands (`import`, `search`, `inspect`, `export-lci`, `pull-tiangong`) use Node 24 built-in `node:sqlite` (`DatabaseSync`, zero added dependencies) with dual FTS5 (`unicode61` + `trigram`) plus CJK `INSTR()` fallback, enforce per-library `allowExport` policy before writing `schemaVersion: 1, kind: "lci"` background artifacts, and restrict `pull-tiangong` to explicit `state_code=100` public processes while failing closed under `--offline`.
 - Coverage for `src/**/*.ts` is expected to stay at `100%` statements, branches, functions, and lines
 
 ## Hard Boundaries

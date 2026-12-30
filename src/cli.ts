@@ -1,7 +1,9 @@
 import { renderMainHelp, parseCommandLine } from './commands/root.js';
 import { composeCliDeps } from './cli-composition.js';
 import type { ResolvedCliDeps } from './cli-deps.js';
-import { normalizeRootArguments } from './commands/root-arguments.js';
+import { extractOfflineFlag, normalizeRootArguments } from './commands/root-arguments.js';
+import { runLibraryCommand } from './commands/library.js';
+import { createLibraryPorts } from './adapters/library.js';
 import { runDatasetCommand, runDatasetHelp } from './commands/dataset.js';
 import { createDatasetPorts } from './adapters/dataset.js';
 import { datasetTypes } from './application/dataset-types.js';
@@ -51,6 +53,7 @@ export type { CliDeps, CliResult } from './cli-deps.js';
 const ROOT_COMMANDS = [
   'setup',
   'calculation',
+  'library',
   'report',
   'doctor',
   'auth',
@@ -67,6 +70,7 @@ const ROOT_COMMANDS = [
 const CORE_HELP_COMMANDS = new Set([
   'setup',
   'calculation',
+  'library',
   'report',
   'doctor',
   'auth',
@@ -129,8 +133,9 @@ function unknownCommand(
 }
 
 export async function executeCli(argv: string[], input: CliDeps): Promise<CliResult> {
-  const deps = composeCliDeps(input);
-  argv = normalizeRootArguments(argv);
+  const { argv: strippedArgv, offline: argvOffline } = extractOfflineFlag(argv);
+  const deps = composeCliDeps({ ...input, offline: input.offline === true || argvOffline });
+  argv = normalizeRootArguments(strippedArgv);
   if (
     argv.includes('--json') &&
     argv.every((arg) => ['help', '--help', '-h', '--json'].includes(arg))
@@ -170,6 +175,15 @@ async function executeCore(argv: string[], deps: ResolvedCliDeps): Promise<CliRe
       return runSetupCommand(argv.slice(1), (request) => setupLocalModel(request, deps.env));
     if (argv[0] === 'calculation')
       return runCalculationCommand(argv.slice(1), readLocalCalculation);
+    if (argv[0] === 'library')
+      return await runLibraryCommand(
+        argv.slice(1),
+        createLibraryPorts({
+          env: deps.env,
+          fetchImpl: deps.fetchImpl,
+          convertLca: deps.runDatasetImportLcaConvertImpl,
+        }),
+      );
     if (argv[0] === 'review')
       return await runReviewCommand(argv.slice(1), reviewReader(deps.env, deps.fetchImpl), {
         capabilities: reviewCapabilities(deps.env, deps.fetchImpl),

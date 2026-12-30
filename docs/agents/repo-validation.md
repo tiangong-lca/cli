@@ -32,8 +32,8 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-30
-lastReviewedCommit: c8d6a21dbd48bec8f0f41dcc64ada64fbde4fa3e
-lastReviewedNote: 'Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows and added fail-closed exact-SHA release gate deduplication.'
+lastReviewedCommit: 5d9c8e2e594b1bd978866d85c84879c1ad92a610
+lastReviewedNote: 'Added global --offline hard guard (CLI_OFFLINE_NETWORK_BLOCKED), dataset model preflight, and stateless library commands backed by Node 24 node:sqlite (CLI #667).'
 related:
   - ../../AGENTS.md
   - ../../.docpact/config.yaml
@@ -181,7 +181,9 @@ The event SHA and workflow-definition SHA are separate facts (`github.sha` and `
 
 Git-backed test fixtures must clear inherited repository routing (`GIT_DIR`, `GIT_COMMON_DIR`, `GIT_WORK_TREE`, index/object paths and prefix) before running Git or release-shell commands in temporary repositories. Preserve scoped configuration/credential inputs. The release-context suite exercises a foreign Git hook environment and verifies its config, HEAD, index and files remain byte-identical. This isolation is required when the suite runs from the pre-push hook in a linked worktree.
 
-Local Model validation must cover editable input snapshots, dependency closure without automatic providers, aggregate backgrounds without double expansion, whole-process timeout/no retry, exclusive Run directories, compact artifact replies and normal method-specific sparse characterization. Setup must verify engine/cache before saving, preserve configuration on failure, avoid forwarding credentials and support read-only checks. Saved Run retrieval must join original axes and values without recalculation or online validation, preserve full output artifacts and reject corruption. Check the native result’s existing prepared-artifact digest before joining saved axes; changing an axis while retaining the model identity must fail. This integrity check is internal to generated Runs and adds no caller-maintained hash or dependency on current runtime configuration. Private real-background probes supplement synthetic numerical oracles; neither replaces native distribution qualification.
+Local Model validation must cover editable input snapshots, dependency closure without automatic providers, aggregate backgrounds without double expansion, `dataset model preflight` (`test/model-preflight.test.ts`: `ready` with `unmatchedByMethod`, `blocked` with non-zero exit and zero Run directories created, invalid inputs, and engine/protocol failures), whole-process timeout/no retry, exclusive Run directories, compact artifact replies and normal method-specific sparse characterization. Setup must verify engine/cache before saving, preserve configuration on failure, avoid forwarding credentials and support read-only checks. Saved Run retrieval must join original axes and values without recalculation or online validation, preserve full output artifacts and reject corruption. Check the native result’s existing prepared-artifact digest before joining saved axes; changing an axis while retaining the model identity must fail. This integrity check is internal to generated Runs and adds no caller-maintained hash or dependency on current runtime configuration. Private real-background probes supplement synthetic numerical oracles; neither replaces native distribution qualification.
+
+Global `--offline` and stateless `library` regressions (`test/offline-guard.test.ts`, `test/library.test.ts`, `test/library-store.test.ts`) verify that `--offline` strips only before `--`, allows offline commands, and fails closed with `CLI_OFFLINE_NETWORK_BLOCKED` (exit `69`) and zero `fetch` calls across `library pull-tiangong`, remote `dataset` reads, `doctor --online`, and direct HTTP helpers; and that `library import|search|inspect|export-lci|pull-tiangong` maintain SQLite WAL/FTS5 (`unicode61` + `trigram` + 1–2 char CJK `INSTR()` fallback) search, license-gated `export-lci` (`LIBRARY_EXPORT_FORBIDDEN`, duplicate elementary exchange aggregation, non-elementary filtering, `prepareModel` compatibility), and clean `DatabaseSync` handle teardown.
 
 ## Local HTML report qualification
 
