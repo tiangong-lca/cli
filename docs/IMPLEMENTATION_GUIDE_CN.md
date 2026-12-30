@@ -22,7 +22,7 @@ checkPaths:
   - src/**
   - test/**
 lastReviewedAt: 2026-12-30
-lastReviewedCommit: 71abb3e39a382dfaed3142a05aa86180be568984
+lastReviewedCommit: c8d6a21dbd48bec8f0f41dcc64ada64fbde4fa3e
 lastReviewedNote: 'Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows and added fail-closed exact-SHA release gate deduplication.'
 related:
   - ../AGENTS.md

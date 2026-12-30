@@ -416,6 +416,18 @@ test('version and import handshakes accept compatible patches and reject drift',
     'version',
   );
   assert.equal(__testInternals.readCompatibleVersion(validVersion), '0.2.0');
+  const validVersion03 = __testInternals.parseOperationReport(
+    JSON.stringify(
+      operationReport('version', {
+        summary: {
+          binary_version: '0.3.10',
+          operation_report_schema: 'tidas.operation-report.v1',
+        },
+      }),
+    ),
+    'version',
+  );
+  assert.equal(__testInternals.readCompatibleVersion(validVersion03), '0.3.10');
 
   for (const mutation of [
     { status: 'failed' },
@@ -428,10 +440,22 @@ test('version and import handshakes accept compatible patches and reject drift',
         operation_report_schema: 'tidas.operation-report.v1',
       },
     },
+    {
+      summary: {
+        binary_version: '0.4.0',
+        operation_report_schema: 'tidas.operation-report.v1',
+      },
+    },
+    {
+      summary: {
+        binary_version: '0.3.10-rc.1',
+        operation_report_schema: 'tidas.operation-report.v1',
+      },
+    },
     { summary: { operation_report_schema: 'tidas.operation-report.v1' } },
   ]) {
     const report = { ...validVersion, ...mutation } as never;
-    assert.throws(() => __testInternals.readCompatibleVersion(report), /0\.2\.x/u);
+    assert.throws(() => __testInternals.readCompatibleVersion(report), /0\.2\.x or 0\.3\.x/u);
   }
 
   const successfulImport = __testInternals.parseOperationReport(

@@ -40,7 +40,7 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-30
-lastReviewedCommit: 383c16568237ea58fc3727395a55b82d1059f5f4
+lastReviewedCommit: c8d6a21dbd48bec8f0f41dcc64ada64fbde4fa3e
 lastReviewedNote: 'Replaced cargo install docpact with verified prebuilt 0.1.9 across workflows and added fail-closed exact-SHA release gate deduplication.'
 related:
   - .docpact/config.yaml
