@@ -9,6 +9,7 @@ import { createDatasetPorts } from '../src/adapters/dataset.js';
 import { runDatasetCommand } from '../src/commands/dataset.js';
 import { help } from '../src/commands/dataset/help.js';
 import { executeCli } from '../src/cli.js';
+import { shellArgument } from '../src/shared/command-continuation.js';
 import type { FetchLike } from '../src/lib/transport/http.js';
 
 const noNetwork: FetchLike = async () => {
@@ -214,16 +215,24 @@ test('dataset model preflight command surfaces ready, blocked, help, and invalid
   assert.equal(unconfigured.exitCode, 1);
   assert.equal(JSON.parse(unconfigured.stdout).error.code, 'MODEL_RUNTIME_NOT_CONFIGURED');
 
-  // Ready via mocked operations port.
+  // Ready via mocked operations port (explicit runtime flags + spaces + --offline preserved in Next continuation).
+  const spacedDir = path.join(dir, 'my study dir');
+  mkdirSync(spacedDir, { recursive: true });
+  const spacedInput = path.join(spacedDir, 'my input.json');
+  writeFileSync(spacedInput, JSON.stringify({ schemaVersion: 'lca.model-input.v1' }));
+  const spacedEngine = path.join(spacedDir, 'my engine', 'model_calculate');
+  const spacedCache = path.join(spacedDir, 'lcia cache');
   ports.operations = async (op) => {
     assert.equal(op.type, 'model');
     assert.equal(op.action, 'preflight');
+    assert.equal(op.request.engine, spacedEngine);
+    assert.equal(op.request.staticCache, spacedCache);
     assert.equal(op.request.timeoutMs, 3000);
     assert.equal(op.request.maxInputBytes, 1024);
     return {
       ...JSON.parse(makeReadyStdout()),
       execution: 'local',
-      inputPath: inputFile,
+      inputPath: spacedInput,
       runDirectoryCreated: false,
     };
   };
@@ -232,9 +241,11 @@ test('dataset model preflight command surfaces ready, blocked, help, and invalid
       'model',
       'preflight',
       '--input',
-      inputFile,
+      spacedInput,
+      '--engine',
+      spacedEngine,
       '--static-cache',
-      dir,
+      spacedCache,
       '--timeout-ms',
       '3000',
       '--max-input-bytes',
@@ -242,6 +253,8 @@ test('dataset model preflight command surfaces ready, blocked, help, and invalid
       '--json',
     ],
     ports,
+    undefined,
+    true,
   );
   assert.equal(readyRes.exitCode, 0);
   const readyBody = JSON.parse(readyRes.stdout);
@@ -249,7 +262,34 @@ test('dataset model preflight command surfaces ready, blocked, help, and invalid
   assert.equal(readyBody.outcome, 'preflight_ready');
   assert.equal(readyBody.completeness.runDirectoryCreated, false);
   assert.equal(readyBody.data.report.unmatchedByMethod.length, 1);
-  assert.ok(readyBody.nextActions[0].command.includes('dataset model calculate'));
+  const nextCommand: string = readyBody.nextActions[0].command;
+  assert.equal(
+    nextCommand,
+    `tiangong-lca --offline dataset model calculate --file ${shellArgument(spacedInput)} --engine ${shellArgument(spacedEngine)} --static-cache ${shellArgument(spacedCache)} --timeout-ms ${shellArgument('3000')} --output-dir run-1 --json`,
+  );
+  assert.equal(nextCommand.includes('--max-input-bytes'), false);
+
+  // Ready with minimal flags omits optional flags and --offline from Next continuation.
+  ports.operations = async (op) => {
+    assert.equal(op.request.engine, undefined);
+    assert.equal(op.request.staticCache, undefined);
+    assert.equal(op.request.timeoutMs, undefined);
+    return {
+      ...JSON.parse(makeReadyStdout()),
+      execution: 'local',
+      inputPath: inputFile,
+      runDirectoryCreated: false,
+    };
+  };
+  const minimalReady = await runDatasetCommand(
+    ['model', 'preflight', '--input', inputFile, '--json'],
+    ports,
+  );
+  assert.equal(minimalReady.exitCode, 0);
+  assert.equal(
+    JSON.parse(minimalReady.stdout).nextActions[0].command,
+    `tiangong-lca dataset model calculate --file ${shellArgument(inputFile)} --output-dir run-1 --json`,
+  );
 
   // Blocked via mocked operations port returns non-zero exit code 1.
   ports.operations = async () => ({

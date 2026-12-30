@@ -193,7 +193,12 @@ async function executeCore(argv: string[], deps: ResolvedCliDeps): Promise<CliRe
         materials: reviewMaterials(deps.env, deps.fetchImpl),
       });
     if (argv[0] === 'dataset' && datasetTypes.includes(argv[1] as (typeof datasetTypes)[number])) {
-      return await runDatasetCommand(argv.slice(1), createDatasetPorts(deps.env, deps.fetchImpl));
+      return await runDatasetCommand(
+        argv.slice(1),
+        createDatasetPorts(deps.env, deps.fetchImpl),
+        undefined,
+        deps.offline,
+      );
     }
     if (
       argv[0] === 'dataset' &&

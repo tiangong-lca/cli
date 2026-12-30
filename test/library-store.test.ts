@@ -1,15 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { executeCli, type CliDeps } from '../src/cli.js';
 import {
   buildLibraryLciArtifact,
+  inspectLibraryProcess,
   loadTidasFlowContext,
   loadTidasProcessesFromDir,
   parseTidasProcessDocument,
   searchLibraryProcesses,
+  UNRESOLVED_FLOW_TYPE,
   upsertLibraryProcesses,
 } from '../src/lib/library/store.js';
 import { createLibraryPorts } from '../src/adapters/library.js';
@@ -150,6 +153,9 @@ test('library store edge cases, error paths, help, and suggestions maintain full
   });
   assert.equal(namelessProcess.name, 'nameless-proc');
   assert.equal(namelessProcess.exchanges[0]!.internalId, '');
+  assert.equal(namelessProcess.exchanges[0]!.flowType, UNRESOLVED_FLOW_TYPE);
+  assert.equal(namelessProcess.exchanges[0]!.meanAmount, null);
+  assert.equal(namelessProcess.exchanges[0]!.resultingAmount, null);
 
   const noFpTidas = path.join(root, 'no-fp-tidas');
   mkdirSync(path.join(noFpTidas, 'flows'), { recursive: true });
@@ -164,7 +170,9 @@ test('library store edge cases, error paths, help, and suggestions maintain full
       },
     }),
   );
-  assert.equal(loadTidasFlowContext(noFpTidas).get(`${FLOW_ID}@01.00.000`)?.unitName, '');
+  const noFpFlow = loadTidasFlowContext(noFpTidas).get(`${FLOW_ID}@01.00.000`);
+  assert.equal(noFpFlow?.unitName, '');
+  assert.equal(noFpFlow?.flowType, UNRESOLVED_FLOW_TYPE);
 
   const emptyTidas = path.join(root, 'empty-tidas');
   mkdirSync(path.join(emptyTidas, 'processes'), { recursive: true });
@@ -224,11 +232,11 @@ test('library store edge cases, error paths, help, and suggestions maintain full
             direction: 'Output',
             meanAmount: 1,
             resultingAmount: 1,
-            unitName: '',
-            flowPropertyId: '',
-            flowPropertyVersion: '',
-            unitGroupId: '',
-            unitGroupVersion: '',
+            unitName: 'kg',
+            flowPropertyId: 'fp-mass',
+            flowPropertyVersion: '01.00.000',
+            unitGroupId: 'ug-mass',
+            unitGroupVersion: '01.00.000',
             unitInternalId: '0',
             location: '',
             isReference: true,
@@ -242,18 +250,233 @@ test('library store edge cases, error paths, help, and suggestions maintain full
             direction: 'Output',
             meanAmount: 0.5,
             resultingAmount: null,
-            unitName: '',
-            flowPropertyId: '',
-            flowPropertyVersion: '',
-            unitGroupId: '',
-            unitGroupVersion: '',
+            unitName: 'kg',
+            flowPropertyId: 'fp-mass',
+            flowPropertyVersion: '01.00.000',
+            unitGroupId: 'ug-mass',
+            unitGroupVersion: '01.00.000',
             unitInternalId: '0',
             location: '',
             isReference: false,
           },
         ],
       },
+      {
+        ...emptyProcess,
+        processId: 'upr-proc',
+        typeOfDataset: 'Unit process, single operation',
+        exchanges: [
+          {
+            internalId: '1',
+            flowId: FLOW_ID,
+            flowVersion: '01.00.000',
+            flowName: 'Prod',
+            flowType: 'Product flow',
+            direction: 'Output',
+            meanAmount: 1,
+            resultingAmount: 1,
+            unitName: 'kg',
+            flowPropertyId: 'fp-mass',
+            flowPropertyVersion: '01.00.000',
+            unitGroupId: 'ug-mass',
+            unitGroupVersion: '01.00.000',
+            unitInternalId: '0',
+            location: 'CN',
+            isReference: true,
+          },
+          {
+            internalId: '2',
+            flowId: '33333333-3333-4333-8333-333333333333',
+            flowVersion: '01.00.000',
+            flowName: 'Steel input',
+            flowType: 'Product flow',
+            direction: 'Input',
+            meanAmount: 0.2,
+            resultingAmount: 0.2,
+            unitName: 'kg',
+            flowPropertyId: 'fp-mass',
+            flowPropertyVersion: '01.00.000',
+            unitGroupId: 'ug-mass',
+            unitGroupVersion: '01.00.000',
+            unitInternalId: '0',
+            location: 'CN',
+            isReference: false,
+          },
+        ],
+      },
+      {
+        ...emptyProcess,
+        processId: 'ref-missing-unit',
+        typeOfDataset: 'LCI',
+        exchanges: [
+          {
+            internalId: '1',
+            flowId: FLOW_ID,
+            flowVersion: '01.00.000',
+            flowName: 'Prod',
+            flowType: 'Product flow',
+            direction: 'Output',
+            meanAmount: 1,
+            resultingAmount: 1,
+            unitName: '',
+            flowPropertyId: '',
+            flowPropertyVersion: '',
+            unitGroupId: '',
+            unitGroupVersion: '',
+            unitInternalId: '0',
+            location: 'CN',
+            isReference: true,
+          },
+        ],
+      },
+      {
+        ...emptyProcess,
+        processId: 'elem-missing-amount',
+        typeOfDataset: 'LCI',
+        exchanges: [
+          {
+            internalId: '1',
+            flowId: FLOW_ID,
+            flowVersion: '01.00.000',
+            flowName: 'Prod',
+            flowType: 'Product flow',
+            direction: 'Output',
+            meanAmount: 1,
+            resultingAmount: 1,
+            unitName: 'kg',
+            flowPropertyId: 'fp-mass',
+            flowPropertyVersion: '01.00.000',
+            unitGroupId: 'ug-mass',
+            unitGroupVersion: '01.00.000',
+            unitInternalId: '0',
+            location: 'CN',
+            isReference: true,
+          },
+          {
+            internalId: '2',
+            flowId: '22222222-2222-4222-8222-222222222222',
+            flowVersion: '01.00.000',
+            flowName: 'CO2',
+            flowType: 'Elementary flow',
+            direction: 'Output',
+            meanAmount: null,
+            resultingAmount: null,
+            unitName: 'kg',
+            flowPropertyId: 'fp-mass',
+            flowPropertyVersion: '01.00.000',
+            unitGroupId: 'ug-mass',
+            unitGroupVersion: '01.00.000',
+            unitInternalId: '0',
+            location: 'CN',
+            isReference: false,
+          },
+        ],
+      },
+      {
+        ...emptyProcess,
+        processId: 'elem-missing-unit',
+        typeOfDataset: 'LCI',
+        exchanges: [
+          {
+            internalId: '1',
+            flowId: FLOW_ID,
+            flowVersion: '01.00.000',
+            flowName: 'Prod',
+            flowType: 'Product flow',
+            direction: 'Output',
+            meanAmount: 1,
+            resultingAmount: 1,
+            unitName: 'kg',
+            flowPropertyId: 'fp-mass',
+            flowPropertyVersion: '01.00.000',
+            unitGroupId: 'ug-mass',
+            unitGroupVersion: '01.00.000',
+            unitInternalId: '0',
+            location: 'CN',
+            isReference: true,
+          },
+          {
+            internalId: '2',
+            flowId: '22222222-2222-4222-8222-222222222222',
+            flowVersion: '01.00.000',
+            flowName: 'CO2',
+            flowType: 'Elementary flow',
+            direction: 'Output',
+            meanAmount: 0.5,
+            resultingAmount: 0.5,
+            unitName: '',
+            flowPropertyId: '',
+            flowPropertyVersion: '',
+            unitGroupId: '',
+            unitGroupVersion: '',
+            unitInternalId: '0',
+            location: 'CN',
+            isReference: false,
+          },
+        ],
+      },
+      {
+        ...emptyProcess,
+        processId: 'legacy-blank-flowtype',
+        typeOfDataset: 'LCI result',
+        exchanges: [
+          {
+            internalId: '1',
+            flowId: FLOW_ID,
+            flowVersion: '01.00.000',
+            flowName: 'Prod',
+            flowType: 'Product flow',
+            direction: 'Output',
+            meanAmount: 1,
+            resultingAmount: 1,
+            unitName: 'kg',
+            flowPropertyId: 'fp-mass',
+            flowPropertyVersion: '01.00.000',
+            unitGroupId: 'ug-mass',
+            unitGroupVersion: '01.00.000',
+            unitInternalId: '0',
+            location: 'CN',
+            isReference: true,
+          },
+          {
+            internalId: '2',
+            flowId: '22222222-2222-4222-8222-222222222222',
+            flowVersion: '01.00.000',
+            flowName: 'Unknown flow',
+            flowType: '',
+            direction: 'Output',
+            meanAmount: 0.5,
+            resultingAmount: 0.5,
+            unitName: 'kg',
+            flowPropertyId: 'fp-mass',
+            flowPropertyVersion: '01.00.000',
+            unitGroupId: 'ug-mass',
+            unitGroupVersion: '01.00.000',
+            unitInternalId: '0',
+            location: 'CN',
+            isReference: false,
+          },
+        ],
+      },
     ],
+  );
+  // Simulate a pre-fix SQLite row with blank flow_type to prove fail-closed normalization.
+  const rawDb = new DatabaseSync(path.join(invalidRefLib, 'library.sqlite'));
+  try {
+    rawDb
+      .prepare(
+        `UPDATE exchanges SET flow_type = '' WHERE process_rowid = (
+           SELECT rowid FROM processes WHERE process_id = 'legacy-blank-flowtype'
+         ) AND is_reference = 0`,
+      )
+      .run();
+  } finally {
+    rawDb.close();
+  }
+  assert.equal(
+    inspectLibraryProcess(invalidRefLib, { processId: 'legacy-blank-flowtype' }).exchanges[1]!
+      .flowType,
+    UNRESOLVED_FLOW_TYPE,
   );
   assert.equal(
     searchLibraryProcesses(invalidRefLib, { query: 'English', limit: 10 }).some(
@@ -262,6 +485,7 @@ test('library store edge cases, error paths, help, and suggestions maintain full
     true,
   );
   const noLocExport = buildLibraryLciArtifact(invalidRefLib, { processId: 'no-loc-proc' });
+  assert.equal(noLocExport.artifact.complete, true);
   assert.equal(
     (
       (noLocExport.artifact.data as Record<string, unknown>).items as Array<{
@@ -278,6 +502,29 @@ test('library store edge cases, error paths, help, and suggestions maintain full
     () => buildLibraryLciArtifact(invalidRefLib, { processId: 'zero-ref' }),
     /lacks a single valid non-zero reference exchange/u,
   );
+  assert.throws(
+    () => buildLibraryLciArtifact(invalidRefLib, { processId: 'upr-proc' }),
+    (error: unknown) =>
+      error instanceof Error &&
+      'code' in error &&
+      error.code === 'LIBRARY_UPR_REQUIRES_SOLVE' &&
+      /model_calculate --library-compile/u.test(error.message),
+  );
+  for (const incompleteId of [
+    'ref-missing-unit',
+    'elem-missing-amount',
+    'elem-missing-unit',
+    'legacy-blank-flowtype',
+  ]) {
+    assert.throws(
+      () => buildLibraryLciArtifact(invalidRefLib, { processId: incompleteId }),
+      (error: unknown) =>
+        error instanceof Error &&
+        'code' in error &&
+        error.code === 'LIBRARY_LCI_INCOMPLETE_EXCHANGES',
+      incompleteId,
+    );
+  }
 
   const absentDir = path.join(root, 'absent-lib');
   for (const args of [
@@ -378,10 +625,30 @@ test('library store edge cases, error paths, help, and suggestions maintain full
     fetchImpl: async (input) => {
       const url = String(input);
       if (isSupabaseAuthTokenUrl(url)) return makeSupabaseAuthResponse();
-      return new Response(
-        JSON.stringify([{ id: PROC_ID, version: '01.00.000', json: makeMinimalProcess() }]),
-        { headers: { 'content-type': 'application/json' } },
-      );
+      if (url.includes('/processes')) {
+        return new Response(
+          JSON.stringify([
+            {
+              id: PROC_ID,
+              version: '01.00.000',
+              json: {
+                ...makeMinimalProcess(),
+                processDataSet: {
+                  ...makeMinimalProcess().processDataSet,
+                  exchanges: {
+                    exchange: [
+                      makeMinimalProcess().processDataSet.exchanges.exchange,
+                      { '@dataSetInternalID': '2', exchangeDirection: 'Output' },
+                    ],
+                  },
+                },
+              },
+            },
+          ]),
+          { headers: { 'content-type': 'application/json' } },
+        );
+      }
+      return new Response(JSON.stringify([]), { headers: { 'content-type': 'application/json' } });
     },
     convertLca: async () => {
       throw new Error('unused');

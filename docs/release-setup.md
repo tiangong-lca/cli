@@ -25,7 +25,7 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2026-12-30
-lastReviewedCommit: 5d9c8e2e594b1bd978866d85c84879c1ad92a610
+lastReviewedCommit: 7ce4a06dcb3ac6aac2327a104024ae826ba42c07
 lastReviewedNote: 'Added global --offline hard guard (CLI_OFFLINE_NETWORK_BLOCKED), dataset model preflight, and stateless library commands backed by Node 24 node:sqlite (CLI #667).'
 related:
   - ../AGENTS.md

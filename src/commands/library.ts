@@ -50,7 +50,7 @@ function helpManifest(action?: LibraryAction) {
         : action === 'import'
           ? 'Converts external LCA sources via native tidas and indexes TIDAS processes into <library-dir>/library.sqlite and manifest.json.'
           : action === 'export-lci'
-            ? 'Reads one indexed process from <library-dir>/library.sqlite and writes a complete schemaVersion: 1 LCI artifact for local model_calculate backgrounds; blocked unless the library allows export.'
+            ? 'Reads one indexed process from <library-dir>/library.sqlite and writes a complete schemaVersion: 1 LCI artifact for local model_calculate backgrounds; requires allowExport, LCI qualification (or no unexpanded technosphere exchanges), and complete resolved elementary flow types, finite amounts, and unit identities.'
             : 'Strictly offline local SQLite library query over <library-dir>/library.sqlite.',
     examples: action ? [examples[action]] : Object.values(examples),
   };

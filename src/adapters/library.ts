@@ -7,6 +7,8 @@ import type {
 } from '../lib/dataset/import-lca.js';
 import {
   buildLibraryLciArtifact,
+  buildTidasFlowContext,
+  extractFlowPropertyUnitGroupRef,
   inspectLibraryProcess,
   loadTidasProcessesFromDir,
   parseTidasProcessDocument,
@@ -206,7 +208,7 @@ export function createLibraryPorts(deps: {
     async pullTiangongLibrary(input) {
       assertOnlineFetch(deps.fetchImpl);
       const readDataset = datasetReader(deps.env, deps.fetchImpl);
-      const parsedProcesses: IndexedProcess[] = [];
+      const fetchedContents: Array<Record<string, unknown>> = [];
       const fetchedProcesses: Array<{ id: string; version: string }> = [];
       let environment = '';
 
@@ -227,9 +229,53 @@ export function createLibraryPorts(deps: {
           );
         }
         const record = page.records[0]!;
-        parsedProcesses.push(parseTidasProcessDocument(record.content));
+        fetchedContents.push(record.content);
         fetchedProcesses.push({ id: record.id, version: record.version });
       }
+
+      const fetchPublicExact = async (
+        type: 'flow' | 'flowproperty' | 'unitgroup',
+        refs: Iterable<{ id: string; version: string }>,
+      ): Promise<Array<Record<string, unknown>>> => {
+        const docs: Array<Record<string, unknown>> = [];
+        const seen = new Set<string>();
+        for (const ref of refs) {
+          if (!ref.id || !ref.version) continue;
+          const key = `${ref.id}@${ref.version}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const page = await readDataset(type, {
+            id: ref.id,
+            version: ref.version,
+            state: 100,
+            limit: 1,
+            offset: 0,
+            includeContent: true,
+          });
+          if (page.records.length === 1) docs.push(page.records[0]!.content);
+        }
+        return docs;
+      };
+
+      const flowRefs = fetchedContents.flatMap((content) =>
+        parseTidasProcessDocument(content).exchanges.map((exchange) => ({
+          id: exchange.flowId,
+          version: exchange.flowVersion,
+        })),
+      );
+      const flows = await fetchPublicExact('flow', flowRefs);
+      const flowPropertyRefs = [
+        ...buildTidasFlowContext({ flows, flowProperties: [], unitGroups: [] }).values(),
+      ].map((ctx) => ({ id: ctx.flowPropertyId, version: ctx.flowPropertyVersion }));
+      const flowProperties = await fetchPublicExact('flowproperty', flowPropertyRefs);
+      const unitGroupRefs = flowProperties
+        .map(extractFlowPropertyUnitGroupRef)
+        .filter((ref): ref is { id: string; version: string } => ref !== null);
+      const unitGroups = await fetchPublicExact('unitgroup', unitGroupRefs);
+      const flowContext = buildTidasFlowContext({ flows, flowProperties, unitGroups });
+      const parsedProcesses: IndexedProcess[] = fetchedContents.map((content) =>
+        parseTidasProcessDocument(content, flowContext),
+      );
 
       try {
         const indexed = upsertLibraryProcesses(

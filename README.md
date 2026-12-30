@@ -14,7 +14,7 @@ checkPaths:
   - README.md
   - src/commands/**
 lastReviewedAt: 2026-12-30
-lastReviewedCommit: 5d9c8e2e594b1bd978866d85c84879c1ad92a610
+lastReviewedCommit: 7ce4a06dcb3ac6aac2327a104024ae826ba42c07
 lastReviewedNote: 'Added global --offline hard guard (CLI_OFFLINE_NETWORK_BLOCKED), dataset model preflight, and stateless library commands backed by Node 24 node:sqlite (CLI #667).'
 ---
 
@@ -39,7 +39,7 @@ tiangong-lca --help --json
 | 范围 | 当前状态 |
 | --- | --- |
 | 环境与认证 | `doctor` 提供本地诊断及显式在线健康检查；Auth 返回统一上下文，并保留原始身份/会话回执。全局 `--offline` 开关在所有远端 HTTP/Supabase 请求前失败关闭（`CLI_OFFLINE_NETWORK_BLOCKED`，退出码 69，零网络调用）。`runtime` 保留独立运行协议。 |
-| 本地背景库（`library`） | 无状态本地 SQLite（Node 24 内置 `node:sqlite`，双 FTS5 `unicode61` + `trigram` 与 1–2 字 CJK 回退）命令组：`library import`（调用 Rust `tidas import` 并写入 `library.sqlite` 与 `manifest.json`，记录许可与 `allowExport`）、`library search`、`library inspect`、`library export-lci`（按许可门控导出 `schemaVersion: 1, kind: "lci"` 背景输入）及 `library pull-tiangong`（拉取显式公开过程，`--offline` 下失败关闭）。 |
+| 本地背景库（`library`） | 无状态本地 SQLite（Node 24 内置 `node:sqlite`，双 FTS5 `unicode61` + `trigram` 与 1–2 字 CJK 回退）命令组：`library import`（调用 Rust `tidas import` 并写入 `library.sqlite` 与 `manifest.json`，记录许可与 `allowExport`）、`library search`、`library inspect`、`library export-lci`（按许可、LCI 聚合资格及完整已解析基本流/有限数值/单位身份失败关闭导出 `schemaVersion: 1, kind: "lci"` 背景输入，普通 UPR 须先由 `model_calculate` 求解）及 `library pull-tiangong`（拉取显式公开过程并按可用性解析公开 Flow/单位元数据，未解析流显式标记为 `Unresolved`，`--offline` 下失败关闭）。 |
 | Dataset 查询与内容处理 | 八种对象按能力表提供类型入口；包含契约、精确读取、分页、引用清单、校验、离线 Source 引用比较（`dataset source compare`）、离线结构化清单诊断（`dataset process\|flow triage` 及 `validate --inventory-triage`）、离线基本流角色与方向冲突校验（`dataset process check-elementary-directions` 及 `validate --elementary-directions`）、Product/Waste Flow 与 Process 的内容绑定身份前检/裁决（`identity-preflight` / `identity-verdict`）及可编辑对象的本地处理。 |
 | Dataset 写入与 Review | 适配现有业务服务：七类对象（`flow`/`process`/`model`/`source`/`contact`/`flowproperty`/`unitgroup`）支持分离的 `create`/`save` 与（除 `model` 外的）草稿 `delete`；`lciamethod` 保持只读；五类可审核对象支持关联审核提交、服务端能力发现（`review capabilities`）、对齐 Web `v6` 队列的只读列表（`review list --role ... --queue ...`）、审核闭包与审稿人脱敏负载查询（`review package` / `review workload`）、受修订号与待审状态保护的草稿保存（`review draft save`）以及保留兼容的 `review comment` / `review decide`。服务边界见下文。 |
 | Model 结果生成 | `build-resulting-process` 为主命令，`aggregate` 为同实现别名；显式输入生成候选，不自动写入。 |
