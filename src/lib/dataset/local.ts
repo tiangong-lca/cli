@@ -1,9 +1,12 @@
 import { isRecord, firstNonEmpty, datasetRoot } from './json.js';
 export { isRecord, cloneJson, trimToken, firstNonEmpty, datasetRoot } from './json.js';
-import { existsSync, readFileSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readSync } from 'node:fs';
 import path from 'node:path';
+import { StringDecoder } from 'node:string_decoder';
 import { CliError } from '../../shared/errors.js';
 import { readJsonInput } from '../platform/io.js';
+
+const STREAM_CHUNK_BYTES = 64 * 1024;
 
 export type JsonObject = Record<string, unknown>;
 
@@ -19,7 +22,33 @@ export type DatasetRowInput = {
   version: string | null;
 };
 
-function readJsonLinesInput(inputPath: string): JsonObject[] {
+function parseJsonLineRow(line: string, resolved: string, index: number): JsonObject {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(line);
+  } catch (error) {
+    throw new CliError(`Input file contains invalid JSONL at line ${index + 1}: ${resolved}`, {
+      code: 'INPUT_INVALID_JSONL',
+      exitCode: 2,
+      details: String(error),
+    });
+  }
+  if (!isRecord(parsed)) {
+    throw new CliError(
+      `Expected JSON object rows in JSONL input: ${resolved} (line ${index + 1})`,
+      {
+        code: 'INPUT_INVALID_JSONL_ROW',
+        exitCode: 2,
+      },
+    );
+  }
+  return parsed;
+}
+
+function forEachJsonLineRow(
+  inputPath: string,
+  onRow: (row: JsonObject, index: number) => void,
+): number {
   const resolved = path.resolve(inputPath);
   if (!existsSync(resolved)) {
     throw new CliError(`Input file not found: ${resolved}`, {
@@ -27,33 +56,45 @@ function readJsonLinesInput(inputPath: string): JsonObject[] {
       exitCode: 2,
     });
   }
+  const fd = openSync(resolved, 'r');
+  const buffer = Buffer.allocUnsafe(STREAM_CHUNK_BYTES);
+  const decoder = new StringDecoder('utf8');
+  let remainder = '';
+  let rowIndex = 0;
 
-  return readFileSync(resolved, 'utf8')
-    .split(/\r?\n/u)
-    .map((line) => line.trim())
-    .filter(Boolean)
-    .map((line, index) => {
-      let parsed: unknown;
-      try {
-        parsed = JSON.parse(line);
-      } catch (error) {
-        throw new CliError(`Input file contains invalid JSONL at line ${index + 1}: ${resolved}`, {
-          code: 'INPUT_INVALID_JSONL',
-          exitCode: 2,
-          details: String(error),
-        });
+  const visitLine = (rawLine: string): void => {
+    const trimmed = rawLine.trim();
+    if (!trimmed) {
+      return;
+    }
+    onRow(parseJsonLineRow(trimmed, resolved, rowIndex), rowIndex);
+    rowIndex += 1;
+  };
+
+  try {
+    while (true) {
+      const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
+      if (bytesRead === 0) {
+        break;
       }
-      if (!isRecord(parsed)) {
-        throw new CliError(
-          `Expected JSON object rows in JSONL input: ${resolved} (line ${index + 1})`,
-          {
-            code: 'INPUT_INVALID_JSONL_ROW',
-            exitCode: 2,
-          },
-        );
+      const chunk = remainder + decoder.write(buffer.subarray(0, bytesRead));
+      let start = 0;
+      let newlineIndex = chunk.indexOf('\n');
+      while (newlineIndex !== -1) {
+        visitLine(chunk.slice(start, newlineIndex));
+        start = newlineIndex + 1;
+        newlineIndex = chunk.indexOf('\n', start);
       }
-      return parsed;
-    });
+      remainder = chunk.slice(start);
+    }
+    const trailing = remainder + decoder.end();
+    if (trailing) {
+      visitLine(trailing);
+    }
+    return rowIndex;
+  } finally {
+    closeSync(fd);
+  }
 }
 
 function normalizeStructuredRows(value: unknown, inputPath: string): JsonObject[] {
@@ -73,7 +114,11 @@ function normalizeStructuredRows(value: unknown, inputPath: string): JsonObject[
   });
 }
 
-export function readDatasetRowsInput(inputPath: string, rawInput?: unknown): JsonObject[] {
+export function forEachDatasetRowInput(
+  inputPath: string,
+  onRow: (row: JsonObject, index: number) => void,
+  rawInput?: unknown,
+): number {
   if (!inputPath) {
     throw new CliError('Missing required --input value.', {
       code: 'DATASET_INPUT_REQUIRED',
@@ -82,13 +127,30 @@ export function readDatasetRowsInput(inputPath: string, rawInput?: unknown): Jso
   }
 
   if (rawInput !== undefined) {
-    return normalizeStructuredRows(rawInput, inputPath);
+    const rows = normalizeStructuredRows(rawInput, inputPath);
+    rows.forEach((row, index) => onRow(row, index));
+    return rows.length;
   }
 
   const resolved = path.resolve(inputPath);
-  return resolved.toLowerCase().endsWith('.jsonl')
-    ? readJsonLinesInput(resolved)
-    : normalizeStructuredRows(readJsonInput(resolved), resolved);
+  if (resolved.toLowerCase().endsWith('.jsonl')) {
+    return forEachJsonLineRow(resolved, onRow);
+  }
+  const rows = normalizeStructuredRows(readJsonInput(resolved), resolved);
+  rows.forEach((row, index) => onRow(row, index));
+  return rows.length;
+}
+
+export function readDatasetRowsInput(inputPath: string, rawInput?: unknown): JsonObject[] {
+  const rows: JsonObject[] = [];
+  forEachDatasetRowInput(
+    inputPath,
+    (row) => {
+      rows.push(row);
+    },
+    rawInput,
+  );
+  return rows;
 }
 
 export function detectDatasetKind(value: JsonObject): DatasetKind | null {

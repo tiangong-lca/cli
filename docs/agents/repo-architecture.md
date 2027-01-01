@@ -31,8 +31,8 @@ checkPaths:
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
 lastReviewedAt: 2027-01-02
-lastReviewedCommit: d1bc0f44312b11f263dc3c96ca89665f3a02bc7b
-lastReviewedNote: 'Lazy-load CLI command and heavy SDK/Supabase adapters on demand via src/shared/lazy-import.ts (CLI #671).'
+lastReviewedCommit: 88bd7d88d11da80ce186593c63e43b954f97495d
+lastReviewedNote: 'Stream JSONL inputs via 64 KiB Buffer/StringDecoder in src/lib/dataset/local.ts for read-only classification audit and process admit (CLI #673).'
 related:
   - ../../AGENTS.md
   - ../../.docpact/config.yaml
