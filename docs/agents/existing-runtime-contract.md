@@ -14,8 +14,8 @@ checkPaths:
   - AGENTS.md
   - src/lib/**
 lastReviewedAt: 2027-01-02
-lastReviewedCommit: 88bd7d88d11da80ce186593c63e43b954f97495d
-lastReviewedNote: 'Stream JSONL inputs via 64 KiB Buffer/StringDecoder in src/lib/dataset/local.ts for read-only classification audit and process admit (CLI #673).'
+lastReviewedCommit: 948c8b233ca62bf2d62978387886d21212790bbc
+lastReviewedNote: 'Isolated Track B (feature/issue-674-rust-cli): decouple auth-identity-receipt subpath (B1) and add single-crate Rust CLI skeleton, rust-toolchain.toml, parity tests, and CI gate (B2).'
 ---
 
 # Existing runtime safeguards

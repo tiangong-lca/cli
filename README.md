@@ -14,8 +14,8 @@ checkPaths:
   - README.md
   - src/commands/**
 lastReviewedAt: 2027-01-02
-lastReviewedCommit: d1bc0f44312b11f263dc3c96ca89665f3a02bc7b
-lastReviewedNote: 'Lazy-load CLI command and heavy SDK/Supabase adapters on demand via src/shared/lazy-import.ts (CLI #671).'
+lastReviewedCommit: 948c8b233ca62bf2d62978387886d21212790bbc
+lastReviewedNote: 'Isolated Track B (feature/issue-674-rust-cli): decouple auth-identity-receipt subpath (B1) and add single-crate Rust CLI skeleton, rust-toolchain.toml, parity tests, and CI gate (B2).'
 ---
 
 # TianGong LCA CLI
