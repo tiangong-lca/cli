@@ -135,3 +135,35 @@ test('core CLI import closure excludes the Batch facade and scheduling implement
     assert.ok(!file.startsWith(path.join(root, 'dist/src/lib/batch/')), file);
   }
 });
+
+test('public TS library subpaths stay decoupled from CLI dispatch, Supabase, and TIDAS SDK', () => {
+  const files = readModules(path.join(root, 'dist', 'src'), '.js');
+  for (const subpath of ['auth-identity-receipt', 'command-spec', 'runtime', 'batch']) {
+    const seen = new Set();
+    const external = new Set();
+    const visit = (file) => {
+      if (seen.has(file)) return;
+      seen.add(file);
+      const source = files.get(file);
+      assert.equal(typeof source, 'string', file);
+      for (const ref of imports(source)) {
+        if (ref.startsWith('.')) visit(path.resolve(path.dirname(file), ref));
+        else external.add(ref);
+      }
+    };
+    visit(path.join(root, `dist/src/${subpath}.js`));
+    assert.ok(!external.has('@supabase/supabase-js'), `${subpath} must not depend on Supabase`);
+    assert.ok(!external.has('@tiangong-lca/tidas-sdk'), `${subpath} must not depend on TIDAS SDK`);
+    for (const file of seen) {
+      const rel = path.relative(path.join(root, 'dist', 'src'), file).replaceAll(path.sep, '/');
+      assert.ok(
+        rel !== 'cli.js' &&
+          rel !== 'cli-composition.js' &&
+          !rel.startsWith('commands/') &&
+          !rel.startsWith('adapters/') &&
+          !rel.startsWith('lib/transport/'),
+        `${subpath} must stay decoupled from CLI/transport module ${rel}`,
+      );
+    }
+  }
+});
