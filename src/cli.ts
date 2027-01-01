@@ -2,47 +2,12 @@ import { renderMainHelp, parseCommandLine } from './commands/root.js';
 import { composeCliDeps } from './cli-composition.js';
 import type { ResolvedCliDeps } from './cli-deps.js';
 import { extractOfflineFlag, normalizeRootArguments } from './commands/root-arguments.js';
-import { runLibraryCommand } from './commands/library.js';
-import { createLibraryPorts } from './adapters/library.js';
-import { runDatasetCommand, runDatasetHelp } from './commands/dataset.js';
-import { createDatasetPorts } from './adapters/dataset.js';
 import { datasetTypes } from './application/dataset-types.js';
-import {
-  createBatchApplyRunner,
-  runDatasetBatchApplyCommand,
-} from './commands/dataset-batch-apply.js';
-import { createDatasetBatchApplyPorts, loadBatchManifest } from './adapters/dataset-batch-apply.js';
-import { runReviewCommand } from './commands/review.js';
-import { reviewCapabilities } from './adapters/review-capabilities.js';
-import { reviewPackage } from './adapters/review-package.js';
-import { reviewWorkload } from './adapters/review-workload.js';
-import { reviewReader } from './adapters/review-read.js';
-import { reviewWriter } from './adapters/review-write.js';
-import { reviewMaterials } from './adapters/review-materials.js';
-import { runAuthCommand } from './commands/auth.js';
-import { runReportCommand } from './commands/report.js';
-import { runSetupCommand } from './commands/setup.js';
-import { setupLocalModel } from './adapters/model-install.js';
-import { runCalculationCommand } from './commands/calculation.js';
-import { readLocalCalculation } from './adapters/calculation.js';
-import { runDoctorCommand } from './commands/doctor.js';
-import { doctorPorts } from './adapters/doctor.js';
-import { runClassificationCommand } from './commands/classification.js';
-import { rootHelp } from './commands/help.js';
-import { runRuntimeCommand } from './commands/runtime/command.js';
-import { runPcrCommand } from './commands/pcr.js';
-import { runStudyCommand } from './commands/study.js';
-import { readRuntimeEnv } from './lib/config/env.js';
 import { CliError } from './shared/errors.js';
+import { loadModule } from './shared/lazy-import.js';
 import { loadCliPackageVersion } from './lib/platform/package-version.js';
 
 import { cliFailure, type CliDeps, type CliResult } from './cli-deps.js';
-import { executeAuthService } from './commands/auth-service.js';
-import { executeReleaseCommand } from './commands/release.js';
-import { executeAdminCommand } from './commands/admin.js';
-import { executePackageTool } from './commands/package-tools.js';
-import { executeClassificationMaintenance } from './commands/classification-maintenance.js';
-import { executeMaintenanceCommand } from './commands/maintenance.js';
 import {
   isRetiredDatasetAction,
   isRetiredRootCommand,
@@ -139,10 +104,23 @@ export async function executeCli(argv: string[], input: CliDeps): Promise<CliRes
   if (
     argv.includes('--json') &&
     argv.every((arg) => ['help', '--help', '-h', '--json'].includes(arg))
-  )
+  ) {
+    const { rootHelp } = await loadModule<typeof import('./commands/help.js')>(
+      './commands/help.js',
+      import.meta.url,
+    );
     return rootHelp(renderMainHelp(deps.dotEnvStatus));
+  }
 
-  if (argv[0] === 'auth')
+  if (argv[0] === 'auth') {
+    const [{ runAuthCommand }, { executeAuthService }, { readRuntimeEnv }] = await Promise.all([
+      loadModule<typeof import('./commands/auth.js')>('./commands/auth.js', import.meta.url),
+      loadModule<typeof import('./commands/auth-service.js')>(
+        './commands/auth-service.js',
+        import.meta.url,
+      ),
+      loadModule<typeof import('./lib/config/env.js')>('./lib/config/env.js', import.meta.url),
+    ]);
     return runAuthCommand(
       argv.slice(1),
       (args) => {
@@ -151,14 +129,34 @@ export async function executeCli(argv: string[], input: CliDeps): Promise<CliRes
       },
       readRuntimeEnv(deps.env).apiBaseUrl,
     );
+  }
   return executeCore(argv, deps);
 }
+
 async function executeCore(argv: string[], deps: ResolvedCliDeps): Promise<CliResult> {
   const emitJsonStdout = hasJsonFlagBeforeSeparator(argv);
   try {
-    if (argv[0] === 'dataset' && (!argv[1] || argv[1].startsWith('-')))
+    if (argv[0] === 'dataset' && (!argv[1] || argv[1].startsWith('-'))) {
+      const { runDatasetHelp } = await loadModule<typeof import('./commands/dataset.js')>(
+        './commands/dataset.js',
+        import.meta.url,
+      );
       return runDatasetHelp(argv.slice(1));
-    if (argv[0] === 'dataset' && argv[1] === 'batch-apply')
+    }
+    if (argv[0] === 'dataset' && argv[1] === 'batch-apply') {
+      const [
+        { createBatchApplyRunner, runDatasetBatchApplyCommand },
+        { createDatasetBatchApplyPorts, loadBatchManifest },
+      ] = await Promise.all([
+        loadModule<typeof import('./commands/dataset-batch-apply.js')>(
+          './commands/dataset-batch-apply.js',
+          import.meta.url,
+        ),
+        loadModule<typeof import('./adapters/dataset-batch-apply.js')>(
+          './adapters/dataset-batch-apply.js',
+          import.meta.url,
+        ),
+      ]);
       return await runDatasetBatchApplyCommand(
         argv.slice(2),
         createBatchApplyRunner(loadBatchManifest, (manifestDir, checkpointPath) =>
@@ -170,12 +168,48 @@ async function executeCore(argv: string[], deps: ResolvedCliDeps): Promise<CliRe
           }),
         ),
       );
-    if (argv[0] === 'report') return runReportCommand(argv.slice(1), deps.writeResearchReportImpl);
-    if (argv[0] === 'setup')
+    }
+    if (argv[0] === 'report') {
+      const { runReportCommand } = await loadModule<typeof import('./commands/report.js')>(
+        './commands/report.js',
+        import.meta.url,
+      );
+      return runReportCommand(argv.slice(1), deps.writeResearchReportImpl);
+    }
+    if (argv[0] === 'setup') {
+      const [{ runSetupCommand }, { setupLocalModel }] = await Promise.all([
+        loadModule<typeof import('./commands/setup.js')>('./commands/setup.js', import.meta.url),
+        loadModule<typeof import('./adapters/model-install.js')>(
+          './adapters/model-install.js',
+          import.meta.url,
+        ),
+      ]);
       return runSetupCommand(argv.slice(1), (request) => setupLocalModel(request, deps.env));
-    if (argv[0] === 'calculation')
+    }
+    if (argv[0] === 'calculation') {
+      const [{ runCalculationCommand }, { readLocalCalculation }] = await Promise.all([
+        loadModule<typeof import('./commands/calculation.js')>(
+          './commands/calculation.js',
+          import.meta.url,
+        ),
+        loadModule<typeof import('./adapters/calculation.js')>(
+          './adapters/calculation.js',
+          import.meta.url,
+        ),
+      ]);
       return runCalculationCommand(argv.slice(1), readLocalCalculation);
-    if (argv[0] === 'library')
+    }
+    if (argv[0] === 'library') {
+      const [{ runLibraryCommand }, { createLibraryPorts }] = await Promise.all([
+        loadModule<typeof import('./commands/library.js')>(
+          './commands/library.js',
+          import.meta.url,
+        ),
+        loadModule<typeof import('./adapters/library.js')>(
+          './adapters/library.js',
+          import.meta.url,
+        ),
+      ]);
       return await runLibraryCommand(
         argv.slice(1),
         createLibraryPorts({
@@ -184,7 +218,43 @@ async function executeCore(argv: string[], deps: ResolvedCliDeps): Promise<CliRe
           convertLca: deps.runDatasetImportLcaConvertImpl,
         }),
       );
-    if (argv[0] === 'review')
+    }
+    if (argv[0] === 'review') {
+      const [
+        { runReviewCommand },
+        { reviewCapabilities },
+        { reviewPackage },
+        { reviewWorkload },
+        { reviewReader },
+        { reviewWriter },
+        { reviewMaterials },
+      ] = await Promise.all([
+        loadModule<typeof import('./commands/review.js')>('./commands/review.js', import.meta.url),
+        loadModule<typeof import('./adapters/review-capabilities.js')>(
+          './adapters/review-capabilities.js',
+          import.meta.url,
+        ),
+        loadModule<typeof import('./adapters/review-package.js')>(
+          './adapters/review-package.js',
+          import.meta.url,
+        ),
+        loadModule<typeof import('./adapters/review-workload.js')>(
+          './adapters/review-workload.js',
+          import.meta.url,
+        ),
+        loadModule<typeof import('./adapters/review-read.js')>(
+          './adapters/review-read.js',
+          import.meta.url,
+        ),
+        loadModule<typeof import('./adapters/review-write.js')>(
+          './adapters/review-write.js',
+          import.meta.url,
+        ),
+        loadModule<typeof import('./adapters/review-materials.js')>(
+          './adapters/review-materials.js',
+          import.meta.url,
+        ),
+      ]);
       return await runReviewCommand(argv.slice(1), reviewReader(deps.env, deps.fetchImpl), {
         capabilities: reviewCapabilities(deps.env, deps.fetchImpl),
         package: reviewPackage(deps.env, deps.fetchImpl),
@@ -192,7 +262,18 @@ async function executeCore(argv: string[], deps: ResolvedCliDeps): Promise<CliRe
         mutate: reviewWriter(deps.env, deps.fetchImpl),
         materials: reviewMaterials(deps.env, deps.fetchImpl),
       });
+    }
     if (argv[0] === 'dataset' && datasetTypes.includes(argv[1] as (typeof datasetTypes)[number])) {
+      const [{ runDatasetCommand }, { createDatasetPorts }] = await Promise.all([
+        loadModule<typeof import('./commands/dataset.js')>(
+          './commands/dataset.js',
+          import.meta.url,
+        ),
+        loadModule<typeof import('./adapters/dataset.js')>(
+          './adapters/dataset.js',
+          import.meta.url,
+        ),
+      ]);
       return await runDatasetCommand(
         argv.slice(1),
         createDatasetPorts(deps.env, deps.fetchImpl),
@@ -204,34 +285,100 @@ async function executeCore(argv: string[], deps: ResolvedCliDeps): Promise<CliRe
       argv[0] === 'dataset' &&
       argv[1] === 'classification' &&
       !['audit', 'apply'].includes(argv[2] ?? '')
-    )
+    ) {
+      const { runClassificationCommand } = await loadModule<
+        typeof import('./commands/classification.js')
+      >('./commands/classification.js', import.meta.url);
       return runClassificationCommand(argv.slice(2), {
         children: deps.runDatasetClassificationChildrenImpl,
         path: deps.runDatasetClassificationPathImpl,
       });
+    }
     const { flags, command, subcommand, commandArgs } = parseCommandLine(argv);
     if (flags.version)
       return { exitCode: 0, stdout: `${loadCliPackageVersion(import.meta.url)}\n`, stderr: '' };
     if (!command || command === 'help' || flags.help)
       return { exitCode: 0, stdout: `${renderMainHelp(deps.dotEnvStatus)}\n`, stderr: '' };
     const handlers: Record<string, () => CliResult | Promise<CliResult>> = {
-      runtime: () =>
-        runRuntimeCommand(subcommand, commandArgs, undefined, deps.fetchImpl, deps.env),
-      pcr: () => runPcrCommand(subcommand, commandArgs, deps.fetchImpl, deps.env),
-      study: () => runStudyCommand(subcommand, commandArgs, deps.fetchImpl, deps.env),
-      doctor: () =>
-        runDoctorCommand(commandArgs, doctorPorts(deps.env, deps.dotEnvStatus, deps.fetchImpl)),
-      dataset: () => {
-        if (subcommand === 'maintenance') return executeMaintenanceCommand(commandArgs, deps);
+      runtime: async () =>
+        (
+          await loadModule<typeof import('./commands/runtime/command.js')>(
+            './commands/runtime/command.js',
+            import.meta.url,
+          )
+        ).runRuntimeCommand(subcommand, commandArgs, undefined, deps.fetchImpl, deps.env),
+      pcr: async () =>
+        (
+          await loadModule<typeof import('./commands/pcr.js')>('./commands/pcr.js', import.meta.url)
+        ).runPcrCommand(subcommand, commandArgs, deps.fetchImpl, deps.env),
+      study: async () =>
+        (
+          await loadModule<typeof import('./commands/study.js')>(
+            './commands/study.js',
+            import.meta.url,
+          )
+        ).runStudyCommand(subcommand, commandArgs, deps.fetchImpl, deps.env),
+      doctor: async () => {
+        const [{ runDoctorCommand }, { doctorPorts }] = await Promise.all([
+          loadModule<typeof import('./commands/doctor.js')>(
+            './commands/doctor.js',
+            import.meta.url,
+          ),
+          loadModule<typeof import('./adapters/doctor.js')>(
+            './adapters/doctor.js',
+            import.meta.url,
+          ),
+        ]);
+        return runDoctorCommand(
+          commandArgs,
+          doctorPorts(deps.env, deps.dotEnvStatus, deps.fetchImpl),
+        );
+      },
+      dataset: async () => {
+        if (subcommand === 'maintenance')
+          return (
+            await loadModule<typeof import('./commands/maintenance.js')>(
+              './commands/maintenance.js',
+              import.meta.url,
+            )
+          ).executeMaintenanceCommand(commandArgs, deps);
         if (subcommand === 'classification')
-          return executeClassificationMaintenance(commandArgs, deps);
+          return (
+            await loadModule<typeof import('./commands/classification-maintenance.js')>(
+              './commands/classification-maintenance.js',
+              import.meta.url,
+            )
+          ).executeClassificationMaintenance(commandArgs, deps);
         if (subcommand === 'import-lca')
-          return executePackageTool(command, subcommand, commandArgs, deps);
+          return (
+            await loadModule<typeof import('./commands/package-tools.js')>(
+              './commands/package-tools.js',
+              import.meta.url,
+            )
+          ).executePackageTool(command, subcommand, commandArgs, deps);
         return unknownCommand(command, subcommand!, emitJsonStdout);
       },
-      validation: () => executePackageTool(command, subcommand, commandArgs, deps),
-      release: () => executeReleaseCommand(subcommand, commandArgs, deps),
-      admin: () => executeAdminCommand(subcommand, commandArgs, deps),
+      validation: async () =>
+        (
+          await loadModule<typeof import('./commands/package-tools.js')>(
+            './commands/package-tools.js',
+            import.meta.url,
+          )
+        ).executePackageTool(command, subcommand, commandArgs, deps),
+      release: async () =>
+        (
+          await loadModule<typeof import('./commands/release.js')>(
+            './commands/release.js',
+            import.meta.url,
+          )
+        ).executeReleaseCommand(subcommand, commandArgs, deps),
+      admin: async () =>
+        (
+          await loadModule<typeof import('./commands/admin.js')>(
+            './commands/admin.js',
+            import.meta.url,
+          )
+        ).executeAdminCommand(subcommand, commandArgs, deps),
     };
     if (Object.hasOwn(handlers, command)) return await handlers[command]();
     return unknownCommand(command, subcommand ?? undefined, emitJsonStdout);

@@ -185,3 +185,71 @@ integrationTest('dist/main.js executes successfully when run directly in a child
   assert.equal(value.status, 'completed');
   assert.equal(value.data.configuration.ok, true);
 });
+
+integrationTest('lightweight CLI invocations never eagerly load tidas-sdk or supabase-js', () => {
+  const repoRoot = path.resolve(process.cwd());
+  const cliEntry = pathToFileURL(path.join(repoRoot, 'dist', 'src', 'main.js')).href;
+  const storeModule = pathToFileURL(
+    path.join(repoRoot, 'dist', 'src', 'lib', 'library', 'store.js'),
+  ).href;
+  const tempDir = mkdtempSync(path.join(os.tmpdir(), 'cli-lazy-startup-'));
+  try {
+    const seed = spawnSync(
+      process.execPath,
+      [
+        '--input-type=module',
+        '-e',
+        `const { upsertLibraryProcesses } = await import(${JSON.stringify(storeModule)});
+         upsertLibraryProcesses(process.argv[1], { name: 'lazy-smoke', license: 'CC-BY-4.0', sourceFormat: 'tidas', allowExport: true }, []);`,
+        tempDir,
+      ],
+      { cwd: repoRoot, encoding: 'utf8' },
+    );
+    assert.equal(seed.status, 0, seed.stderr);
+
+    const probe = [
+      "import { registerHooks } from 'node:module';",
+      'const blocked = [];',
+      'registerHooks({',
+      '  resolve(specifier, context, nextResolve) {',
+      "    if (specifier === '@tiangong-lca/tidas-sdk' || specifier.startsWith('@tiangong-lca/tidas-sdk/') || specifier === '@supabase/supabase-js' || specifier.startsWith('@supabase/supabase-js/')) {",
+      '      blocked.push(specifier);',
+      '      throw new Error(`Unexpected eager import: ${specifier}`);',
+      '    }',
+      '    return nextResolve(specifier, context);',
+      '  },',
+      '});',
+      `const { main } = await import(${JSON.stringify(cliEntry)});`,
+      'const code = await main(JSON.parse(process.argv[1]));',
+      'if (code !== 0 || blocked.length > 0) process.exit(code || 99);',
+    ].join('\n');
+
+    const cases = [
+      ['--version'],
+      ['--help'],
+      ['--help', '--json'],
+      ['runtime', 'describe', '--json'],
+      [
+        '--offline',
+        'library',
+        'search',
+        '--library-dir',
+        tempDir,
+        '--query',
+        'electricity',
+        '--json',
+      ],
+    ];
+
+    for (const args of cases) {
+      const run = spawnSync(
+        process.execPath,
+        ['--input-type=module', '-e', probe, JSON.stringify(args)],
+        { cwd: repoRoot, encoding: 'utf8' },
+      );
+      assert.equal(run.status, 0, `failed for ${args.join(' ')}: ${run.stderr}`);
+    }
+  } finally {
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});

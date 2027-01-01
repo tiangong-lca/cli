@@ -23,7 +23,7 @@ import { assertOnlineFetch, type FetchLike } from '../lib/transport/http.js';
 import { writeCommandOutput } from '../shared/command-files.js';
 import { CommandInputError } from '../shared/command-result.js';
 import { CliError } from '../shared/errors.js';
-import { datasetReader } from './dataset-read.js';
+import { loadModule } from '../shared/lazy-import.js';
 
 export type LibraryImportInput = {
   inputPath: string;
@@ -207,6 +207,10 @@ export function createLibraryPorts(deps: {
 
     async pullTiangongLibrary(input) {
       assertOnlineFetch(deps.fetchImpl);
+      const { datasetReader } = await loadModule<typeof import('./dataset-read.js')>(
+        './dataset-read.js',
+        import.meta.url,
+      );
       const readDataset = datasetReader(deps.env, deps.fetchImpl);
       const fetchedContents: Array<Record<string, unknown>> = [];
       const fetchedProcesses: Array<{ id: string; version: string }> = [];

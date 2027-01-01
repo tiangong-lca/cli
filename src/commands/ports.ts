@@ -46,7 +46,11 @@ export type CliDeps = {
   ) => Promise<AuthIdentityReceipt>;
   loginWithSupabaseOAuthImpl?: typeof loginWithSupabaseOAuth;
   logoutSupabaseUserSessionImpl?: typeof logoutSupabaseUserSession;
-  inspectSupabaseAuthStatusImpl?: typeof inspectSupabaseAuthStatus;
+  inspectSupabaseAuthStatusImpl?: (
+    ...args: Parameters<typeof inspectSupabaseAuthStatus>
+  ) =>
+    | Promise<ReturnType<typeof inspectSupabaseAuthStatus>>
+    | ReturnType<typeof inspectSupabaseAuthStatus>;
   runValidationImpl?: (options: RunValidationOptions) => Promise<ValidationRunReport>;
   runLcaReleaseImpl?: (options: RunLcaReleaseOptions) => Promise<LcaReleaseReport>;
   runDatasetImportLcaConvertImpl?: (

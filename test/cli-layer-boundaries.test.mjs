@@ -93,6 +93,7 @@ test('graph extraction includes multiline/type/side-effect/dynamic imports and d
     ),
     ['./a.js', './b.js', './d.js', './c.js'],
   );
+  assert.deepEqual(imports("loadModule('./e.js', import.meta.url);"), ['./e.js']);
   assert.deepEqual(
     moduleCycles(
       new Map([

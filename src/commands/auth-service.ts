@@ -320,7 +320,7 @@ export async function executeAuthService(
       if (authFlags.help) {
         return { exitCode: 0, stdout: `${renderAuthStatusHelp()}\n`, stderr: '' };
       }
-      const receipt = authStatusImpl({ runtime: requireSupabaseRestRuntime(deps.env) });
+      const receipt = await authStatusImpl({ runtime: requireSupabaseRestRuntime(deps.env) });
       return {
         exitCode: receipt.status === 'ready' ? 0 : 1,
         stdout: stringifyJson(receipt, authFlags.json),
@@ -350,7 +350,7 @@ export async function executeAuthService(
         return { exitCode: 0, stdout: `${renderAuthDoctorHelp()}\n`, stderr: '' };
       }
       const loopback = selectLoopbackAuthDiagnostic(deps.env);
-      const local = authStatusImpl({
+      const local = await authStatusImpl({
         runtime: loopback?.runtime ?? requireSupabaseRestRuntime(deps.env),
       });
       const diagnosticIdentity = loopback

@@ -24,9 +24,9 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-12-30
-lastReviewedCommit: 7ce4a06dcb3ac6aac2327a104024ae826ba42c07
-lastReviewedNote: 'Added global --offline hard guard (CLI_OFFLINE_NETWORK_BLOCKED), dataset model preflight, and stateless library commands backed by Node 24 node:sqlite (CLI #667).'
+lastReviewedAt: 2027-01-02
+lastReviewedCommit: d1bc0f44312b11f263dc3c96ca89665f3a02bc7b
+lastReviewedNote: 'Lazy-load CLI command and heavy SDK/Supabase adapters on demand via src/shared/lazy-import.ts (CLI #671).'
 related:
   - ../AGENTS.md
   - ../.docpact/config.yaml
