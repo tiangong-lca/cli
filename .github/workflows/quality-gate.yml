@@ -93,10 +93,65 @@ jobs:
       - name: Run quality gate
         run: node ./scripts/ci/run-quality-gate.mjs ${{ matrix.primary && '--primary' || '' }}
 
-      - name: Set up Rust toolchain from rust-toolchain.toml
+  quality-gate-summary:
+    name: quality-gate summary
+    if: always()
+    needs: quality-gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require the full platform matrix
+        env:
+          MATRIX_RESULT: ${{ needs.quality-gate.result }}
+        run: test "$MATRIX_RESULT" = success
+
+  rust-quality-gate:
+    name: rust-quality-gate (${{ matrix.runner }} / ${{ matrix.arch }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux
+            arch: x64
+            primary: true
+          - runner: windows-2025
+            platform: win32
+            arch: x64
+            primary: false
+          - runner: macos-15
+            platform: darwin
+            arch: arm64
+            primary: false
+          - runner: ubuntu-24.04-arm
+            platform: linux
+            arch: arm64
+            primary: false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Read Rust toolchain channel from rust-toolchain.toml
+        id: rust-pin
+        shell: bash
+        run: |
+          set -euo pipefail
+          channel="$(sed -n 's/^channel *= *"\([^"]*\)"/\1/p' rust-toolchain.toml | tr -d '\r')"
+          test -n "$channel"
+          echo "channel=$channel" >> "$GITHUB_OUTPUT"
+          echo "Resolved Rust toolchain channel from rust-toolchain.toml: $channel"
+
+      - name: Set up Rust toolchain
         uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
         with:
+          toolchain: ${{ steps.rust-pin.outputs.channel }}
           components: ${{ matrix.primary && 'rustfmt, clippy, llvm-tools-preview' || 'rustfmt, clippy' }}
+
+      - name: Cache Cargo registry and target
+        uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
 
       - name: Install prebuilt cargo-llvm-cov on primary Linux runner
         if: matrix.primary
@@ -104,7 +159,22 @@ jobs:
         with:
           tool: cargo-llvm-cov
 
-      - name: Run Rust formatting, clippy, tests, release build, and parity gate
+      - name: Set up pnpm and Node.js for TS parity comparison
+        uses: pnpm/setup@731dfb6463bbd11c11fd0ee11fe00ed0e36d48a1 # v3.2.0
+        with:
+          runtime: node@24.19.0
+          install: false
+          cache: true
+
+      - name: Assert runner platform and architecture
+        run: node ./scripts/ci/assert-runtime-platform.cjs --platform "${{ matrix.platform }}" --arch "${{ matrix.arch }}"
+
+      - name: Install Node dependencies and build TS CLI baseline
+        run: |
+          pnpm install --frozen-lockfile
+          pnpm build
+
+      - name: Run Rust formatting, clippy, tests, coverage, release build, and parity gate
         shell: bash
         run: |
           set -euo pipefail
@@ -119,13 +189,13 @@ jobs:
           fi
           node --import tsx --test test/rust-parity.test.mjs
 
-  quality-gate-summary:
-    name: quality-gate summary
+  rust-quality-gate-summary:
+    name: rust-quality-gate summary
     if: always()
-    needs: quality-gate
-    runs-on: ubuntu-latest
+    needs: rust-quality-gate
+    runs-on: ubuntu-24.04
     steps:
-      - name: Require the full platform matrix
+      - name: Require the full four-platform Rust matrix
         env:
-          MATRIX_RESULT: ${{ needs.quality-gate.result }}
+          MATRIX_RESULT: ${{ needs.rust-quality-gate.result }}
         run: test "$MATRIX_RESULT" = success
