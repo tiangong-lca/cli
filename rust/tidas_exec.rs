@@ -5,7 +5,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
 
-use crate::envelope::{AppError, format_utc_iso8601, resolve_path};
+use crate::CliResult;
+use crate::envelope::{
+    AppError, format_utc_iso8601, parse_strict_options, resolve_path, stringify_json,
+};
 
 pub const OPERATION_REPORT_SCHEMA: &str = "tidas.operation-report.v1";
 pub const INVOCATION_CONTEXT_SCHEMA: &str = "tidas.invocation-context.v1";
@@ -25,6 +28,7 @@ pub struct TidasProcessOutput {
     pub status: Option<i32>,
     pub signal: Option<String>,
     pub stdout: String,
+    pub stderr: String,
 }
 
 pub trait TidasRunner {
@@ -60,6 +64,7 @@ impl TidasRunner for SystemTidasRunner {
             status: output.status.code(),
             signal: None,
             stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         })
     }
 }
@@ -101,6 +106,13 @@ pub struct DatasetImportLcaFiles {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct DatasetImportLcaCommandInfo {
+    pub args: Vec<String>,
+    pub cwd: String,
+    pub stderr: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct DatasetImportLcaReport {
     pub schema_version: &'static str,
     pub status: String,
@@ -112,6 +124,8 @@ pub struct DatasetImportLcaReport {
     pub from_format: String,
     pub target: String,
     pub tidas: DatasetImportLcaTidasInfo,
+    pub command: DatasetImportLcaCommandInfo,
+    pub operation_report: Value,
     pub files: DatasetImportLcaFiles,
 }
 
@@ -525,6 +539,12 @@ pub fn run_dataset_import_lca_convert(
             operation_report_schema: OPERATION_REPORT_SCHEMA,
             import_report_schema: IMPORT_REPORT_SCHEMA,
         },
+        command: DatasetImportLcaCommandInfo {
+            args: import_args,
+            cwd: cwd.to_string_lossy().into_owned(),
+            stderr: import_run.stderr,
+        },
+        operation_report,
         files: DatasetImportLcaFiles {
             report: report_path.map(|p| p.to_string_lossy().into_owned()),
             native_import_report: output_resolved
@@ -553,6 +573,170 @@ pub fn run_dataset_import_lca_convert(
             }),
         },
     })
+}
+
+fn render_dataset_import_lca_help() -> &'static str {
+    "Usage:
+  tiangong-lca dataset import-lca convert --input <path> --output-dir <dir> [options]
+
+Options:
+  --input <path>          Source file, directory, or package to import
+  --output-dir <dir>      Output directory atomically published by tidas
+  --from-format <format>  auto, ecospold1, ecospold2, openlca-jsonld, openlca-process-xlsx, simapro-csv, ilcd
+  --target <target>       tidas | ilcd | both (default: tidas)
+  --report <file>         Persist the native operation report atomically instead of using tidas stdout
+  --write-mapping         Write deterministic mapping.csv.gz
+  --no-process-bundles    Disable per-process dependency bundle generation
+  --fail-on-warning       Return non-zero when converter warnings are present
+  --max-entry-mib <n>     Maximum source-entry size in MiB (tidas default: 128)
+  --memory-budget-mib <n> Maximum accounted in-flight memory in MiB (tidas default: 512)
+  --queue-capacity <n>    Maximum items in each bounded queue (tidas default: 256)
+  --tidas-bin <path>      Rust tidas executable (default: TIDAS_BIN, then tidas on PATH)
+  --tidas-config <path>   Explicit tidas config file (otherwise TIDAS_CONFIG is honored)
+  --json                  Print compact JSON
+  -h, --help
+
+Outputs written under --output-dir:
+  - import-report.json and issues.jsonl
+  - tidas/ when target includes TIDAS
+  - ilcd/ when target includes ILCD
+  - process-bundles/ by default
+  - mapping.csv.gz when --write-mapping is used
+
+Runtime contract:
+  - Linux x86_64/ARM64, macOS Apple Silicon (arm64), and Windows x86_64 are supported.
+  - Windows ARM64 is unsupported.
+  - The binary must report tidas.operation-report.v1 and a stable 0.2.x or 0.3.x version.
+  - Import publication, cancellation cleanup, and domain validation remain owned by Rust tidas."
+}
+
+fn parse_positive_int_flag(value: Option<&String>, flag: &str) -> Result<Option<i64>, AppError> {
+    let Some(raw) = value else {
+        return Ok(None);
+    };
+    let parsed = raw.trim().parse::<i64>().ok().filter(|&n| n > 0);
+    parsed.map(Some).ok_or_else(|| {
+        AppError::cli(
+            "DATASET_IMPORT_LCA_RUNTIME_BOUND_INVALID",
+            format!("{flag} must be a positive integer."),
+            2,
+        )
+    })
+}
+
+pub fn run_dataset_import_lca_command(
+    args: &[String],
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+    runner: &dyn TidasRunner,
+    emit_json_stdout: bool,
+) -> CliResult {
+    let action = args.first().map(String::as_str).unwrap_or("");
+    if action.is_empty() || action == "--help" || action == "-h" {
+        return CliResult {
+            exit_code: 0,
+            stdout: format!("{}\n", render_dataset_import_lca_help()),
+            stderr: String::new(),
+        };
+    }
+    if action != "convert" {
+        return crate::cli_failure(
+            "DATASET_IMPORT_LCA_ACTION_INVALID",
+            "dataset import-lca action must be 'convert'.".to_string(),
+            2,
+            emit_json_stdout,
+            None,
+        );
+    }
+    let parsed = match parse_strict_options(
+        &args[1..],
+        &[
+            "help",
+            "json",
+            "input",
+            "output-dir",
+            "from-format",
+            "target",
+            "report",
+            "write-mapping",
+            "no-process-bundles",
+            "fail-on-warning",
+            "max-entry-mib",
+            "memory-budget-mib",
+            "queue-capacity",
+            "tidas-bin",
+            "tidas-config",
+        ],
+        &[
+            "help",
+            "json",
+            "write-mapping",
+            "no-process-bundles",
+            "fail-on-warning",
+        ],
+        &[],
+        "Invalid dataset import-lca convert arguments.",
+    ) {
+        Ok(p) => p,
+        Err(err) => {
+            return crate::cli_failure("INVALID_ARGS", err.message, 2, emit_json_stdout, None);
+        }
+    };
+    if parsed.flags.contains("help") {
+        return CliResult {
+            exit_code: 0,
+            stdout: format!("{}\n", render_dataset_import_lca_help()),
+            stderr: String::new(),
+        };
+    }
+    let run_result = (|| -> Result<DatasetImportLcaReport, AppError> {
+        let options = DatasetImportLcaOptions {
+            input_path: parsed.singles.get("input").cloned().unwrap_or_default(),
+            output_dir: parsed
+                .singles
+                .get("output-dir")
+                .cloned()
+                .unwrap_or_default(),
+            from_format: parsed.singles.get("from-format").cloned(),
+            target: parsed.singles.get("target").cloned(),
+            report_path: parsed.singles.get("report").cloned(),
+            write_mapping: parsed.flags.contains("write-mapping"),
+            process_bundles: !parsed.flags.contains("no-process-bundles"),
+            fail_on_warning: parsed.flags.contains("fail-on-warning"),
+            max_entry_mib: parse_positive_int_flag(
+                parsed.singles.get("max-entry-mib"),
+                "--max-entry-mib",
+            )?,
+            memory_budget_mib: parse_positive_int_flag(
+                parsed.singles.get("memory-budget-mib"),
+                "--memory-budget-mib",
+            )?,
+            queue_capacity: parse_positive_int_flag(
+                parsed.singles.get("queue-capacity"),
+                "--queue-capacity",
+            )?,
+            tidas_bin: parsed.singles.get("tidas-bin").cloned(),
+            tidas_config: parsed.singles.get("tidas-config").cloned(),
+        };
+        run_dataset_import_lca_convert(&options, cwd, env, runner)
+    })();
+    match run_result {
+        Ok(report) => CliResult {
+            exit_code: report.exit_code,
+            stdout: stringify_json(
+                &serde_json::to_value(&report).unwrap(),
+                parsed.flags.contains("json"),
+            ),
+            stderr: String::new(),
+        },
+        Err(err) => crate::cli_failure(
+            &err.code,
+            err.message,
+            err.exit_code.unwrap_or(1),
+            emit_json_stdout,
+            None,
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -653,6 +837,15 @@ mod tests {
             "next_actions": []
         })
         .to_string()
+    }
+
+    fn out(status: Option<i32>, signal: Option<&str>, stdout: String) -> TidasProcessOutput {
+        TidasProcessOutput {
+            status,
+            signal: signal.map(ToString::to_string),
+            stdout,
+            stderr: String::new(),
+        }
     }
 
     #[test]
@@ -811,47 +1004,27 @@ mod tests {
         );
         for (ver_out, imp_out_opt, expected_code) in [
             (
-                TidasProcessOutput {
-                    status: Some(0),
-                    signal: None,
-                    stdout: String::new(),
-                },
+                out(Some(0), None, String::new()),
                 None,
                 "DATASET_IMPORT_LCA_TIDAS_REPORT_MISSING",
             ),
             (
-                TidasProcessOutput {
-                    status: Some(0),
-                    signal: None,
-                    stdout: "{".to_string(),
-                },
+                out(Some(0), None, "{".to_string()),
                 None,
                 "DATASET_IMPORT_LCA_TIDAS_REPORT_INVALID",
             ),
             (
-                TidasProcessOutput {
-                    status: Some(1),
-                    signal: None,
-                    stdout: valid_version_json("0.3.10"),
-                },
+                out(Some(1), None, valid_version_json("0.3.10")),
                 None,
                 "DATASET_IMPORT_LCA_TIDAS_EXIT_MISMATCH",
             ),
             (
-                TidasProcessOutput {
-                    status: Some(0),
-                    signal: None,
-                    stdout: valid_version_json("0.1.0"),
-                },
+                out(Some(0), None, valid_version_json("0.1.0")),
                 None,
                 "DATASET_IMPORT_LCA_TIDAS_VERSION_INCOMPATIBLE",
             ),
             (
-                TidasProcessOutput {
-                    status: Some(0),
-                    signal: None,
-                    stdout: valid_version_json("0.3.10"),
-                },
+                out(Some(0), None, valid_version_json("0.3.10")),
                 Some(Err(AppError::cli(
                     "DATASET_IMPORT_LCA_TIDAS_EXEC_FAILED",
                     "imp fail",
@@ -860,55 +1033,31 @@ mod tests {
                 "DATASET_IMPORT_LCA_TIDAS_EXEC_FAILED",
             ),
             (
-                TidasProcessOutput {
-                    status: Some(0),
-                    signal: None,
-                    stdout: valid_version_json("0.3.10"),
-                },
-                Some(Ok(TidasProcessOutput {
-                    status: Some(0),
-                    signal: None,
-                    stdout: String::new(),
-                })),
+                out(Some(0), None, valid_version_json("0.3.10")),
+                Some(Ok(out(Some(0), None, String::new()))),
                 "DATASET_IMPORT_LCA_TIDAS_REPORT_MISSING",
             ),
             (
-                TidasProcessOutput {
-                    status: Some(0),
-                    signal: None,
-                    stdout: valid_version_json("0.3.10"),
-                },
-                Some(Ok(TidasProcessOutput {
-                    status: Some(0),
-                    signal: None,
-                    stdout: "{".to_string(),
-                })),
+                out(Some(0), None, valid_version_json("0.3.10")),
+                Some(Ok(out(Some(0), None, "{".to_string()))),
                 "DATASET_IMPORT_LCA_TIDAS_REPORT_INVALID",
             ),
             (
-                TidasProcessOutput {
-                    status: Some(0),
-                    signal: None,
-                    stdout: valid_version_json("0.3.10"),
-                },
-                Some(Ok(TidasProcessOutput {
-                    status: Some(1),
-                    signal: None,
-                    stdout: valid_import_json("succeeded", "success", "complete", true),
-                })),
+                out(Some(0), None, valid_version_json("0.3.10")),
+                Some(Ok(out(
+                    Some(1),
+                    None,
+                    valid_import_json("succeeded", "success", "complete", true),
+                ))),
                 "DATASET_IMPORT_LCA_TIDAS_EXIT_MISMATCH",
             ),
             (
-                TidasProcessOutput {
-                    status: Some(0),
-                    signal: None,
-                    stdout: valid_version_json("0.3.10"),
-                },
-                Some(Ok(TidasProcessOutput {
-                    status: Some(0),
-                    signal: None,
-                    stdout: valid_import_json("succeeded", "success", "complete", false),
-                })),
+                out(Some(0), None, valid_version_json("0.3.10")),
+                Some(Ok(out(
+                    Some(0),
+                    None,
+                    valid_import_json("succeeded", "success", "complete", false),
+                ))),
                 "DATASET_IMPORT_LCA_TIDAS_IMPORT_CONTRACT_INCOMPATIBLE",
             ),
         ] {
@@ -931,16 +1080,12 @@ mod tests {
             self_exe.to_string_lossy().into_owned(),
         );
         let runner = MockRunner::new(vec![
-            Ok(TidasProcessOutput {
-                status: Some(0),
-                signal: None,
-                stdout: valid_version_json("0.3.10"),
-            }),
-            Ok(TidasProcessOutput {
-                status: Some(0),
-                signal: None,
-                stdout: valid_import_json("succeeded", "success", "complete", true),
-            }),
+            Ok(out(Some(0), None, valid_version_json("0.3.10"))),
+            Ok(out(
+                Some(0),
+                None,
+                valid_import_json("succeeded", "success", "complete", true),
+            )),
         ]);
         let report =
             run_dataset_import_lca_convert(&base_opts, &dir, &env_with_bin, &runner).unwrap();
@@ -961,85 +1106,42 @@ mod tests {
         file_opts.report_path = Some(report_file.to_string_lossy().into_owned());
         file_opts.process_bundles = false;
         let runner = MockRunner::new(vec![
-            Ok(TidasProcessOutput {
-                status: Some(0),
-                signal: None,
-                stdout: valid_version_json("0.3.10"),
-            }),
-            Ok(TidasProcessOutput {
-                status: Some(2),
-                signal: None,
-                stdout: String::new(),
-            }),
+            Ok(out(Some(0), None, valid_version_json("0.3.10"))),
+            Ok(out(Some(2), None, String::new())),
         ]);
         let rep2 = run_dataset_import_lca_convert(&file_opts, &dir, &env, &runner).unwrap();
         assert!(rep2.files.tidas_dir.is_none());
 
         let missing_rep = dir.join("no-rep.json");
         assert_eq!(
-            read_process_report(
-                &TidasProcessOutput {
-                    status: Some(130),
-                    signal: None,
-                    stdout: String::new()
-                },
-                Some(&missing_rep)
-            )
-            .unwrap_err()
-            .code,
+            read_process_report(&out(Some(130), None, String::new()), Some(&missing_rep))
+                .unwrap_err()
+                .code,
             "DATASET_IMPORT_LCA_CANCELLED"
         );
         assert_eq!(
-            read_process_report(
-                &TidasProcessOutput {
-                    status: Some(1),
-                    signal: None,
-                    stdout: String::new()
-                },
-                Some(&missing_rep)
-            )
-            .unwrap_err()
-            .code,
+            read_process_report(&out(Some(1), None, String::new()), Some(&missing_rep))
+                .unwrap_err()
+                .code,
             "DATASET_IMPORT_LCA_TIDAS_REPORT_MISSING"
         );
         // Unreadable directory passed as report_path triggers read_to_string error.
         assert_eq!(
-            read_process_report(
-                &TidasProcessOutput {
-                    status: Some(0),
-                    signal: None,
-                    stdout: String::new()
-                },
-                Some(&dir)
-            )
-            .unwrap_err()
-            .code,
+            read_process_report(&out(Some(0), None, String::new()), Some(&dir))
+                .unwrap_err()
+                .code,
             "DATASET_IMPORT_LCA_TIDAS_REPORT_MISSING"
         );
         assert_eq!(
-            read_process_report(
-                &TidasProcessOutput {
-                    status: None,
-                    signal: Some("SIGINT".to_string()),
-                    stdout: String::new()
-                },
-                None
-            )
-            .unwrap_err()
-            .code,
+            read_process_report(&out(None, Some("SIGINT"), String::new()), None)
+                .unwrap_err()
+                .code,
             "DATASET_IMPORT_LCA_CANCELLED"
         );
         assert_eq!(
-            read_process_report(
-                &TidasProcessOutput {
-                    status: Some(0),
-                    signal: None,
-                    stdout: "  ".to_string()
-                },
-                None
-            )
-            .unwrap_err()
-            .code,
+            read_process_report(&out(Some(0), None, "  ".to_string()), None)
+                .unwrap_err()
+                .code,
             "DATASET_IMPORT_LCA_TIDAS_REPORT_MISSING"
         );
         assert_eq!(
@@ -1052,16 +1154,9 @@ mod tests {
         );
         let parsed_ver = parse_operation_report(&valid_version_json("0.1.0"), "version").unwrap();
         assert_eq!(
-            assert_exit_contract(
-                &TidasProcessOutput {
-                    status: Some(1),
-                    signal: None,
-                    stdout: String::new()
-                },
-                &parsed_ver
-            )
-            .unwrap_err()
-            .code,
+            assert_exit_contract(&out(Some(1), None, String::new()), &parsed_ver)
+                .unwrap_err()
+                .code,
             "DATASET_IMPORT_LCA_TIDAS_EXIT_MISMATCH"
         );
         assert_eq!(
@@ -1077,6 +1172,104 @@ mod tests {
             assert_import_contract(&bad_imp).unwrap_err().code,
             "DATASET_IMPORT_LCA_TIDAS_IMPORT_CONTRACT_INCOMPATIBLE"
         );
+
+        // CLI command wrapper coverage: help, invalid action, bad options, bad bounds, success & error.
+        let s = |items: &[&str]| items.iter().map(|v| (*v).to_string()).collect::<Vec<_>>();
+        let help1 =
+            run_dataset_import_lca_command(&[], &dir, &env, &MockRunner::new(vec![]), false);
+        assert_eq!(help1.exit_code, 0);
+        assert!(help1.stdout.contains("dataset import-lca convert"));
+        let help2 = run_dataset_import_lca_command(
+            &s(&["convert", "--help"]),
+            &dir,
+            &env,
+            &MockRunner::new(vec![]),
+            false,
+        );
+        assert_eq!(help2.exit_code, 0);
+        let bad_act = run_dataset_import_lca_command(
+            &s(&["bogus"]),
+            &dir,
+            &env,
+            &MockRunner::new(vec![]),
+            true,
+        );
+        assert_eq!(bad_act.exit_code, 2);
+        assert!(bad_act.stderr.contains("DATASET_IMPORT_LCA_ACTION_INVALID"));
+        let bad_opt = run_dataset_import_lca_command(
+            &s(&["convert", "--nope"]),
+            &dir,
+            &env,
+            &MockRunner::new(vec![]),
+            true,
+        );
+        assert_eq!(bad_opt.exit_code, 2);
+        assert!(bad_opt.stderr.contains("INVALID_ARGS"));
+        let bad_bound = run_dataset_import_lca_command(
+            &s(&["convert", "--max-entry-mib", "0"]),
+            &dir,
+            &env,
+            &MockRunner::new(vec![]),
+            true,
+        );
+        assert_eq!(bad_bound.exit_code, 2);
+        assert!(
+            bad_bound
+                .stderr
+                .contains("DATASET_IMPORT_LCA_RUNTIME_BOUND_INVALID")
+        );
+        let bad_bound2 = run_dataset_import_lca_command(
+            &s(&["convert", "--memory-budget-mib", "abc"]),
+            &dir,
+            &env,
+            &MockRunner::new(vec![]),
+            true,
+        );
+        assert_eq!(bad_bound2.exit_code, 2);
+        let bad_bound3 = run_dataset_import_lca_command(
+            &s(&["convert", "--queue-capacity", "-1"]),
+            &dir,
+            &env,
+            &MockRunner::new(vec![]),
+            true,
+        );
+        assert_eq!(bad_bound3.exit_code, 2);
+        let cmd_runner = MockRunner::new(vec![
+            Ok(out(Some(0), None, valid_version_json("0.3.10"))),
+            Ok(out(
+                Some(0),
+                None,
+                valid_import_json("succeeded", "success", "complete", true),
+            )),
+        ]);
+        let ok_cmd = run_dataset_import_lca_command(
+            &s(&[
+                "convert",
+                "--input",
+                input.to_str().unwrap(),
+                "--output-dir",
+                dir.join("out-cmd").to_str().unwrap(),
+                "--max-entry-mib",
+                "32",
+                "--memory-budget-mib",
+                "128",
+                "--queue-capacity",
+                "64",
+                "--json",
+            ]),
+            &dir,
+            &env,
+            &cmd_runner,
+            true,
+        );
+        assert_eq!(ok_cmd.exit_code, 0);
+        let ok_val: Value = serde_json::from_str(&ok_cmd.stdout).unwrap();
+        assert_eq!(
+            ok_val["schema_version"],
+            json!("tiangong-lca.dataset-import-lca-report.v2")
+        );
+        assert_eq!(ok_val["command"]["stderr"], json!(""));
+        assert_eq!(ok_val["operation_report"]["command"], json!("import"));
 
         let _ = fs::remove_dir_all(&dir);
     }

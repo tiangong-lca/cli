@@ -2286,6 +2286,7 @@ mod tests {
                         "next_actions": []
                     })
                     .to_string(),
+                    stderr: String::new(),
                 });
             }
             if self.complete {
@@ -2296,6 +2297,7 @@ mod tests {
             Ok(TidasProcessOutput {
                 status: Some(if self.complete { 0 } else { 2 }),
                 signal: None,
+                stderr: String::new(),
                 stdout: json!({
                     "schema_version": OPERATION_REPORT_SCHEMA,
                     "command": "import",

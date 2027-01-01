@@ -1,8 +1,9 @@
 use serde::Serialize;
 use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -524,6 +525,49 @@ pub fn write_command_output(
     value: &Value,
     force: bool,
 ) -> Result<ArtifactRecord, AppError> {
+    write_command_output_checked(cwd, file, value, force, None)
+}
+
+pub fn assert_separate_command_files(
+    cwd: &Path,
+    file: &str,
+    input: Option<&str>,
+) -> Result<(), AppError> {
+    let output = resolve_path(cwd, file);
+    if let Some(inp) = input
+        && inp != "-"
+    {
+        let resolved_in = resolve_path(cwd, inp);
+        let source = fs::canonicalize(&resolved_in)
+            .map(strip_windows_verbatim_prefix)
+            .unwrap_or(resolved_in);
+        let mut same = source == output;
+        if let Ok(canon_out) = fs::canonicalize(&output).map(strip_windows_verbatim_prefix) {
+            same |= source == canon_out;
+        }
+        #[cfg(unix)]
+        if !same && let (Ok(a), Ok(b)) = (fs::metadata(&source), fs::metadata(&output)) {
+            use std::os::unix::fs::MetadataExt;
+            same |= a.dev() == b.dev() && a.ino() == b.ino();
+        }
+        if same {
+            return Err(AppError::input(
+                "OUTPUT_IS_INPUT",
+                "Output must not replace the input file.",
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn write_command_output_checked(
+    cwd: &Path,
+    file: &str,
+    value: &Value,
+    force: bool,
+    input: Option<&str>,
+) -> Result<ArtifactRecord, AppError> {
+    assert_separate_command_files(cwd, file, input)?;
     let output = resolve_path(cwd, file);
     let text = format!("{}\n", serde_json::to_string_pretty(value).unwrap());
     write_private_file_atomic(&output, &text, force).map_err(|_| {
@@ -537,6 +581,237 @@ pub fn write_command_output(
         purpose: "complete_result".to_string(),
         bytes: text.len(),
     })
+}
+
+pub fn stringify_json(value: &Value, compact: bool) -> String {
+    let body = if compact {
+        serde_json::to_string(value).unwrap()
+    } else {
+        serde_json::to_string_pretty(value).unwrap()
+    };
+    format!("{body}\n")
+}
+
+pub fn write_text_artifact(path: &Path, text: &str) -> std::io::Result<()> {
+    write_private_file_atomic(path, text, true)
+}
+
+pub fn write_json_artifact(path: &Path, value: &Value, compact: bool) -> std::io::Result<()> {
+    write_text_artifact(path, &stringify_json(value, compact))
+}
+
+pub fn require_json_object<'a>(
+    value: Option<&'a Value>,
+    label: &str,
+) -> Result<&'a Map<String, Value>, AppError> {
+    value.and_then(Value::as_object).ok_or_else(|| {
+        AppError::input("OBJECT_REQUIRED", format!("{label} must be a JSON object."))
+    })
+}
+
+pub fn require_json_text<'a>(value: Option<&'a Value>, label: &str) -> Result<&'a str, AppError> {
+    value
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            AppError::input(
+                "VALUE_REQUIRED",
+                format!("{label} must be a non-empty string."),
+            )
+        })
+}
+
+pub fn write_json_lines_artifact(path: &Path, rows: &[Value]) -> std::io::Result<()> {
+    let mut text = String::new();
+    for row in rows {
+        text.push_str(&serde_json::to_string(row).unwrap());
+        text.push('\n');
+    }
+    write_text_artifact(path, &text)
+}
+
+pub fn read_command_input_from(
+    cwd: &Path,
+    file: &str,
+    stdin: &mut dyn Read,
+) -> Result<Value, AppError> {
+    let bytes = if file == "-" {
+        let mut buf = Vec::new();
+        stdin.read_to_end(&mut buf).map_err(|_| {
+            AppError::input(
+                "INPUT_READ_FAILED",
+                "Could not read the input file or stdin.",
+            )
+        })?;
+        buf
+    } else {
+        fs::read(resolve_path(cwd, file)).map_err(|_| {
+            AppError::input(
+                "INPUT_READ_FAILED",
+                "Could not read the input file or stdin.",
+            )
+        })?
+    };
+    let text = String::from_utf8(bytes)
+        .map_err(|_| AppError::input("INPUT_INVALID_JSON", "Input must contain valid JSON."))?;
+    let parsed: Value = serde_json::from_str(&text)
+        .map_err(|_| AppError::input("INPUT_INVALID_JSON", "Input must contain valid JSON."))?;
+    if !parsed.is_object() {
+        return Err(AppError::input(
+            "INPUT_OBJECT_REQUIRED",
+            "Input must be one JSON object.",
+        ));
+    }
+    Ok(parsed)
+}
+
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    let digest = Sha256::digest(bytes);
+    let mut out = String::with_capacity(64);
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    for b in digest {
+        out.push(HEX[(b >> 4) as usize] as char);
+        out.push(HEX[(b & 0x0f) as usize] as char);
+    }
+    out
+}
+
+pub fn content_digest(value: &Value) -> String {
+    sha256_hex(serde_json::to_string(value).unwrap().as_bytes())
+}
+
+pub fn base64url_encode(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut out = String::with_capacity((input.len() * 4).div_ceil(3));
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(chunk.get(1).copied().unwrap_or(0));
+        let b2 = u32::from(chunk.get(2).copied().unwrap_or(0));
+        let triple = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
+        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
+        if chunk.len() > 1 {
+            out.push(TABLE[((triple >> 6) & 0x3f) as usize] as char);
+        }
+        if chunk.len() > 2 {
+            out.push(TABLE[(triple & 0x3f) as usize] as char);
+        }
+    }
+    out
+}
+
+pub fn base64url_decode(input: &str) -> Result<Vec<u8>, ()> {
+    let bytes = input.trim_end_matches('=').as_bytes();
+    if bytes.len() % 4 == 1 {
+        return Err(());
+    }
+    let mut vals = Vec::with_capacity(bytes.len());
+    for &b in bytes {
+        let v = match b {
+            b'A'..=b'Z' => b - b'A',
+            b'a'..=b'z' => b - b'a' + 26,
+            b'0'..=b'9' => b - b'0' + 52,
+            b'-' | b'+' => 62,
+            b'_' | b'/' => 63,
+            _ => return Err(()),
+        };
+        vals.push(v);
+    }
+    let mut out = Vec::with_capacity((vals.len() * 3) / 4);
+    for chunk in vals.chunks(4) {
+        let n0 = u32::from(chunk[0]);
+        let n1 = u32::from(chunk[1]);
+        out.push(((n0 << 2) | (n1 >> 4)) as u8);
+        if chunk.len() > 2 {
+            let n2 = u32::from(chunk[2]);
+            out.push((((n1 & 0x0f) << 4) | (n2 >> 2)) as u8);
+            if chunk.len() > 3 {
+                let n3 = u32::from(chunk[3]);
+                out.push((((n2 & 0x03) << 6) | n3) as u8);
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub fn next_cursor(offset: usize, binding: &Value) -> String {
+    let payload = json!({
+        "offset": offset,
+        "binding": content_digest(binding),
+    });
+    base64url_encode(serde_json::to_string(&payload).unwrap().as_bytes())
+}
+
+pub fn query_cursor(cursor: Option<&str>, binding: &Value) -> Result<usize, AppError> {
+    let Some(raw) = cursor else {
+        return Ok(0);
+    };
+    let invalid = || {
+        AppError::input(
+            "CURSOR_INVALID",
+            "Cursor does not match this query. Keep all filters and page size unchanged.",
+        )
+    };
+    let decoded = base64url_decode(raw).map_err(|()| invalid())?;
+    let text = String::from_utf8(decoded).map_err(|_| invalid())?;
+    let parsed: Value = serde_json::from_str(&text).map_err(|_| invalid())?;
+    let expected = content_digest(binding);
+    let offset = parsed
+        .get("offset")
+        .and_then(Value::as_u64)
+        .filter(|&v| v <= 9_007_199_254_740_991);
+    if parsed.get("binding").and_then(Value::as_str) != Some(expected.as_str()) {
+        return Err(invalid());
+    }
+    offset
+        .and_then(|v| usize::try_from(v).ok())
+        .ok_or_else(invalid)
+}
+
+pub fn resolve_cli_state_directory_with(
+    env: &BTreeMap<String, String>,
+    cwd: &Path,
+    platform: &str,
+    home_dir: Option<&str>,
+) -> PathBuf {
+    if let Some(xdg) = env
+        .get("XDG_STATE_HOME")
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+    {
+        return resolve_path(cwd, xdg).join("tiangong-lca-cli");
+    }
+    if platform == "win32"
+        && let Some(local) = env
+            .get("LOCALAPPDATA")
+            .map(|s| s.trim())
+            .filter(|s| !s.is_empty())
+    {
+        return resolve_path(cwd, local).join("tiangong-lca-cli");
+    }
+    if let Some(home) = home_dir.map(str::trim).filter(|s| !s.is_empty()) {
+        return resolve_path(cwd, home)
+            .join(".local")
+            .join("state")
+            .join("tiangong-lca-cli");
+    }
+    resolve_path(cwd, ".tiangong-lca-cli-state")
+}
+
+#[cfg(windows)]
+const CURRENT_PLATFORM: &str = "win32";
+#[cfg(target_os = "macos")]
+const CURRENT_PLATFORM: &str = "darwin";
+#[cfg(not(any(windows, target_os = "macos")))]
+const CURRENT_PLATFORM: &str = "linux";
+
+pub fn resolve_cli_state_directory(env: &BTreeMap<String, String>, cwd: &Path) -> PathBuf {
+    let home = env
+        .get("HOME")
+        .or_else(|| env.get("USERPROFILE"))
+        .map(String::as_str);
+    resolve_cli_state_directory_with(env, cwd, CURRENT_PLATFORM, home)
 }
 
 pub fn json_f64(value: f64) -> Value {
@@ -1084,6 +1359,187 @@ mod tests {
             optional_text(Some(&" ok ".to_string()), "--x").unwrap(),
             Some("ok".to_string())
         );
+
+        // New shared helpers: stringify, artifacts, separate files, command input, base64url, cursors, state dir.
+        assert_eq!(stringify_json(&json!({"a": 1}), true), "{\"a\":1}\n");
+        assert!(stringify_json(&json!({"a": 1}), false).contains("\n  \"a\": 1\n"));
+        assert!(require_json_object(Some(&json!({})), "x").is_ok());
+        assert_eq!(
+            require_json_object(Some(&json!(1)), "x").unwrap_err().code,
+            "OBJECT_REQUIRED"
+        );
+        assert_eq!(require_json_text(Some(&json!(" hi ")), "x").unwrap(), "hi");
+        assert_eq!(
+            require_json_text(Some(&json!("  ")), "x").unwrap_err().code,
+            "VALUE_REQUIRED"
+        );
+
+        let art_json = dir.join("art.json");
+        write_json_artifact(&art_json, &json!({"k": "v"}), true).unwrap();
+        assert_eq!(fs::read_to_string(&art_json).unwrap(), "{\"k\":\"v\"}\n");
+        let art_jsonl = dir.join("art.jsonl");
+        write_json_lines_artifact(&art_jsonl, &[json!({"i": 1}), json!({"i": 2})]).unwrap();
+        assert_eq!(
+            fs::read_to_string(&art_jsonl).unwrap(),
+            "{\"i\":1}\n{\"i\":2}\n"
+        );
+        assert!(assert_separate_command_files(&dir, art_json.to_str().unwrap(), Some("-")).is_ok());
+        assert_eq!(
+            assert_separate_command_files(
+                &dir,
+                art_json.to_str().unwrap(),
+                Some(art_json.to_str().unwrap())
+            )
+            .unwrap_err()
+            .code,
+            "OUTPUT_IS_INPUT"
+        );
+        assert_eq!(
+            write_command_output_checked(
+                &dir,
+                art_json.to_str().unwrap(),
+                &json!({}),
+                true,
+                Some(art_json.to_str().unwrap())
+            )
+            .unwrap_err()
+            .code,
+            "OUTPUT_IS_INPUT"
+        );
+        #[cfg(unix)]
+        {
+            let hard = dir.join("art-hard.json");
+            fs::hard_link(&art_json, &hard).unwrap();
+            assert_eq!(
+                assert_separate_command_files(
+                    &dir,
+                    hard.to_str().unwrap(),
+                    Some(art_json.to_str().unwrap())
+                )
+                .unwrap_err()
+                .code,
+                "OUTPUT_IS_INPUT"
+            );
+        }
+
+        let mut empty_stdin = std::io::Cursor::new(Vec::<u8>::new());
+        assert_eq!(
+            read_command_input_from(&dir, art_json.to_str().unwrap(), &mut empty_stdin).unwrap(),
+            json!({"k": "v"})
+        );
+        assert_eq!(
+            read_command_input_from(&dir, "missing-file.json", &mut empty_stdin)
+                .unwrap_err()
+                .code,
+            "INPUT_READ_FAILED"
+        );
+        let mut ok_stdin = std::io::Cursor::new(br#"{"from":"stdin"}"#.to_vec());
+        assert_eq!(
+            read_command_input_from(&dir, "-", &mut ok_stdin).unwrap(),
+            json!({"from": "stdin"})
+        );
+        struct FailingReader;
+        impl Read for FailingReader {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::other("boom"))
+            }
+        }
+        assert_eq!(
+            read_command_input_from(&dir, "-", &mut FailingReader)
+                .unwrap_err()
+                .code,
+            "INPUT_READ_FAILED"
+        );
+        let mut bad_utf8 = std::io::Cursor::new(vec![0xff, 0xfe]);
+        assert_eq!(
+            read_command_input_from(&dir, "-", &mut bad_utf8)
+                .unwrap_err()
+                .code,
+            "INPUT_INVALID_JSON"
+        );
+        let mut bad_json = std::io::Cursor::new(b"{".to_vec());
+        assert_eq!(
+            read_command_input_from(&dir, "-", &mut bad_json)
+                .unwrap_err()
+                .code,
+            "INPUT_INVALID_JSON"
+        );
+        let mut arr_json = std::io::Cursor::new(b"[1,2]".to_vec());
+        assert_eq!(
+            read_command_input_from(&dir, "-", &mut arr_json)
+                .unwrap_err()
+                .code,
+            "INPUT_OBJECT_REQUIRED"
+        );
+
+        for sample in [&b""[..], b"a", b"ab", b"abc", b"abcd", &[0xfb, 0xff, 0xbf]] {
+            let enc = base64url_encode(sample);
+            assert_eq!(base64url_decode(&enc).unwrap(), sample);
+        }
+        assert_eq!(base64url_decode("QUJD+/==").unwrap(), vec![65, 66, 67, 251]);
+        assert!(base64url_decode("a").is_err());
+        assert!(base64url_decode("!!!!").is_err());
+
+        let binding = json!({"type": "process", "limit": 20});
+        assert_eq!(query_cursor(None, &binding).unwrap(), 0);
+        let cur = next_cursor(40, &binding);
+        assert_eq!(query_cursor(Some(&cur), &binding).unwrap(), 40);
+        assert_eq!(
+            query_cursor(Some("!!!!"), &binding).unwrap_err().code,
+            "CURSOR_INVALID"
+        );
+        let bad_utf8_cur = base64url_encode(&[0xff, 0xfe]);
+        assert_eq!(
+            query_cursor(Some(&bad_utf8_cur), &binding)
+                .unwrap_err()
+                .code,
+            "CURSOR_INVALID"
+        );
+        let bad_json_cur = base64url_encode(b"{");
+        assert_eq!(
+            query_cursor(Some(&bad_json_cur), &binding)
+                .unwrap_err()
+                .code,
+            "CURSOR_INVALID"
+        );
+        assert_eq!(
+            query_cursor(Some(&cur), &json!({"other": 1}))
+                .unwrap_err()
+                .code,
+            "CURSOR_INVALID"
+        );
+        let bad_off_cur = base64url_encode(
+            json!({"offset": -1, "binding": content_digest(&binding)})
+                .to_string()
+                .as_bytes(),
+        );
+        assert_eq!(
+            query_cursor(Some(&bad_off_cur), &binding).unwrap_err().code,
+            "CURSOR_INVALID"
+        );
+
+        let mut env_xdg = BTreeMap::new();
+        env_xdg.insert("XDG_STATE_HOME".to_string(), "/tmp/xdg".to_string());
+        assert_eq!(
+            resolve_cli_state_directory_with(&env_xdg, &dir, "linux", Some("/home/u")),
+            PathBuf::from("/tmp/xdg/tiangong-lca-cli")
+        );
+        let mut env_win = BTreeMap::new();
+        env_win.insert("LOCALAPPDATA".to_string(), "/tmp/localapp".to_string());
+        assert_eq!(
+            resolve_cli_state_directory_with(&env_win, &dir, "win32", Some("/home/u")),
+            PathBuf::from("/tmp/localapp/tiangong-lca-cli")
+        );
+        let empty_env = BTreeMap::new();
+        assert_eq!(
+            resolve_cli_state_directory_with(&empty_env, &dir, "linux", Some("/home/u")),
+            PathBuf::from("/home/u/.local/state/tiangong-lca-cli")
+        );
+        assert_eq!(
+            resolve_cli_state_directory_with(&empty_env, &dir, "darwin", None),
+            strip_windows_verbatim_prefix(dir.join(".tiangong-lca-cli-state"))
+        );
+        let _ = resolve_cli_state_directory(&empty_env, &dir);
 
         let _ = fs::remove_dir_all(&dir);
     }

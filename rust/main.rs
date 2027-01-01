@@ -1,5 +1,8 @@
+mod classification;
+mod dataset_local;
 mod envelope;
 mod library;
+mod model_calc;
 mod supabase_http;
 mod tidas_exec;
 
@@ -40,7 +43,7 @@ const CORE_HELP_COMMANDS: &[&str] = &[
     "review",
 ];
 
-const DATASET_TYPES: &[&str] = &[
+pub(crate) const DATASET_TYPES: &[&str] = &[
     "flow",
     "process",
     "model",
@@ -125,6 +128,7 @@ pub(crate) struct CliResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct NextAction {
     pub(crate) description: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
     pub(crate) command: String,
 }
 
@@ -291,7 +295,7 @@ fn has_json_flag_before_separator(argv: &[String]) -> bool {
     slice.iter().any(|arg| arg == "--json")
 }
 
-fn cli_failure(
+pub(crate) fn cli_failure(
     code: &str,
     message: String,
     exit_code: u8,
@@ -506,7 +510,7 @@ Environment:
     )
 }
 
-fn dataset_actions_for(dataset_type: &str) -> Vec<&'static str> {
+pub(crate) fn dataset_actions_for(dataset_type: &str) -> Vec<&'static str> {
     if dataset_type == "lciamethod" {
         return vec!["contract", "validate"];
     }
@@ -1056,7 +1060,7 @@ fn parse_command_line(args: &[String]) -> Result<ParsedCommandLine, String> {
     })
 }
 
-fn not_implemented(selected: &str, emit_json_stdout: bool) -> CliResult {
+pub(crate) fn not_implemented(selected: &str, emit_json_stdout: bool) -> CliResult {
     cli_failure(
         "RUST_COMMAND_NOT_IMPLEMENTED",
         format!(
@@ -1110,19 +1114,76 @@ fn execute_cli(
             };
             return library::run_library_command(&argv[1..], &ctx);
         }
+        if first == "setup" {
+            let package_root = envelope::detect_package_root();
+            let runner = model_calc::SystemModelEngineRunner;
+            return model_calc::run_setup_command(
+                &argv[1..],
+                cwd,
+                env_map,
+                package_root.as_deref(),
+                &runner,
+            );
+        }
+        if first == "calculation" {
+            let package_root = envelope::detect_package_root();
+            return model_calc::run_calculation_command(
+                &argv[1..],
+                cwd,
+                cfg!(windows),
+                package_root.as_deref(),
+            );
+        }
         if first == "dataset" {
+            let package_root = envelope::detect_package_root();
             match argv.get(1).map(String::as_str) {
-                None => return not_implemented("dataset", emit_json_stdout),
-                Some(sub) if sub.starts_with('-') => {
-                    return not_implemented("dataset", emit_json_stdout);
+                None => {
+                    return dataset_local::run_dataset_group_help(
+                        &argv[1..],
+                        package_root.as_deref(),
+                    );
                 }
-                Some(sub)
-                    if DATASET_TYPES.contains(&sub)
-                        || matches!(
-                            sub,
-                            "batch-apply" | "classification" | "maintenance" | "import-lca"
-                        ) =>
-                {
+                Some(sub) if sub.starts_with('-') => {
+                    return dataset_local::run_dataset_group_help(
+                        &argv[1..],
+                        package_root.as_deref(),
+                    );
+                }
+                Some("import-lca") => {
+                    let runner = tidas_exec::SystemTidasRunner;
+                    return tidas_exec::run_dataset_import_lca_command(
+                        &argv[2..],
+                        cwd,
+                        env_map,
+                        &runner,
+                        emit_json_stdout,
+                    );
+                }
+                Some("classification") => {
+                    return classification::run_classification_command(
+                        &argv[2..],
+                        cwd,
+                        cfg!(windows),
+                        package_root.as_deref(),
+                        emit_json_stdout,
+                    );
+                }
+                Some(sub) if DATASET_TYPES.contains(&sub) => {
+                    let mut stdin = std::io::stdin();
+                    let runner = model_calc::SystemModelEngineRunner;
+                    let mut ctx = dataset_local::DatasetCommandContext {
+                        cwd,
+                        env: env_map,
+                        offline,
+                        is_windows: cfg!(windows),
+                        package_root: package_root.as_deref(),
+                        emit_json_stdout,
+                        stdin: &mut stdin,
+                        model_runner: &runner,
+                    };
+                    return dataset_local::run_dataset_command(&argv[1..], &mut ctx);
+                }
+                Some(sub) if matches!(sub, "batch-apply" | "maintenance") => {
                     return not_implemented(&format!("dataset {sub}"), emit_json_stdout);
                 }
                 Some(sub) => return unknown_command("dataset", Some(sub), emit_json_stdout),
@@ -1132,8 +1193,6 @@ fn execute_cli(
             first,
             "auth"
                 | "report"
-                | "setup"
-                | "calculation"
                 | "review"
                 | "runtime"
                 | "pcr"
@@ -1415,11 +1474,30 @@ mod tests {
         let ds_no_sub = unknown_command("dataset", None, false);
         assert_eq!(ds_no_sub.exit_code, 2);
 
+        let ds_group = execute_cli(&s(&["dataset"]), &dir, &mut BTreeMap::new());
+        assert_eq!(ds_group.exit_code, 0);
+        let ds_help = execute_cli(&s(&["dataset", "--help"]), &dir, &mut BTreeMap::new());
+        assert_eq!(ds_help.exit_code, 0);
+        let ds_imp_help = execute_cli(
+            &s(&["dataset", "import-lca", "--help"]),
+            &dir,
+            &mut BTreeMap::new(),
+        );
+        assert_eq!(ds_imp_help.exit_code, 0);
+        let ds_cls_help = execute_cli(
+            &s(&["dataset", "classification", "--help"]),
+            &dir,
+            &mut BTreeMap::new(),
+        );
+        assert_eq!(ds_cls_help.exit_code, 0);
+        let setup_help = execute_cli(&s(&["setup", "--help"]), &dir, &mut BTreeMap::new());
+        assert_eq!(setup_help.exit_code, 0);
+        let calc_help = execute_cli(&s(&["calculation", "--help"]), &dir, &mut BTreeMap::new());
+        assert_eq!(calc_help.exit_code, 0);
+
         for args in [
-            s(&["dataset"]),
-            s(&["dataset", "--help"]),
             s(&["dataset", "process", "get"]),
-            s(&["setup", "model-calculation"]),
+            s(&["dataset", "batch-apply"]),
             s(&["runtime", "describe"]),
             s(&["--", "auth", "whoami"]),
         ] {

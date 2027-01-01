@@ -173,6 +173,7 @@ jobs:
           components: ${{ matrix.primary && 'rustfmt, clippy, llvm-tools-preview' || 'rustfmt, clippy' }}
 
       - name: Cache Cargo registry and target
+        if: runner.environment == 'github-hosted'
         uses: Swatinem/rust-cache@eedcf2fb1c22f010a0eb66b92f378c110977f266 # v2
 
       - name: Install prebuilt cargo-llvm-cov on primary Linux runner
