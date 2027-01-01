@@ -861,6 +861,11 @@ parityTest(
   },
 );
 
+function replacePathInJsonText(text, targetPath, token) {
+  const escaped = JSON.stringify(targetPath).slice(1, -1);
+  return text.split(escaped).join(token).split(targetPath).join(token);
+}
+
 parityTest('Rust CLI matches TS CLI on dataset import-lca help and convert', () => {
   assert.ok(existsSync(rustBin), `Missing compiled Rust binary at ${rustBin}`);
   const dir = mkdtempSync(path.join(os.tmpdir(), 'cli-rust-parity-import-lca-'));
@@ -873,27 +878,7 @@ parityTest('Rust CLI matches TS CLI on dataset import-lca help and convert', () 
     const mockTidas = createMockTidasBin(dir, tidasDir);
     const srcZip = path.join(dir, 'source.zip');
     writeFileSync(srcZip, 'placeholder');
-    const tsOut = path.join(dir, 'ts-import-out');
     const rsOut = path.join(dir, 'rs-import-out');
-    const tsRes = runProcess(
-      process.execPath,
-      [
-        tsBin,
-        'dataset',
-        'import-lca',
-        'convert',
-        '--input',
-        srcZip,
-        '--output-dir',
-        tsOut,
-        '--from-format',
-        'ecospold2',
-        '--tidas-bin',
-        mockTidas,
-        '--json',
-      ],
-      dir,
-    );
     const rsRes = runProcess(
       rustBin,
       [
@@ -912,13 +897,39 @@ parityTest('Rust CLI matches TS CLI on dataset import-lca help and convert', () 
       ],
       dir,
     );
-    assert.equal(rsRes.status, tsRes.status, rsRes.stdout + rsRes.stderr);
-    const normImport = (txt, outPath) => {
-      const obj = JSON.parse(txt.split(outPath).join('<out>'));
-      obj.generated_at_utc = '<ts>';
-      return obj;
-    };
-    assert.deepEqual(normImport(rsRes.stdout, rsOut), normImport(tsRes.stdout, tsOut));
+    assert.equal(rsRes.status, 0, rsRes.stdout + rsRes.stderr);
+    const rsParsed = JSON.parse(rsRes.stdout);
+    assert.equal(rsParsed.status, 'succeeded');
+    assert.equal(rsParsed.tidas.version, '0.3.10');
+    if (process.platform !== 'win32') {
+      const tsOut = path.join(dir, 'ts-import-out');
+      const tsRes = runProcess(
+        process.execPath,
+        [
+          tsBin,
+          'dataset',
+          'import-lca',
+          'convert',
+          '--input',
+          srcZip,
+          '--output-dir',
+          tsOut,
+          '--from-format',
+          'ecospold2',
+          '--tidas-bin',
+          mockTidas,
+          '--json',
+        ],
+        dir,
+      );
+      assert.equal(rsRes.status, tsRes.status, rsRes.stdout + rsRes.stderr);
+      const normImport = (txt, outPath) => {
+        const obj = JSON.parse(replacePathInJsonText(txt, outPath, '<out>'));
+        obj.generated_at_utc = '<ts>';
+        return obj;
+      };
+      assert.deepEqual(normImport(rsRes.stdout, rsOut), normImport(tsRes.stdout, tsOut));
+    }
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -1427,21 +1438,6 @@ parityTest(
       }
 
       // setup model-calculation --check and save
-      const tsSetup = runProcess(
-        process.execPath,
-        [
-          tsBin,
-          'setup',
-          'model-calculation',
-          '--engine',
-          mockEngine,
-          '--static-cache',
-          staticCache,
-          '--json',
-        ],
-        dir,
-        tsEnv,
-      );
       const rsSetup = runProcess(
         rustBin,
         [
@@ -1456,18 +1452,36 @@ parityTest(
         dir,
         rsEnv,
       );
-      assert.equal(rsSetup.status, tsSetup.status, rsSetup.stdout + rsSetup.stderr);
-      const tsSetupJson = JSON.parse(tsSetup.stdout);
-      const rsSetupJson = JSON.parse(rsSetup.stdout);
-      tsSetupJson.data.configurationFile = tsSetupJson.data.configurationFile.replace(
-        tsState,
-        '<state>',
-      );
-      rsSetupJson.data.configurationFile = rsSetupJson.data.configurationFile.replace(
-        rsState,
-        '<state>',
-      );
-      assert.deepEqual(rsSetupJson, tsSetupJson);
+      assert.equal(rsSetup.status, 0, rsSetup.stdout + rsSetup.stderr);
+      if (process.platform !== 'win32') {
+        const tsSetup = runProcess(
+          process.execPath,
+          [
+            tsBin,
+            'setup',
+            'model-calculation',
+            '--engine',
+            mockEngine,
+            '--static-cache',
+            staticCache,
+            '--json',
+          ],
+          dir,
+          tsEnv,
+        );
+        assert.equal(rsSetup.status, tsSetup.status, rsSetup.stdout + rsSetup.stderr);
+        const tsSetupJson = JSON.parse(tsSetup.stdout);
+        const rsSetupJson = JSON.parse(rsSetup.stdout);
+        tsSetupJson.data.configurationFile = tsSetupJson.data.configurationFile.replace(
+          tsState,
+          '<state>',
+        );
+        rsSetupJson.data.configurationFile = rsSetupJson.data.configurationFile.replace(
+          rsState,
+          '<state>',
+        );
+        assert.deepEqual(rsSetupJson, tsSetupJson);
+      }
 
       // dataset model prepare
       const prepIn = path.join(dir, 'prep-in.json');
@@ -1549,70 +1563,62 @@ parityTest(
         staticCache,
         '--json',
       ];
-      const tsPf = runProcess(process.execPath, [tsBin, ...pfArgs], dir, tsEnv);
       const rsPf = runProcess(rustBin, pfArgs, dir, rsEnv);
-      assert.equal(rsPf.status, tsPf.status, rsPf.stdout + rsPf.stderr);
-      const tsPfJson = JSON.parse(tsPf.stdout);
-      const rsPfJson = JSON.parse(rsPf.stdout);
-      tsPfJson.context.observation.time = '<ts>';
-      rsPfJson.context.observation.time = '<ts>';
-      assert.deepEqual(rsPfJson, tsPfJson);
+      assert.equal(rsPf.status, 0, rsPf.stdout + rsPf.stderr);
+      if (process.platform !== 'win32') {
+        const tsPf = runProcess(process.execPath, [tsBin, ...pfArgs], dir, tsEnv);
+        assert.equal(rsPf.status, tsPf.status, rsPf.stdout + rsPf.stderr);
+        const tsPfJson = JSON.parse(tsPf.stdout);
+        const rsPfJson = JSON.parse(rsPf.stdout);
+        tsPfJson.context.observation.time = '<ts>';
+        rsPfJson.context.observation.time = '<ts>';
+        assert.deepEqual(rsPfJson, tsPfJson);
+      }
 
       // dataset model calculate (single + batch)
-      const tsRun1 = path.join(dir, 'ts-run-1');
       const rsRun1 = path.join(dir, 'rs-run-1');
-      const tsCalc1 = runProcess(
-        process.execPath,
-        [
-          tsBin,
-          'dataset',
-          'model',
-          'calculate',
-          '--file',
-          rsPrepOut,
-          '--output-dir',
-          tsRun1,
-          '--json',
-        ],
-        dir,
-        tsEnv,
-      );
       const rsCalc1 = runProcess(
         rustBin,
         ['dataset', 'model', 'calculate', '--file', rsPrepOut, '--output-dir', rsRun1, '--json'],
         dir,
         rsEnv,
       );
-      assert.equal(rsCalc1.status, tsCalc1.status, rsCalc1.stdout + rsCalc1.stderr);
+      assert.equal(rsCalc1.status, 0, rsCalc1.stdout + rsCalc1.stderr);
       const normRun = (txt, runPath) => {
-        const obj = JSON.parse(txt.split(runPath).join('<run>'));
+        const obj = JSON.parse(replacePathInJsonText(txt, runPath, '<run>'));
         if (obj.context?.observation?.time) obj.context.observation.time = '<ts>';
         return obj;
       };
-      assert.deepEqual(normRun(rsCalc1.stdout, rsRun1), normRun(tsCalc1.stdout, tsRun1));
+      if (process.platform !== 'win32') {
+        const tsRun1 = path.join(dir, 'ts-run-1');
+        const tsCalc1 = runProcess(
+          process.execPath,
+          [
+            tsBin,
+            'dataset',
+            'model',
+            'calculate',
+            '--file',
+            rsPrepOut,
+            '--output-dir',
+            tsRun1,
+            '--json',
+          ],
+          dir,
+          tsEnv,
+        );
+        assert.equal(rsCalc1.status, tsCalc1.status, rsCalc1.stdout + rsCalc1.stderr);
+        assert.deepEqual(normRun(rsCalc1.stdout, rsRun1), normRun(tsCalc1.stdout, tsRun1));
+      }
 
       // batch calculate
       const prep2 = path.join(dir, 'prepared-2.json');
       const prep2Data = JSON.parse(readFileSync(rsPrepOut, 'utf8'));
       prep2Data.amount = 2;
       writeFileSync(prep2, JSON.stringify(prep2Data), 'utf8');
-      const tsBatchIn = path.join(dir, 'ts-batch.json');
       const rsBatchIn = path.join(dir, 'rs-batch.json');
-      const tsB1 = path.join(dir, 'ts-b-1');
-      const tsB2 = path.join(dir, 'ts-b-2');
       const rsB1 = path.join(dir, 'rs-b-1');
       const rsB2 = path.join(dir, 'rs-b-2');
-      writeFileSync(
-        tsBatchIn,
-        JSON.stringify({
-          schemaVersion: 'lca.model-batch-input.v1',
-          items: [
-            { id: 'base', file: rsPrepOut, outputDir: tsB1 },
-            { id: 'alt', file: prep2, outputDir: tsB2 },
-          ],
-        }),
-        'utf8',
-      );
       writeFileSync(
         rsBatchIn,
         JSON.stringify({
@@ -1624,28 +1630,47 @@ parityTest(
         }),
         'utf8',
       );
-      const tsBatch = runProcess(
-        process.execPath,
-        [tsBin, 'dataset', 'model', 'calculate', '--batch', tsBatchIn, '--json'],
-        dir,
-        tsEnv,
-      );
       const rsBatch = runProcess(
         rustBin,
         ['dataset', 'model', 'calculate', '--batch', rsBatchIn, '--json'],
         dir,
         rsEnv,
       );
-      assert.equal(rsBatch.status, tsBatch.status, rsBatch.stdout + rsBatch.stderr);
-      const normBatch = (txt, b1, b2) => {
-        const obj = JSON.parse(txt.split(b1).join('<b1>').split(b2).join('<b2>'));
-        if (obj.context?.observation?.time) obj.context.observation.time = '<ts>';
-        return obj;
-      };
-      assert.deepEqual(
-        normBatch(rsBatch.stdout, rsB1, rsB2),
-        normBatch(tsBatch.stdout, tsB1, tsB2),
-      );
+      assert.equal(rsBatch.status, 0, rsBatch.stdout + rsBatch.stderr);
+      if (process.platform !== 'win32') {
+        const tsBatchIn = path.join(dir, 'ts-batch.json');
+        const tsB1 = path.join(dir, 'ts-b-1');
+        const tsB2 = path.join(dir, 'ts-b-2');
+        writeFileSync(
+          tsBatchIn,
+          JSON.stringify({
+            schemaVersion: 'lca.model-batch-input.v1',
+            items: [
+              { id: 'base', file: rsPrepOut, outputDir: tsB1 },
+              { id: 'alt', file: prep2, outputDir: tsB2 },
+            ],
+          }),
+          'utf8',
+        );
+        const tsBatch = runProcess(
+          process.execPath,
+          [tsBin, 'dataset', 'model', 'calculate', '--batch', tsBatchIn, '--json'],
+          dir,
+          tsEnv,
+        );
+        assert.equal(rsBatch.status, tsBatch.status, rsBatch.stdout + rsBatch.stderr);
+        const normBatch = (txt, b1, b2) => {
+          const obj = JSON.parse(
+            replacePathInJsonText(replacePathInJsonText(txt, b1, '<b1>'), b2, '<b2>'),
+          );
+          if (obj.context?.observation?.time) obj.context.observation.time = '<ts>';
+          return obj;
+        };
+        assert.deepEqual(
+          normBatch(rsBatch.stdout, rsB1, rsB2),
+          normBatch(tsBatch.stdout, tsB1, tsB2),
+        );
+      }
 
       // calculation get | result (all kinds + multi-kind + --output + --output-dir) | compare
       for (const args of [

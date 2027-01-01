@@ -1518,22 +1518,51 @@ mod tests {
             "CURSOR_INVALID"
         );
 
+        let xdg_dir = dir.join("xdg");
+        let localapp_dir = dir.join("localapp");
+        let home_dir = dir.join("home");
         let mut env_xdg = BTreeMap::new();
-        env_xdg.insert("XDG_STATE_HOME".to_string(), "/tmp/xdg".to_string());
+        env_xdg.insert(
+            "XDG_STATE_HOME".to_string(),
+            xdg_dir.to_string_lossy().into_owned(),
+        );
         assert_eq!(
-            resolve_cli_state_directory_with(&env_xdg, &dir, "linux", Some("/home/u")),
-            PathBuf::from("/tmp/xdg/tiangong-lca-cli")
+            resolve_cli_state_directory_with(
+                &env_xdg,
+                &dir,
+                "linux",
+                Some(&home_dir.to_string_lossy())
+            ),
+            strip_windows_verbatim_prefix(xdg_dir.join("tiangong-lca-cli"))
         );
         let mut env_win = BTreeMap::new();
-        env_win.insert("LOCALAPPDATA".to_string(), "/tmp/localapp".to_string());
+        env_win.insert(
+            "LOCALAPPDATA".to_string(),
+            localapp_dir.to_string_lossy().into_owned(),
+        );
         assert_eq!(
-            resolve_cli_state_directory_with(&env_win, &dir, "win32", Some("/home/u")),
-            PathBuf::from("/tmp/localapp/tiangong-lca-cli")
+            resolve_cli_state_directory_with(
+                &env_win,
+                &dir,
+                "win32",
+                Some(&home_dir.to_string_lossy())
+            ),
+            strip_windows_verbatim_prefix(localapp_dir.join("tiangong-lca-cli"))
         );
         let empty_env = BTreeMap::new();
         assert_eq!(
-            resolve_cli_state_directory_with(&empty_env, &dir, "linux", Some("/home/u")),
-            PathBuf::from("/home/u/.local/state/tiangong-lca-cli")
+            resolve_cli_state_directory_with(
+                &empty_env,
+                &dir,
+                "linux",
+                Some(&home_dir.to_string_lossy())
+            ),
+            strip_windows_verbatim_prefix(
+                home_dir
+                    .join(".local")
+                    .join("state")
+                    .join("tiangong-lca-cli")
+            )
         );
         assert_eq!(
             resolve_cli_state_directory_with(&empty_env, &dir, "darwin", None),
