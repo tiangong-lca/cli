@@ -30,9 +30,9 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2026-12-30
-lastReviewedCommit: 7ce4a06dcb3ac6aac2327a104024ae826ba42c07
-lastReviewedNote: 'Added global --offline hard guard (CLI_OFFLINE_NETWORK_BLOCKED), dataset model preflight, and stateless library commands backed by Node 24 node:sqlite (CLI #667).'
+lastReviewedAt: 2027-01-02
+lastReviewedCommit: d1bc0f44312b11f263dc3c96ca89665f3a02bc7b
+lastReviewedNote: 'Lazy-load CLI command and heavy SDK/Supabase adapters on demand via src/shared/lazy-import.ts (CLI #671).'
 related:
   - ../../AGENTS.md
   - ../../.docpact/config.yaml
@@ -47,7 +47,7 @@ Managed-host launch selection stays in the generic CLI manager. Dedicated protoc
 
 ## 0.2.0 command layers
 
-`src/cli-composition.ts` resolves production defaults once, and `src/cli.ts` routes the typed Dataset, Review, environment and authentication adapters and delegates their public parsing and presentation to `src/commands/`. Retained runtime protocols keep their authorization and execution contracts. Old business roots and generic Dataset compatibility routes are removed; there is no alias or fallback dispatcher. The migration comparison records the exact removed surface.
+`src/cli-composition.ts` resolves production defaults once (loading heavy SDK/Supabase adapters lazily through `src/shared/lazy-import.ts`), and `src/cli.ts` dynamically loads command and adapter modules per route (with `src/adapters/library.ts` also deferring `dataset-read.js` to `pull-tiangong`) so lightweight invocations (`--version`, `--help`, `--help --json`, `runtime describe`, offline `library search`) avoid eagerly importing `@tiangong-lca/tidas-sdk` or `@supabase/supabase-js`. Retained runtime protocols keep their authorization and execution contracts. Old business roots and generic Dataset compatibility routes are removed; there is no alias or fallback dispatcher. The migration comparison records the exact removed surface.
 
 - `src/cli-deps.ts`: internal composition dependencies, result types and shared failure projection, without package exports.
 - `src/commands/`: strict CLI argument/help handling, bounded output and local artifact coordination. Auth service, Release, admin, package tools, classification maintenance and ordinary maintenance have bounded modules; Study, PCR and runtime parsing also lives here; specialized result schemas and safety checks retain their own contracts.

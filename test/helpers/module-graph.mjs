@@ -21,6 +21,8 @@ export function imports(source) {
   for (const match of source.matchAll(declarations)) references.push(match[1]);
   for (const match of source.matchAll(/\bimport\(\s*['"]([^'"]+)['"]\s*\)/gu))
     references.push(match[1]);
+  for (const match of source.matchAll(/\bloadModule(?:<[^>]*>)?\(\s*['"]([^'"]+)['"]/gu))
+    references.push(match[1]);
   for (const match of source.matchAll(/\bimport\s*['"]([^'"]+)['"]/gu)) references.push(match[1]);
   return references;
 }
