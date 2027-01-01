@@ -1,3 +1,8 @@
+mod envelope;
+mod library;
+mod supabase_http;
+mod tidas_exec;
+
 use serde::Serialize;
 use std::collections::BTreeMap;
 use std::env;
@@ -61,7 +66,8 @@ const DATASET_SUBCOMMANDS: &[&str] = &[
     "batch-apply",
 ];
 
-const LIBRARY_ACTIONS: &[&str] = &["import", "search", "inspect", "export-lci", "pull-tiangong"];
+pub(crate) const LIBRARY_ACTIONS: &[&str] =
+    &["import", "search", "inspect", "export-lci", "pull-tiangong"];
 
 const REVIEW_ACTIONS: &[&str] = &[
     "submit",
@@ -110,16 +116,16 @@ struct DotEnvStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct CliResult {
-    exit_code: u8,
-    stdout: String,
-    stderr: String,
+pub(crate) struct CliResult {
+    pub(crate) exit_code: u8,
+    pub(crate) stdout: String,
+    pub(crate) stderr: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct NextAction {
-    description: String,
-    command: String,
+pub(crate) struct NextAction {
+    pub(crate) description: String,
+    pub(crate) command: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -330,7 +336,11 @@ fn edit_distance(left: &str, right: &str) -> usize {
     previous[right_chars.len()]
 }
 
-fn suggest_commands<'a>(query: &str, candidates: &[&'a str], limit: usize) -> Vec<&'a str> {
+pub(crate) fn suggest_commands<'a>(
+    query: &str,
+    candidates: &[&'a str],
+    limit: usize,
+) -> Vec<&'a str> {
     let normalized = query.trim().to_lowercase();
     if normalized.is_empty() {
         return Vec::new();
@@ -1072,7 +1082,7 @@ fn execute_cli(
             count: 0,
         }
     };
-    let (stripped, _offline) = extract_offline_flag(raw_argv);
+    let (stripped, offline) = extract_offline_flag(raw_argv);
     let argv = normalize_root_arguments(&stripped);
     let emit_json_stdout = has_json_flag_before_separator(&argv);
 
@@ -1085,6 +1095,21 @@ fn execute_cli(
     }
 
     if let Some(first) = argv.first().map(String::as_str) {
+        if first == "library" {
+            let package_root = envelope::detect_package_root();
+            let tidas_runner = tidas_exec::SystemTidasRunner;
+            let http_transport = supabase_http::UreqTransport;
+            let ctx = library::LibraryCommandContext {
+                cwd,
+                env: env_map,
+                offline,
+                is_windows: cfg!(windows),
+                package_root: package_root.as_deref(),
+                tidas_runner: &tidas_runner,
+                http_transport: &http_transport,
+            };
+            return library::run_library_command(&argv[1..], &ctx);
+        }
         if first == "dataset" {
             match argv.get(1).map(String::as_str) {
                 None => return not_implemented("dataset", emit_json_stdout),
@@ -1109,7 +1134,6 @@ fn execute_cli(
                 | "report"
                 | "setup"
                 | "calculation"
-                | "library"
                 | "review"
                 | "runtime"
                 | "pcr"
@@ -1327,6 +1351,14 @@ mod tests {
 
         let help_sub = execute_cli(&s(&["-h", "--", "ignored"]), &dir, &mut BTreeMap::new());
         assert_eq!(help_sub.exit_code, 0);
+
+        let lib_help = execute_cli(
+            &s(&["library", "--help", "--json"]),
+            &dir,
+            &mut BTreeMap::new(),
+        );
+        assert_eq!(lib_help.exit_code, 0);
+        assert!(lib_help.stdout.contains("\"library\""));
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1387,7 +1419,7 @@ mod tests {
             s(&["dataset"]),
             s(&["dataset", "--help"]),
             s(&["dataset", "process", "get"]),
-            s(&["library", "search"]),
+            s(&["setup", "model-calculation"]),
             s(&["runtime", "describe"]),
             s(&["--", "auth", "whoami"]),
         ] {

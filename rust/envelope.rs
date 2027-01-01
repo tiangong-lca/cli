@@ -1,0 +1,1090 @@
+use serde::Serialize;
+use serde_json::{Map, Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use crate::{CliResult, NextAction};
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandErrorCategory {
+    Input,
+    Conflict,
+    CapabilityUnsupported,
+    Authentication,
+    Authorization,
+    Precondition,
+    Service,
+    NotFoundOrNotVisible,
+    Environment,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AppError {
+    pub code: String,
+    pub message: String,
+    pub category: Option<CommandErrorCategory>,
+    pub exit_code: Option<u8>,
+    pub is_input: bool,
+}
+
+impl AppError {
+    pub fn input(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+            category: Some(command_error_category(code).unwrap_or(CommandErrorCategory::Input)),
+            exit_code: None,
+            is_input: true,
+        }
+    }
+
+    pub fn cli(code: &str, message: impl Into<String>, exit_code: u8) -> Self {
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+            category: None,
+            exit_code: Some(exit_code),
+            is_input: false,
+        }
+    }
+
+    pub fn mapped_store(self) -> Self {
+        if !self.is_input && self.code != "CLI_OFFLINE_NETWORK_BLOCKED" {
+            Self::input(&self.code, self.message)
+        } else {
+            self
+        }
+    }
+}
+
+pub fn command_error_category(code: &str) -> Option<CommandErrorCategory> {
+    match code {
+        "ADMIT_INPUT_EMPTY"
+        | "AUTH_EXPECTATION_INVALID"
+        | "BATCH_CHECKPOINT_INVALID"
+        | "BATCH_CONCURRENCY_INVALID"
+        | "BATCH_MANIFEST_INVALID"
+        | "CAS_EXPECTED_CONTENT_REQUIRED"
+        | "IDENTITY_INPUT_INVALID"
+        | "LIBRARY_IMPORT_EMPTY"
+        | "LIBRARY_PROCESS_INVALID"
+        | "LIFECYCLEMODEL_CONNECTION_VERSION_MISMATCH"
+        | "LIFECYCLEMODEL_PROCESS_IDENTITY_MISMATCH"
+        | "LIFECYCLEMODEL_QUANTITY_BASIS_CONFLICT" => Some(CommandErrorCategory::Input),
+        "DATASET_NOT_FOUND"
+        | "LIBRARY_NOT_FOUND"
+        | "LIBRARY_PROCESS_NOT_FOUND"
+        | "REVIEW_MATERIALS_UNAVAILABLE"
+        | "REVIEW_NOT_FOUND" => Some(CommandErrorCategory::NotFoundOrNotVisible),
+        "LIBRARY_EXPORT_FORBIDDEN" => Some(CommandErrorCategory::Authorization),
+        "BATCH_RUN_LOCK_TIMEOUT"
+        | "IDENTITY_SEARCH_INSUFFICIENT"
+        | "IDENTITY_VERDICT_HUMAN_REQUIRED"
+        | "IDENTITY_VERDICT_REQUIRED"
+        | "IDENTITY_VERDICT_REUSE_REQUIRED"
+        | "LIBRARY_IMPORT_INCOMPLETE"
+        | "LIBRARY_LCI_INCOMPLETE_EXCHANGES"
+        | "LIBRARY_REFERENCE_EXCHANGE_INVALID"
+        | "LIBRARY_UPR_REQUIRES_SOLVE"
+        | "PROCESS_FLOW_NAME_ADMISSION_BLOCKED"
+        | "REFERENCE_CHECK_FAILED"
+        | "VALIDATION_REQUIRED" => Some(CommandErrorCategory::Precondition),
+        "CLI_OFFLINE_NETWORK_BLOCKED" => Some(CommandErrorCategory::Environment),
+        "CAPABILITY_UNSUPPORTED"
+        | "CHECKS_UNSUPPORTED"
+        | "CLASSIFICATION_AUDIT_TYPE_UNSUPPORTED"
+        | "CLASSIFICATION_TYPE_UNSUPPORTED"
+        | "CURSOR_UNSUPPORTED"
+        | "DATASET_IMPORT_LCA_PLATFORM_UNSUPPORTED"
+        | "DATASET_MAINTENANCE_ACTION_UNSUPPORTED"
+        | "DATASET_MAINTENANCE_OPERATION_UNSUPPORTED"
+        | "IDENTITY_ADMISSION_TYPE_EXCLUDED"
+        | "IDENTITY_ADMISSION_TYPE_UNSUPPORTED"
+        | "LCA_RELEASE_ACTION_UNSUPPORTED"
+        | "LIFECYCLEMODEL_ALLOCATION_TRANSFORMATION_UNSUPPORTED"
+        | "LIFECYCLEMODEL_CONNECTION_MAPPING_UNSUPPORTED"
+        | "LIFECYCLEMODEL_PROJECTION_MODE_UNSUPPORTED"
+        | "LIFECYCLEMODEL_VARIABLE_INVENTORY_UNSUPPORTED"
+        | "OAUTH_BROWSER_UNSUPPORTED"
+        | "PUBLISH_UNSUPPORTED"
+        | "REQUEST_FIELD_UNSUPPORTED"
+        | "REVIEW_SELECTION_UNSUPPORTED"
+        | "REVIEW_STATE_UNSUPPORTED"
+        | "REVIEW_TYPE_UNSUPPORTED"
+        | "RUNTIME_HOST_UNSUPPORTED"
+        | "RUNTIME_NODE_UNSUPPORTED"
+        | "RUNTIME_PLATFORM_UNSUPPORTED"
+        | "TYPE_UNSUPPORTED"
+        | "UNSUPPORTED_REMOTE_COMMAND"
+        | "UNSUPPORTED_SCHEMA"
+        | "WORKFLOW_INPUT_UNSUPPORTED" => Some(CommandErrorCategory::CapabilityUnsupported),
+        "AUTH_CHECK_FAILED"
+        | "AUTH_IDENTITY_CAPTURE_TIME_INVALID"
+        | "AUTH_IDENTITY_EXPECTATION_INVALID"
+        | "AUTH_IDENTITY_PROJECT_INVALID"
+        | "AUTH_IDENTITY_RECEIPT_INVALID"
+        | "AUTH_IDENTITY_REMOTE_INVALID_JSON"
+        | "AUTH_IDENTITY_REMOTE_REJECTED"
+        | "AUTH_IDENTITY_REMOTE_REQUEST_FAILED"
+        | "AUTH_IDENTITY_RESPONSE_INVALID"
+        | "AUTH_IDENTITY_RESPONSE_TOO_LARGE"
+        | "AUTH_IDENTITY_SESSION_FAILED"
+        | "AUTH_IDENTITY_TIMEOUT_INVALID"
+        | "AUTH_IDENTITY_VERSION_INVALID"
+        | "AUTH_LOOPBACK_CALLBACK_REQUIRED"
+        | "AUTH_LOOPBACK_DIAGNOSTIC_FAILED"
+        | "AUTH_OPERATION_FAILED"
+        | "AUTH_REQUIRED"
+        | "OAUTH_ACCESS_TOKEN_REQUIRED"
+        | "OAUTH_AUTHORIZATION_CODE_INVALID"
+        | "OAUTH_AUTHORIZATION_DENIED"
+        | "OAUTH_AUTHORIZATION_START_FAILED"
+        | "OAUTH_BROWSER_OPEN_FAILED"
+        | "OAUTH_CLIENT_ID_INVALID"
+        | "OAUTH_LOGIN_TIMEOUT"
+        | "OAUTH_LOGIN_TIMEOUT_INVALID"
+        | "OAUTH_LOOPBACK_BIND_FAILED"
+        | "OAUTH_PKCE_CHALLENGE_INVALID"
+        | "OAUTH_PKCE_VERIFIER_INVALID"
+        | "OAUTH_PROJECT_URL_INVALID"
+        | "OAUTH_RANDOMNESS_INVALID"
+        | "OAUTH_REDIRECT_URI_INVALID"
+        | "OAUTH_REFRESH_TOKEN_REQUIRED"
+        | "OAUTH_REQUEST_FAILED"
+        | "OAUTH_RESPONSE_INVALID"
+        | "OAUTH_RESPONSE_TOO_LARGE"
+        | "OAUTH_STATE_INVALID"
+        | "OAUTH_TOKEN_RESPONSE_INVALID"
+        | "OAUTH_USERINFO_INVALID"
+        | "STUDY_SESSION_BINDING_INVALID"
+        | "SUPABASE_ACCESS_TOKEN_INVALID"
+        | "SUPABASE_AUTH_MODE_INVALID"
+        | "SUPABASE_AUTH_SESSION_INVALID"
+        | "SUPABASE_OAUTH_CLIENT_ID_REQUIRED"
+        | "SUPABASE_OAUTH_LOGIN_REQUIRED"
+        | "SUPABASE_OAUTH_REFRESH_UNAVAILABLE"
+        | "SUPABASE_OAUTH_RUNTIME_REQUIRED"
+        | "SUPABASE_OAUTH_SESSION_CACHE_REQUIRED"
+        | "SUPABASE_OAUTH_SESSION_CHANGED"
+        | "UNEXPECTED_SESSION_FAILURE" => Some(CommandErrorCategory::Authentication),
+        "ATTACHMENT_SCOPE_MISMATCH"
+        | "AUTH_ACCOUNT_MISMATCH"
+        | "AUTH_IDENTITY_PROJECT_MISMATCH"
+        | "AUTH_IDENTITY_SESSION_MISMATCH"
+        | "AUTH_IDENTITY_USER_MISMATCH"
+        | "BATCH_CHECKPOINT_CONFLICT"
+        | "BATCH_RUN_LOCK_IDENTITY_CONFLICT"
+        | "CONTENT_CONFLICT"
+        | "CREATE_CONFLICT"
+        | "DATASET_IMPORT_LCA_TIDAS_EXIT_MISMATCH"
+        | "DELETE_CONFLICT"
+        | "EXPECTED_BEFORE_HASH_MISMATCH"
+        | "IDEMPOTENCY_CONFLICT"
+        | "IDENTITY_BINDING_MISMATCH"
+        | "IDENTITY_MISMATCH"
+        | "LIBRARY_PROCESS_AMBIGUOUS"
+        | "OAUTH_STATE_MISMATCH"
+        | "OWNER_CONFLICT"
+        | "PIN_CONFLICT"
+        | "REFERENCE_MISMATCH"
+        | "REQUEST_CONFLICT"
+        | "REVIEW_STATE_CONFLICT"
+        | "REVIEW_TARGET_CONFLICT"
+        | "RUNTIME_CACHE_CONFLICT"
+        | "RUNTIME_IDENTITY_MISMATCH"
+        | "RUNTIME_INSTALL_CONFLICT"
+        | "RUNTIME_LEASE_CONFLICT"
+        | "SAVE_CONFLICT"
+        | "SAVE_DRAFT_READBACK_MISMATCH"
+        | "SUPABASE_RUNTIME_PROFILE_MISMATCH"
+        | "TARGET_OWNER_MISMATCH"
+        | "TRANSLATION_STALE"
+        | "VERSION_CONFLICT" => Some(CommandErrorCategory::Conflict),
+        _ => None,
+    }
+}
+
+pub struct FailureInfo {
+    pub code: String,
+    pub category: CommandErrorCategory,
+    pub message: String,
+    pub exit_code: u8,
+}
+
+fn is_model_input_diagnostic(code: &str) -> bool {
+    matches!(
+        code,
+        "CLI_OFFLINE_NETWORK_BLOCKED"
+            | "LIFECYCLEMODEL_PROCESS_IDENTITY_MISMATCH"
+            | "LIFECYCLEMODEL_CONNECTION_MAPPING_UNSUPPORTED"
+            | "LIFECYCLEMODEL_CONNECTION_VERSION_MISMATCH"
+            | "LIFECYCLEMODEL_VARIABLE_INVENTORY_UNSUPPORTED"
+            | "LIFECYCLEMODEL_QUANTITY_BASIS_CONFLICT"
+            | "LIFECYCLEMODEL_ALLOCATION_QUANTITY_BASIS_CONFLICT"
+            | "TRIAGE_INPUT_INVALID"
+            | "TRIAGE_APPLY_DOCUMENT_REQUIRED"
+            | "ELEMENTARY_DIRECTION_INPUT_INVALID"
+    )
+}
+
+pub fn command_failure(error: &AppError) -> FailureInfo {
+    let invalid_input = error.is_input || error.exit_code == Some(2);
+    let category = if error.is_input {
+        error.category.unwrap_or(CommandErrorCategory::Input)
+    } else {
+        command_error_category(&error.code).unwrap_or(if invalid_input {
+            CommandErrorCategory::Input
+        } else {
+            CommandErrorCategory::Service
+        })
+    };
+    let message = if error.is_input || is_model_input_diagnostic(&error.code) {
+        error.message.clone()
+    } else if category == CommandErrorCategory::Authentication {
+        "Authentication or identity verification failed. Inspect auth doctor-auth in the selected environment.".to_string()
+    } else {
+        "Operation failed. Inspect the command contract, target service and authentication."
+            .to_string()
+    };
+    let exit_code = if error.code == "CLI_OFFLINE_NETWORK_BLOCKED" {
+        69
+    } else if matches!(
+        category,
+        CommandErrorCategory::Conflict
+            | CommandErrorCategory::Authentication
+            | CommandErrorCategory::Authorization
+            | CommandErrorCategory::Precondition
+            | CommandErrorCategory::NotFoundOrNotVisible
+            | CommandErrorCategory::Environment
+    ) {
+        1
+    } else if invalid_input {
+        2
+    } else {
+        1
+    };
+    FailureInfo {
+        code: error.code.clone(),
+        category,
+        message,
+        exit_code,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ArtifactRecord {
+    pub path: String,
+    pub purpose: String,
+    pub bytes: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WarningRecord {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct CommandErrorBody {
+    pub category: CommandErrorCategory,
+    pub code: String,
+    pub message: String,
+    #[serde(rename = "httpStatus", skip_serializing_if = "Option::is_none")]
+    pub http_status: Option<u16>,
+    #[serde(rename = "serviceCode", skip_serializing_if = "Option::is_none")]
+    pub service_code: Option<String>,
+    #[serde(rename = "timedOut", skip_serializing_if = "Option::is_none")]
+    pub timed_out: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct CommandResult {
+    #[serde(rename = "schemaVersion")]
+    pub schema_version: u8,
+    pub operation: String,
+    pub status: String,
+    pub outcome: String,
+    pub summary: String,
+    pub data: Value,
+    pub context: Value,
+    pub completeness: Value,
+    pub artifacts: Vec<ArtifactRecord>,
+    pub warnings: Vec<WarningRecord>,
+    pub error: Option<CommandErrorBody>,
+    #[serde(rename = "nextActions")]
+    pub next_actions: Vec<NextAction>,
+    #[serde(rename = "replyTemplate")]
+    pub reply_template: Option<String>,
+}
+
+impl CommandResult {
+    pub fn new(operation: impl Into<String>) -> Self {
+        Self {
+            schema_version: 1,
+            operation: operation.into(),
+            status: "completed".to_string(),
+            outcome: "completed".to_string(),
+            summary: String::new(),
+            data: json!({}),
+            context: json!({}),
+            completeness: json!({}),
+            artifacts: Vec::new(),
+            warnings: Vec::new(),
+            error: None,
+            next_actions: Vec::new(),
+            reply_template: None,
+        }
+    }
+}
+
+pub fn category_outcome(category: CommandErrorCategory) -> &'static str {
+    match category {
+        CommandErrorCategory::Input => "invalid_input",
+        CommandErrorCategory::Conflict => "conflict",
+        CommandErrorCategory::CapabilityUnsupported => "capability_unsupported",
+        CommandErrorCategory::Authentication => "authentication",
+        CommandErrorCategory::Authorization => "authorization",
+        CommandErrorCategory::Precondition => "precondition",
+        CommandErrorCategory::Service => "service",
+        CommandErrorCategory::NotFoundOrNotVisible => "not_found_or_not_visible",
+        CommandErrorCategory::Environment => "environment",
+    }
+}
+
+pub fn strip_windows_verbatim_prefix(path: PathBuf) -> PathBuf {
+    let raw = path.to_string_lossy();
+    if let Some(stripped) = raw.strip_prefix(r"\\?\") {
+        PathBuf::from(stripped)
+    } else {
+        path
+    }
+}
+
+pub fn find_package_root_from(start: &Path) -> Option<PathBuf> {
+    let mut current = Some(start);
+    for _ in 0..6 {
+        let dir = current?;
+        if dir.join("assets/reply-templates/query-result.md").is_file() {
+            let resolved = fs::canonicalize(dir).unwrap();
+            return Some(strip_windows_verbatim_prefix(resolved));
+        }
+        current = dir.parent();
+    }
+    None
+}
+
+pub fn detect_package_root() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().and_then(find_package_root_from))
+}
+
+pub fn attach_reply_template(value: &mut CommandResult, name: &str, package_root: Option<&Path>) {
+    let effective = if name == "command-failed"
+        && value
+            .error
+            .as_ref()
+            .is_some_and(|err| err.category == CommandErrorCategory::Conflict)
+    {
+        "conflict-result"
+    } else {
+        name
+    };
+    if let Some(root) = package_root {
+        let file = root
+            .join("assets")
+            .join("reply-templates")
+            .join(format!("{effective}.md"));
+        if file.is_file() {
+            value.reply_template = Some(file.to_string_lossy().into_owned());
+            return;
+        }
+    }
+    value.warnings.push(WarningRecord {
+        code: "REPLY_TEMPLATE_UNAVAILABLE".to_string(),
+        message: "Reply template unavailable; use the actual result.".to_string(),
+    });
+}
+
+pub fn render_result(value: &CommandResult, json: bool, exit_code: u8) -> CliResult {
+    if json {
+        return CliResult {
+            exit_code,
+            stdout: format!("{}\n", serde_json::to_string(value).unwrap()),
+            stderr: String::new(),
+        };
+    }
+    let mut lines = vec![value.summary.clone()];
+    if let Some(err) = &value.error
+        && let Some(http_status) = err.http_status
+    {
+        let display_code = err.service_code.as_deref().unwrap_or(&err.code);
+        lines.push(format!("HTTP {http_status} ({display_code})"));
+        if err.message != value.summary {
+            lines.push(err.message.clone());
+        }
+    }
+    for artifact in &value.artifacts {
+        lines.push(format!("{}: {}", artifact.purpose, artifact.path));
+    }
+    for warning in &value.warnings {
+        lines.push(warning.message.clone());
+    }
+    for next in &value.next_actions {
+        lines.push(format!("{}: {}", next.description, next.command));
+    }
+    if let Some(tpl) = &value.reply_template {
+        lines.push(format!("Reply template: {tpl}"));
+    }
+    CliResult {
+        exit_code,
+        stdout: format!("{}\n", lines.join("\n")),
+        stderr: String::new(),
+    }
+}
+
+pub fn shell_argument(value: &str, is_windows: bool) -> String {
+    if is_windows {
+        format!("'{}'", value.replace('\'', "''"))
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+
+pub fn resolve_path(cwd: &Path, input: &str) -> PathBuf {
+    let raw = Path::new(input);
+    let combined = if raw.is_absolute() {
+        raw.to_path_buf()
+    } else {
+        cwd.join(raw)
+    };
+    let mut normalized = PathBuf::new();
+    for component in combined.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                normalized.pop();
+            }
+            other => normalized.push(other.as_os_str()),
+        }
+    }
+    strip_windows_verbatim_prefix(normalized)
+}
+
+pub fn write_private_file_atomic(
+    path: &Path,
+    content: &str,
+    overwrite: bool,
+) -> std::io::Result<()> {
+    let parent = path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(dir) = parent {
+        fs::create_dir_all(dir)?;
+    }
+    let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp = PathBuf::from(format!(
+        "{}.{}.{}.tmp",
+        path.to_string_lossy(),
+        std::process::id(),
+        seq
+    ));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let result = opts
+        .open(&temp)
+        .and_then(|mut file| {
+            file.write_all(content.as_bytes())
+                .and_then(|()| file.sync_all())
+        })
+        .and_then(|()| {
+            if overwrite {
+                fs::rename(&temp, path)
+            } else {
+                fs::hard_link(&temp, path)
+            }
+        });
+    let _ = fs::remove_file(&temp);
+    result
+}
+
+pub fn write_command_output(
+    cwd: &Path,
+    file: &str,
+    value: &Value,
+    force: bool,
+) -> Result<ArtifactRecord, AppError> {
+    let output = resolve_path(cwd, file);
+    let text = format!("{}\n", serde_json::to_string_pretty(value).unwrap());
+    write_private_file_atomic(&output, &text, force).map_err(|_| {
+        AppError::input(
+            "OUTPUT_UNAVAILABLE",
+            "Could not write output; choose a writable new path or use --force to replace a separate output.",
+        )
+    })?;
+    Ok(ArtifactRecord {
+        path: output.to_string_lossy().into_owned(),
+        purpose: "complete_result".to_string(),
+        bytes: text.len(),
+    })
+}
+
+pub fn json_f64(value: f64) -> Value {
+    if value == 0.0 {
+        return Value::from(0_i64);
+    }
+    if value.fract() == 0.0 && value.abs() <= 9_007_199_254_740_991.0 {
+        return Value::from(value as i64);
+    }
+    serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number)
+}
+
+pub fn format_utc_iso8601(now: SystemTime) -> String {
+    let dur = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let total_secs = dur.as_secs();
+    let millis = dur.subsec_millis();
+    let days = (total_secs / 86_400) as i64;
+    let secs_of_day = total_secs % 86_400;
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    let second = secs_of_day % 60;
+
+    // Howard Hinnant's civil_from_days algorithm (exact Gregorian proleptic calendar).
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(month <= 2);
+
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+}
+
+pub fn render_command_help(manifest: &Map<String, Value>) -> String {
+    fn help_lines(value: &Value, prefix: &str) -> Vec<String> {
+        match value {
+            Value::Array(items) => items
+                .iter()
+                .flat_map(|item| help_lines(item, prefix))
+                .collect(),
+            Value::Object(map) => map
+                .iter()
+                .flat_map(|(key, item)| {
+                    let next = if prefix.is_empty() {
+                        key.clone()
+                    } else {
+                        format!("{prefix}.{key}")
+                    };
+                    help_lines(item, &next)
+                })
+                .collect(),
+            Value::String(s) => vec![format!(
+                "  {}{s}",
+                if prefix.is_empty() {
+                    String::new()
+                } else {
+                    format!("{prefix}: ")
+                }
+            )],
+            other => vec![format!(
+                "  {}{other}",
+                if prefix.is_empty() {
+                    String::new()
+                } else {
+                    format!("{prefix}: ")
+                }
+            )],
+        }
+    }
+
+    let options_value = manifest.get("options").map(|opt| match opt {
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|entry| match entry.as_str() {
+                    Some(name) if name.starts_with('-') => Value::String(name.to_string()),
+                    Some(name) => Value::String(format!("--{name}")),
+                    None => entry.clone(),
+                })
+                .collect(),
+        ),
+        other => other.clone(),
+    });
+
+    let sections: [(&str, Option<&Value>); 11] = [
+        (
+            "Actions",
+            manifest
+                .get("implementedActions")
+                .or_else(|| manifest.get("actions")),
+        ),
+        ("Unavailable actions", manifest.get("unavailableActions")),
+        ("Options", options_value.as_ref()),
+        (
+            "Input",
+            manifest.get("request").or_else(|| manifest.get("input")),
+        ),
+        ("Defaults", manifest.get("defaults")),
+        ("Effects", manifest.get("effects")),
+        ("Limits", manifest.get("limitations")),
+        ("Results", manifest.get("result")),
+        ("Errors", manifest.get("errors")),
+        ("Recovery", manifest.get("recovery")),
+        ("Examples", manifest.get("examples")),
+    ];
+
+    let body = sections
+        .into_iter()
+        .filter_map(|(title, value)| {
+            let val = value?;
+            if val.is_null() {
+                return None;
+            }
+            if let Value::Array(items) = val
+                && items.is_empty()
+            {
+                return None;
+            }
+            if let Value::Object(map) = val
+                && map.is_empty()
+            {
+                return None;
+            }
+            Some(format!("{title}:\n{}", help_lines(val, "").join("\n")))
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    let command = manifest
+        .get("command")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    format!("Usage: tiangong-lca {command} [options]\n\n{body}\n")
+}
+
+#[derive(Debug, Default)]
+pub struct ParsedOptions {
+    pub flags: BTreeSet<String>,
+    pub singles: BTreeMap<String, String>,
+    pub multiples: BTreeMap<String, Vec<String>>,
+}
+
+pub fn parse_strict_options(
+    args: &[String],
+    allowed_options: &[&str],
+    boolean_options: &[&str],
+    multi_options: &[&str],
+    error_message: &str,
+) -> Result<ParsedOptions, AppError> {
+    let mut parsed = ParsedOptions::default();
+    let mut seen_single = BTreeSet::new();
+    let mut index = 0;
+
+    while index < args.len() {
+        let arg = &args[index];
+        if arg == "--" {
+            if index + 1 < args.len() {
+                return Err(AppError::input("ARGUMENTS_INVALID", error_message));
+            }
+            break;
+        }
+        if arg == "-h" {
+            if !allowed_options.contains(&"help") || !seen_single.insert("help".to_string()) {
+                return Err(AppError::input("ARGUMENTS_INVALID", error_message));
+            }
+            parsed.flags.insert("help".to_string());
+            index += 1;
+            continue;
+        }
+        let Some(rest) = arg.strip_prefix("--") else {
+            return Err(AppError::input("ARGUMENTS_INVALID", error_message));
+        };
+        let (name, inline_value) = match rest.split_once('=') {
+            Some((k, v)) => (k, Some(v)),
+            None => (rest, None),
+        };
+        if !allowed_options.contains(&name) {
+            return Err(AppError::input("ARGUMENTS_INVALID", error_message));
+        }
+        let is_bool = boolean_options.contains(&name);
+        let is_multi = multi_options.contains(&name);
+        if !is_multi && !seen_single.insert(name.to_string()) {
+            return Err(AppError::input("ARGUMENTS_INVALID", error_message));
+        }
+        if is_bool {
+            if inline_value.is_some() {
+                return Err(AppError::input("ARGUMENTS_INVALID", error_message));
+            }
+            parsed.flags.insert(name.to_string());
+            index += 1;
+        } else {
+            let value = match inline_value {
+                Some(v) => {
+                    index += 1;
+                    v.to_string()
+                }
+                None => {
+                    let Some(next) = args.get(index + 1) else {
+                        return Err(AppError::input("ARGUMENTS_INVALID", error_message));
+                    };
+                    index += 2;
+                    next.clone()
+                }
+            };
+            if is_multi {
+                parsed
+                    .multiples
+                    .entry(name.to_string())
+                    .or_default()
+                    .push(value);
+            } else {
+                parsed.singles.insert(name.to_string(), value);
+            }
+        }
+    }
+
+    Ok(parsed)
+}
+
+pub fn require_text(value: Option<&String>, label: &str) -> Result<String, AppError> {
+    match value {
+        Some(raw) if !raw.trim().is_empty() => Ok(raw.trim().to_string()),
+        _ => Err(AppError::input(
+            "VALUE_REQUIRED",
+            format!("{label} must be a non-empty string."),
+        )),
+    }
+}
+
+pub fn optional_text(value: Option<&String>, label: &str) -> Result<Option<String>, AppError> {
+    match value {
+        None => Ok(None),
+        Some(raw) => require_text(Some(raw), label).map(Some),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    fn temp_dir(label: &str) -> PathBuf {
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("tg-cli-env-{label}-{}-{seq}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn error_categories_and_failures_cover_all_variants() {
+        assert_eq!(
+            command_error_category("LIBRARY_IMPORT_EMPTY"),
+            Some(CommandErrorCategory::Input)
+        );
+        assert_eq!(
+            command_error_category("LIBRARY_NOT_FOUND"),
+            Some(CommandErrorCategory::NotFoundOrNotVisible)
+        );
+        assert_eq!(
+            command_error_category("LIBRARY_EXPORT_FORBIDDEN"),
+            Some(CommandErrorCategory::Authorization)
+        );
+        assert_eq!(
+            command_error_category("LIBRARY_UPR_REQUIRES_SOLVE"),
+            Some(CommandErrorCategory::Precondition)
+        );
+        assert_eq!(
+            command_error_category("CLI_OFFLINE_NETWORK_BLOCKED"),
+            Some(CommandErrorCategory::Environment)
+        );
+        assert_eq!(
+            command_error_category("CAPABILITY_UNSUPPORTED"),
+            Some(CommandErrorCategory::CapabilityUnsupported)
+        );
+        assert_eq!(
+            command_error_category("SUPABASE_OAUTH_LOGIN_REQUIRED"),
+            Some(CommandErrorCategory::Authentication)
+        );
+        assert_eq!(
+            command_error_category("LIBRARY_PROCESS_AMBIGUOUS"),
+            Some(CommandErrorCategory::Conflict)
+        );
+        assert_eq!(command_error_category("UNKNOWN_CUSTOM_CODE"), None);
+
+        for (cat, expected) in [
+            (CommandErrorCategory::Input, "invalid_input"),
+            (CommandErrorCategory::Conflict, "conflict"),
+            (
+                CommandErrorCategory::CapabilityUnsupported,
+                "capability_unsupported",
+            ),
+            (CommandErrorCategory::Authentication, "authentication"),
+            (CommandErrorCategory::Authorization, "authorization"),
+            (CommandErrorCategory::Precondition, "precondition"),
+            (CommandErrorCategory::Service, "service"),
+            (
+                CommandErrorCategory::NotFoundOrNotVisible,
+                "not_found_or_not_visible",
+            ),
+            (CommandErrorCategory::Environment, "environment"),
+        ] {
+            assert_eq!(category_outcome(cat), expected);
+        }
+
+        let offline = AppError::cli("CLI_OFFLINE_NETWORK_BLOCKED", "blocked", 69);
+        let offline_mapped = offline.clone().mapped_store();
+        assert!(!offline_mapped.is_input);
+        let f_off = command_failure(&offline);
+        assert_eq!(f_off.exit_code, 69);
+        assert_eq!(f_off.message, "blocked");
+
+        let auth = AppError::cli("SUPABASE_OAUTH_LOGIN_REQUIRED", "secret details", 1);
+        let f_auth = command_failure(&auth);
+        assert_eq!(f_auth.exit_code, 1);
+        assert!(
+            f_auth
+                .message
+                .contains("Authentication or identity verification failed")
+        );
+
+        let srv = AppError::cli("SOMETHING_ELSE", "raw boom", 1);
+        let f_srv = command_failure(&srv);
+        assert_eq!(f_srv.category, CommandErrorCategory::Service);
+        assert_eq!(f_srv.exit_code, 1);
+        assert!(f_srv.message.contains("Operation failed."));
+
+        let cli_input = AppError::cli("OTHER_INPUT", "bad", 2);
+        let f_in = command_failure(&cli_input);
+        assert_eq!(f_in.category, CommandErrorCategory::Input);
+        assert_eq!(f_in.exit_code, 2);
+
+        let inp = AppError::input("VALUE_REQUIRED", "missing");
+        assert!(inp.clone().mapped_store().is_input);
+        assert_eq!(command_failure(&inp).exit_code, 2);
+
+        let mapped = AppError::cli("LIBRARY_NOT_FOUND", "not found", 1).mapped_store();
+        assert!(mapped.is_input);
+        assert_eq!(command_failure(&mapped).exit_code, 1);
+    }
+
+    #[test]
+    fn presentation_paths_files_time_and_help_rendering() {
+        let dir = temp_dir("pres");
+        assert_eq!(
+            strip_windows_verbatim_prefix(PathBuf::from(r"\\?\C:\foo")),
+            PathBuf::from(r"C:\foo")
+        );
+        assert_eq!(
+            strip_windows_verbatim_prefix(PathBuf::from("/tmp/x")),
+            PathBuf::from("/tmp/x")
+        );
+        assert!(find_package_root_from(&dir).is_none());
+        assert!(find_package_root_from(Path::new("/")).is_none());
+        let mut no_root_tpl = CommandResult::new("op");
+        no_root_tpl.summary = "Plain ok".to_string();
+        attach_reply_template(&mut no_root_tpl, "query-result", None);
+        assert_eq!(no_root_tpl.warnings[0].code, "REPLY_TEMPLATE_UNAVAILABLE");
+        let plain_text = render_result(&no_root_tpl, false, 0);
+        assert!(plain_text.stdout.contains("Plain ok"));
+        // Also cover write_private_file_atomic with no parent component (temp filename in cwd? use error path via empty path).
+        assert!(write_private_file_atomic(Path::new(""), "x", true).is_err());
+        fs::create_dir_all(dir.join("assets/reply-templates")).unwrap();
+        fs::write(dir.join("assets/reply-templates/query-result.md"), "ok").unwrap();
+        fs::write(dir.join("assets/reply-templates/conflict-result.md"), "ok").unwrap();
+        let nested = dir.join("a/b");
+        fs::create_dir_all(&nested).unwrap();
+        assert!(find_package_root_from(&nested).is_some());
+        let _ = detect_package_root();
+
+        let mut res = CommandResult::new("library search");
+        res.summary = "Summary line".to_string();
+        res.artifacts.push(ArtifactRecord {
+            path: "/tmp/out.json".to_string(),
+            purpose: "complete_result".to_string(),
+            bytes: 42,
+        });
+        res.warnings.push(WarningRecord {
+            code: "W1".to_string(),
+            message: "Warning text".to_string(),
+        });
+        res.next_actions.push(NextAction {
+            description: "Next".to_string(),
+            command: "tiangong-lca --help".to_string(),
+        });
+        res.error = Some(CommandErrorBody {
+            category: CommandErrorCategory::Conflict,
+            code: "CONFLICT".to_string(),
+            message: "Different detail".to_string(),
+            http_status: Some(409),
+            service_code: None,
+            timed_out: None,
+        });
+        attach_reply_template(&mut res, "command-failed", Some(&dir));
+        assert!(
+            res.reply_template
+                .as_deref()
+                .unwrap()
+                .ends_with("conflict-result.md")
+        );
+        let text_out = render_result(&res, false, 1);
+        assert!(text_out.stdout.contains("HTTP 409 (CONFLICT)"));
+        assert!(text_out.stdout.contains("Different detail"));
+        assert!(text_out.stdout.contains("complete_result: /tmp/out.json"));
+        assert!(text_out.stdout.contains("Warning text"));
+        assert!(text_out.stdout.contains("Next: tiangong-lca --help"));
+        assert!(text_out.stdout.contains("Reply template:"));
+
+        let mut missing_tpl = CommandResult::new("op");
+        attach_reply_template(&mut missing_tpl, "missing-template", Some(&dir));
+        assert_eq!(missing_tpl.warnings[0].code, "REPLY_TEMPLATE_UNAVAILABLE");
+        let json_out = render_result(&missing_tpl, true, 0);
+        assert!(json_out.stdout.starts_with('{'));
+
+        let mut same_summary_err = CommandResult::new("op");
+        same_summary_err.summary = "Same".to_string();
+        same_summary_err.error = Some(CommandErrorBody {
+            category: CommandErrorCategory::Service,
+            code: "ERR".to_string(),
+            message: "Same".to_string(),
+            http_status: Some(500),
+            service_code: Some("57014".to_string()),
+            timed_out: Some(true),
+        });
+        let same_out = render_result(&same_summary_err, false, 1);
+        assert!(same_out.stdout.contains("HTTP 500 (57014)"));
+
+        assert_eq!(shell_argument("a'b", false), "'a'\\''b'");
+        assert_eq!(shell_argument("a'b", true), "'a''b'");
+        assert_eq!(
+            resolve_path(&dir, "./sub/../file.json"),
+            strip_windows_verbatim_prefix(dir.join("file.json"))
+        );
+        assert_eq!(
+            resolve_path(Path::new("."), "x.json"),
+            PathBuf::from("x.json")
+        );
+        assert_eq!(
+            resolve_path(&dir, dir.to_str().unwrap()),
+            strip_windows_verbatim_prefix(dir.clone())
+        );
+
+        let out_file = dir.join("nested/out.json");
+        let art = write_command_output(&dir, out_file.to_str().unwrap(), &json!({"a": 1}), false)
+            .unwrap();
+        assert!(art.bytes > 0);
+        assert!(
+            write_command_output(&dir, out_file.to_str().unwrap(), &json!({"a": 2}), false)
+                .is_err()
+        );
+        assert!(
+            write_command_output(&dir, out_file.to_str().unwrap(), &json!({"a": 2}), true).is_ok()
+        );
+
+        assert_eq!(json_f64(-0.0), json!(0));
+        assert_eq!(json_f64(2.0), json!(2));
+        assert_eq!(json_f64(0.65), json!(0.65));
+        assert_eq!(json_f64(f64::NAN), Value::Null);
+        assert_eq!(format_utc_iso8601(UNIX_EPOCH), "1970-01-01T00:00:00.000Z");
+        assert_eq!(
+            format_utc_iso8601(UNIX_EPOCH + Duration::from_secs(1_767_225_600)),
+            "2026-01-01T00:00:00.000Z"
+        );
+        assert_eq!(
+            format_utc_iso8601(UNIX_EPOCH + Duration::from_secs(1_780_000_000)),
+            "2026-05-28T20:26:40.000Z"
+        );
+
+        let mut manifest = Map::new();
+        manifest.insert("command".to_string(), json!("demo"));
+        manifest.insert("options".to_string(), json!(["help", "-x", 1]));
+        manifest.insert(
+            "defaults".to_string(),
+            json!({"nested": {"limit": 10}, "k": "v"}),
+        );
+        manifest.insert("errors".to_string(), json!([]));
+        manifest.insert("recovery".to_string(), json!({}));
+        manifest.insert("result".to_string(), Value::Null);
+        let help = render_command_help(&manifest);
+        assert!(help.contains("--help"));
+        assert!(help.contains("-x"));
+        assert!(help.contains("nested.limit: 10"));
+        assert!(help.contains("k: v"));
+
+        let mut manifest2 = Map::new();
+        manifest2.insert("command".to_string(), json!("demo2"));
+        manifest2.insert("options".to_string(), json!("raw-opt"));
+        let help2 = render_command_help(&manifest2);
+        assert!(help2.contains("raw-opt"));
+
+        let s = |v: &[&str]| v.iter().map(|x| (*x).to_string()).collect::<Vec<_>>();
+        let p = parse_strict_options(
+            &s(&[
+                "-h",
+                "--flag",
+                "--name=val",
+                "--multi",
+                "a",
+                "--multi=b",
+                "--",
+            ]),
+            &["help", "flag", "name", "multi"],
+            &["help", "flag"],
+            &["multi"],
+            "bad",
+        )
+        .unwrap();
+        assert!(p.flags.contains("help"));
+        assert!(p.flags.contains("flag"));
+        assert_eq!(p.singles.get("name").map(String::as_str), Some("val"));
+        assert_eq!(p.multiples.get("multi").unwrap(), &s(&["a", "b"]));
+
+        for bad in [
+            s(&["--", "pos"]),
+            s(&["-h", "-h"]),
+            s(&["pos"]),
+            s(&["--unknown"]),
+            s(&["--name", "a", "--name", "b"]),
+            s(&["--flag=true"]),
+            s(&["--name"]),
+        ] {
+            assert!(
+                parse_strict_options(
+                    &bad,
+                    &["help", "flag", "name"],
+                    &["help", "flag"],
+                    &[],
+                    "bad"
+                )
+                .is_err()
+            );
+        }
+        assert!(require_text(None, "--x").is_err());
+        assert!(require_text(Some(&"  ".to_string()), "--x").is_err());
+        assert_eq!(
+            require_text(Some(&" ok ".to_string()), "--x").unwrap(),
+            "ok"
+        );
+        assert_eq!(optional_text(None, "--x").unwrap(), None);
+        assert_eq!(
+            optional_text(Some(&" ok ".to_string()), "--x").unwrap(),
+            Some("ok".to_string())
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+}
