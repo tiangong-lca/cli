@@ -93,6 +93,32 @@ jobs:
       - name: Run quality gate
         run: node ./scripts/ci/run-quality-gate.mjs ${{ matrix.primary && '--primary' || '' }}
 
+      - name: Set up Rust toolchain from rust-toolchain.toml
+        uses: dtolnay/rust-toolchain@4cda84d5c5c54efe2404f9d843567869ab1699d4
+        with:
+          components: ${{ matrix.primary && 'rustfmt, clippy, llvm-tools-preview' || 'rustfmt, clippy' }}
+
+      - name: Install prebuilt cargo-llvm-cov on primary Linux runner
+        if: matrix.primary
+        uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2
+        with:
+          tool: cargo-llvm-cov
+
+      - name: Run Rust formatting, clippy, tests, release build, and parity gate
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "${{ matrix.primary }}" = "true" ]; then
+            cargo fmt --all --check
+          fi
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked --all-targets
+          cargo build --release --locked
+          if [ "${{ matrix.primary }}" = "true" ]; then
+            cargo llvm-cov --locked --all-targets --fail-under-lines 100 --fail-under-functions 100 --fail-under-regions 100
+          fi
+          node --import tsx --test test/rust-parity.test.mjs
+
   quality-gate-summary:
     name: quality-gate summary
     if: always()

@@ -48,6 +48,7 @@ ownership:
           - src/cli-deps.ts
           - src/cli-composition.ts
           - src/commands/**
+          - rust/**
       ownerRepo: cli
     - id: command-families-and-runtime
       paths:
@@ -85,6 +86,7 @@ ownership:
         include:
           - .env.example
           - src/lib/auth/auth-identity-receipt.ts
+          - src/lib/auth/identity-receipt-contract.ts
           - src/lib/config/dotenv.ts
           - src/lib/config/env.ts
           - src/lib/transport/http.ts
@@ -104,6 +106,9 @@ ownership:
       paths:
         include:
           - .gitignore
+          - Cargo.toml
+          - Cargo.lock
+          - rust-toolchain.toml
           - package.json
           - pnpm-workspace.yaml
           - pnpm-lock.yaml
@@ -146,6 +151,10 @@ coverage:
     - docs/release-runbook.md
     - docs/release-setup.md
     - .gitignore
+    - Cargo.toml
+    - Cargo.lock
+    - rust-toolchain.toml
+    - rust/**
     - .env.example
     - package.json
     - pnpm-workspace.yaml
@@ -178,6 +187,7 @@ coverage:
     - dist/**
     - coverage/**
     - artifacts/**
+    - target/**
     - '*.log'
 
 freshness:
@@ -615,6 +625,8 @@ rules:
         kind: auth-public-parser
       - path: src/lib/auth/auth-identity-receipt.ts
         kind: auth-runtime
+      - path: src/lib/auth/identity-receipt-contract.ts
+        kind: auth-public-parser
       - path: src/lib/config/dotenv.ts
         kind: env-loading
       - path: src/lib/config/env.ts
@@ -683,6 +695,14 @@ rules:
         kind: versioned-release-identity
       - path: .gitignore
         kind: package-manager-guard
+      - path: Cargo.toml
+        kind: rust-manifest
+      - path: Cargo.lock
+        kind: dependency-lock
+      - path: rust-toolchain.toml
+        kind: runtime-config
+      - path: rust/**
+        kind: rust-command-surface
       - path: package.json
         kind: runtime-config
       - path: pnpm-workspace.yaml
