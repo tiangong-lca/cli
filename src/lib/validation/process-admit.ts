@@ -4,8 +4,8 @@ import { CliError } from '../../shared/errors.js';
 import {
   datasetIdentity,
   detectDatasetKind,
+  forEachDatasetRowInput,
   isRecord,
-  readDatasetRowsInput,
   unwrapDatasetPayload,
   type JsonObject,
 } from '../dataset/local.js';
@@ -132,7 +132,9 @@ function loadReferenceDocuments(referencePath: string): JsonObject[] {
   const documents: JsonObject[] = [];
   for (const file of files) {
     if (file.toLowerCase().endsWith('.jsonl')) {
-      documents.push(...readDatasetRowsInput(file));
+      forEachDatasetRowInput(file, (row) => {
+        documents.push(row);
+      });
       continue;
     }
     const parsed = readJsonInput(file);
@@ -181,14 +183,9 @@ export function runProcessAdmit(options: RunProcessAdmitOptions): ProcessAdmitRe
   let itemIndex = 0;
 
   for (const file of inputFiles) {
-    const rows = readDatasetRowsInput(file);
-    for (const [rowIndex, row] of rows.entries()) {
-      const source =
-        inputFiles.length === 1 && rows.length === 1
-          ? resolvedInput
-          : rows.length === 1
-            ? file
-            : `${file}#${rowIndex}`;
+    const fileStartIndex = items.length;
+    const rowCount = forEachDatasetRowInput(file, (row, rowIndex) => {
+      const source = `${file}#${rowIndex}`;
       const payload = unwrapDatasetPayload(row);
       const kind = detectDatasetKind(row);
       const identity = datasetIdentity(row, payload, kind);
@@ -224,7 +221,7 @@ export function runProcessAdmit(options: RunProcessAdmitOptions): ProcessAdmitRe
             },
           ],
         });
-        continue;
+        return;
       }
 
       const semanticContext = semanticContextFromInput(row);
@@ -332,6 +329,9 @@ export function runProcessAdmit(options: RunProcessAdmitOptions): ProcessAdmitRe
         issueCount: issues.length,
         issues,
       });
+    });
+    if (rowCount === 1) {
+      items[fileStartIndex]!.source = inputFiles.length === 1 ? resolvedInput : file;
     }
   }
 

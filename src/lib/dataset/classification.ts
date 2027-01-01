@@ -5,6 +5,7 @@ import { writeJsonArtifact, writeJsonLinesArtifact } from '../platform/artifacts
 import {
   cloneJson,
   firstNonEmpty,
+  forEachDatasetRowInput,
   isRecord,
   readDatasetRowsInput,
   trimToken,
@@ -723,35 +724,38 @@ function readDecisions(pathValue: string, rawInput?: unknown): JsonObject[] {
     : normalizeStructuredDecisions(readJsonInput(resolved));
 }
 
+function prepareRow(row: JsonObject, index: number): PreparedClassificationRow {
+  const payload = unwrapDatasetPayload(row);
+  const descriptor = DATASET_ROOTS.find((candidate) => isRecord(payload[candidate.rootKey]));
+  const root = descriptor ? (payload[descriptor.rootKey] as JsonObject) : {};
+  const info =
+    descriptor && isRecord(root[descriptor.informationKey])
+      ? (root[descriptor.informationKey] as JsonObject)
+      : {};
+  const dataSetInformation = isRecord(info.dataSetInformation)
+    ? (info.dataSetInformation as JsonObject)
+    : {};
+  const administrativeInformation = isRecord(root.administrativeInformation)
+    ? (root.administrativeInformation as JsonObject)
+    : {};
+  const publicationAndOwnership = isRecord(administrativeInformation.publicationAndOwnership)
+    ? (administrativeInformation.publicationAndOwnership as JsonObject)
+    : {};
+  return {
+    index,
+    row,
+    payload,
+    rootKey: descriptor?.rootKey ?? null,
+    informationKey: descriptor?.informationKey ?? null,
+    id: firstNonEmpty(row.id, dataSetInformation['common:UUID']),
+    version: firstNonEmpty(row.version, publicationAndOwnership['common:dataSetVersion']),
+  };
+}
+
 function prepareRows(inputPath: string, rawInput?: unknown): PreparedClassificationRow[] {
-  return readDatasetRowsInput(inputPath, rawInput).map((row, index) => {
-    const clonedRow = cloneJson(row);
-    const payload = unwrapDatasetPayload(clonedRow);
-    const descriptor = DATASET_ROOTS.find((candidate) => isRecord(payload[candidate.rootKey]));
-    const root = descriptor ? (payload[descriptor.rootKey] as JsonObject) : {};
-    const info =
-      descriptor && isRecord(root[descriptor.informationKey])
-        ? (root[descriptor.informationKey] as JsonObject)
-        : {};
-    const dataSetInformation = isRecord(info.dataSetInformation)
-      ? (info.dataSetInformation as JsonObject)
-      : {};
-    const administrativeInformation = isRecord(root.administrativeInformation)
-      ? (root.administrativeInformation as JsonObject)
-      : {};
-    const publicationAndOwnership = isRecord(administrativeInformation.publicationAndOwnership)
-      ? (administrativeInformation.publicationAndOwnership as JsonObject)
-      : {};
-    return {
-      index,
-      row: clonedRow,
-      payload,
-      rootKey: descriptor?.rootKey ?? null,
-      informationKey: descriptor?.informationKey ?? null,
-      id: firstNonEmpty(clonedRow.id, dataSetInformation['common:UUID']),
-      version: firstNonEmpty(clonedRow.version, publicationAndOwnership['common:dataSetVersion']),
-    };
-  });
+  return readDatasetRowsInput(inputPath, rawInput).map((row, index) =>
+    prepareRow(cloneJson(row), index),
+  );
 }
 
 function classificationContainer(
@@ -1130,33 +1134,37 @@ export async function runDatasetClassificationAudit(
     });
   }
   const { config, navigator } = navigatorFor(type);
-  const rows = prepareRows(options.inputPath, options.rawInput);
   const findings: DatasetClassificationAuditFinding[] = [];
   const blockers: DatasetClassificationBlocker[] = [];
-  for (const row of rows) {
-    for (const target of collectLocationTargets(row.payload)) {
-      const entry = navigator.entriesByCode.get(target.value);
-      const status = entry ? 'valid' : 'invalid';
-      findings.push({
-        row_index: row.index,
-        dataset_id: row.id,
-        dataset_version: row.version,
-        path: target.path,
-        value: target.value,
-        status,
-        description: entry?.text ?? null,
-      });
-      if (!entry) {
-        blockers.push({
-          code: 'location_code_invalid',
-          message: 'Location value is not a code from the bundled TIDAS location schema.',
+  const rowCount = forEachDatasetRowInput(
+    options.inputPath,
+    (rawRow, index) => {
+      const row = prepareRow(rawRow, index);
+      for (const target of collectLocationTargets(row.payload)) {
+        const entry = navigator.entriesByCode.get(target.value);
+        const status = entry ? 'valid' : 'invalid';
+        findings.push({
           row_index: row.index,
           dataset_id: row.id,
           dataset_version: row.version,
+          path: target.path,
+          value: target.value,
+          status,
+          description: entry?.text ?? null,
         });
+        if (!entry) {
+          blockers.push({
+            code: 'location_code_invalid',
+            message: 'Location value is not a code from the bundled TIDAS location schema.',
+            row_index: row.index,
+            dataset_id: row.id,
+            dataset_version: row.version,
+          });
+        }
       }
-    }
-  }
+    },
+    options.rawInput,
+  );
   const invalid = findings.filter((finding) => finding.status === 'invalid').length;
   const outDir = options.outDir ? path.resolve(options.outDir) : null;
   const findingsPath = outDir
@@ -1172,7 +1180,7 @@ export async function runDatasetClassificationAudit(
     schema_file: config.schemaFile,
     input_path: path.resolve(options.inputPath),
     counts: {
-      rows: rows.length,
+      rows: rowCount,
       location_targets: findings.length,
       valid: findings.length - invalid,
       invalid,
