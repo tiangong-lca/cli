@@ -17,6 +17,9 @@ mod report;
 mod review;
 mod runtime;
 mod source_compare;
+mod study;
+mod study_contract;
+mod study_renderer;
 mod supabase_http;
 mod tidas_exec;
 mod validation;
@@ -1089,18 +1092,6 @@ fn parse_command_line(args: &[String]) -> Result<ParsedCommandLine, String> {
     })
 }
 
-pub(crate) fn not_implemented(selected: &str, emit_json_stdout: bool) -> CliResult {
-    cli_failure(
-        "RUST_COMMAND_NOT_IMPLEMENTED",
-        format!(
-            "Command '{selected}' is not yet implemented in the isolated Rust CLI binary (Track B)."
-        ),
-        2,
-        emit_json_stdout,
-        None,
-    )
-}
-
 fn execute_cli(
     raw_argv: &[String],
     cwd: &Path,
@@ -1364,7 +1355,16 @@ fn execute_cli(
             return runtime::run_runtime_command(&argv[1..], &ctx);
         }
         if first == "study" {
-            return not_implemented(first, emit_json_stdout);
+            let http_transport = supabase_http::UreqTransport;
+            let ctx = study::StudyCommandContext {
+                env: env_map,
+                cwd,
+                offline,
+                emit_json_stdout,
+                http_transport: &http_transport,
+                now: std::time::SystemTime::now(),
+            };
+            return study::run_study_command(&argv[1..], &ctx);
         }
     }
 
@@ -1694,9 +1694,9 @@ mod tests {
         let runtime_help = execute_cli(&s(&["runtime", "--help"]), &dir, &mut BTreeMap::new());
         assert_eq!(runtime_help.exit_code, 0);
 
-        let study_res = execute_cli(&s(&["--", "study", "list"]), &dir, &mut BTreeMap::new());
-        assert_eq!(study_res.exit_code, 2);
-        assert!(study_res.stderr.contains("RUST_COMMAND_NOT_IMPLEMENTED"));
+        let study_help = execute_cli(&s(&["--", "study", "--help"]), &dir, &mut BTreeMap::new());
+        assert_eq!(study_help.exit_code, 0);
+        assert!(study_help.stdout.contains("Usage: tiangong-lca study"));
 
         let mut out = Vec::new();
         let mut err = Vec::new();

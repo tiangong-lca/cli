@@ -711,6 +711,7 @@ pub struct CachedSession {
 #[derive(Debug, Clone)]
 pub struct ResolvedUserSession {
     pub access_token: String,
+    pub refresh_token: Option<String>,
     pub expires_at: Option<i64>,
     pub user_email: String,
     pub project_base_url: String,
@@ -1616,6 +1617,7 @@ pub fn resolve_user_session(
         }
         return Ok(ResolvedUserSession {
             access_token: token.to_string(),
+            refresh_token: None,
             expires_at: None,
             user_email: email.unwrap().to_string(),
             project_base_url: runtime.project_base_url.clone(),
@@ -1632,6 +1634,7 @@ pub fn resolve_user_session(
         {
             return Ok(ResolvedUserSession {
                 access_token: rec.access_token,
+                refresh_token: Some(rec.refresh_token),
                 expires_at: rec.expires_at,
                 user_email: rec.user_email,
                 project_base_url: runtime.project_base_url.clone(),
@@ -1657,6 +1660,7 @@ pub fn resolve_user_session(
                 if !force_refresh && is_session_fresh(&rec, now_secs) {
                     return Ok(ResolvedUserSession {
                         access_token: rec.access_token,
+                        refresh_token: Some(rec.refresh_token),
                         expires_at: rec.expires_at,
                         user_email: rec.user_email,
                         project_base_url: runtime.project_base_url.clone(),
@@ -1667,6 +1671,7 @@ pub fn resolve_user_session(
                     refresh_oauth_session(runtime, session_path, &rec, transport, timeout_ms, now)?;
                 Ok(ResolvedUserSession {
                     access_token: refreshed.access_token,
+                    refresh_token: Some(refreshed.refresh_token),
                     expires_at: refreshed.expires_at,
                     user_email: refreshed.user_email,
                     project_base_url: runtime.project_base_url.clone(),

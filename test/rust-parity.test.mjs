@@ -22,6 +22,11 @@ import {
   businessFixture,
   businessIdentity,
 } from './helpers/cli-business-fixtures.js';
+import {
+  signedAdvancedExportFixture,
+  signedExportFixture,
+  signedMethodExportFixture,
+} from './helpers/study-export-fixture.js';
 import { allocationFixture } from './helpers/process-allocation-fixture.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -7522,16 +7527,729 @@ parityTest(
   },
 );
 
-parityTest('Rust CLI fails explicitly on unimplemented commands without forwarding to Node', () => {
+parityTest(
+  'Rust CLI matches TS on study help, schemas, v1-v4 signed export verify, and live v2-v6 study workflows (Track B6.4)',
+  async () => {
+    assert.ok(existsSync(rustBin), `Missing compiled Rust binary at ${rustBin}`);
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'cli-rust-parity-study-'));
+    const U1 = '11111111-1111-4111-8111-111111111111';
+    const U2 = '22222222-2222-4222-8222-222222222222';
+    const T0 = '2026-11-03T00:00:00Z';
+    const T1 = '2026-11-03T00:10:00Z';
+    const b64u = (obj) => Buffer.from(JSON.stringify(obj)).toString('base64url');
+    const jwt = `${b64u({ alg: 'RS256' })}.${b64u({ sub: U1, client_id: U2 })}.sig`;
+
+    const normDir = (value) => {
+      if (typeof value === 'string') {
+        return value.split(dir).join('<DIR>').split('\\').join('/');
+      }
+      if (Array.isArray(value)) return value.map(normDir);
+      if (value && typeof value === 'object') {
+        const out = {};
+        for (const key of Object.keys(value).sort()) {
+          out[key] = normDir(value[key]);
+        }
+        return out;
+      }
+      return value;
+    };
+
+    const assertDeepParityAsync = async (args, tsEnv, rsEnv, extraNorm = (v) => v) => {
+      const tsRes = await runProcessAsync(process.execPath, [tsBin, ...args], dir, tsEnv);
+      const rsRes = await runProcessAsync(rustBin, args, dir, rsEnv);
+      assert.equal(
+        rsRes.status,
+        tsRes.status,
+        `exitCode mismatch for ${args.join(' ')}\nTS stderr: ${tsRes.stderr}\nRS stderr: ${rsRes.stderr}`,
+      );
+      if (tsRes.status === 0) {
+        assert.deepEqual(
+          extraNorm(normDir(JSON.parse(rsRes.stdout))),
+          extraNorm(normDir(JSON.parse(tsRes.stdout))),
+          `stdout JSON mismatch for ${args.join(' ')}`,
+        );
+      } else {
+        assert.deepEqual(
+          extraNorm(normDir(JSON.parse(rsRes.stderr))),
+          extraNorm(normDir(JSON.parse(tsRes.stderr))),
+          `stderr JSON mismatch for ${args.join(' ')}`,
+        );
+      }
+      return { tsRes, rsRes };
+    };
+
+    let server;
+    try {
+      // 1. Help & JSON schemas (exact byte-for-byte parity)
+      assertParity(['study', '--help'], dir);
+      assertParity(['study', 'schema', 'request', '--api-version', '6'], dir);
+      assertParity(['study', 'schema', 'response', '--api-version', '6'], dir);
+      assertParity(['study', 'schema', 'request', '--api-version', '6', '--json'], dir);
+      assertParity(['study', 'schema', 'request', '--api-version', '6', '--offline'], dir);
+
+      // 2. Real JS-rendered + Node crypto Ed25519-signed v1..v4 export bundles
+      const fx1 = await signedExportFixture();
+      const fx2 = await signedExportFixture(undefined, { reviewed: true });
+      const fx3 = await signedAdvancedExportFixture();
+      const fx4 = await signedMethodExportFixture();
+
+      const writeTrustAndBundle = (prefix, fx) => {
+        const bundlePath = path.join(dir, `${prefix}-bundle.json`);
+        const anchorsPath = path.join(dir, `${prefix}-anchors.json`);
+        const expectedPath = path.join(dir, `${prefix}-expected.json`);
+        writeFileSync(bundlePath, fx.bytes);
+        writeFileSync(anchorsPath, JSON.stringify(fx.anchors));
+        writeFileSync(expectedPath, JSON.stringify(fx.expected));
+        return { bundlePath, anchorsPath, expectedPath };
+      };
+      const f1 = writeTrustAndBundle('v1', fx1);
+      const f2 = writeTrustAndBundle('v2', fx2);
+      const f3 = writeTrustAndBundle('v3', fx3);
+      const f4 = writeTrustAndBundle('v4', fx4);
+
+      for (const [ver, files] of [
+        ['3', f1],
+        ['4', f2],
+        ['5', f3],
+        ['6', f4],
+      ]) {
+        const args = [
+          'study',
+          'export',
+          'verify',
+          '--api-version',
+          ver,
+          '--bundle',
+          files.bundlePath,
+          '--anchors',
+          files.anchorsPath,
+          '--expected',
+          files.expectedPath,
+          '--offline',
+          '--json',
+        ];
+        const tsRes = runProcess(process.execPath, [tsBin, ...args], dir);
+        const rsRes = runProcess(rustBin, args, dir);
+        assert.equal(rsRes.status, 0, `Rust verify v${ver} failed: ${rsRes.stderr}`);
+        assert.equal(tsRes.status, 0, `TS verify v${ver} failed: ${tsRes.stderr}`);
+        assert.deepEqual(
+          normDir(JSON.parse(rsRes.stdout)),
+          normDir(JSON.parse(tsRes.stdout)),
+          `export verify mismatch for api v${ver}`,
+        );
+      }
+
+      // 3. Real loopback HTTP mock server exercising v2..v6 workflows on BOTH TS and Rust
+      const refObj = (type, schemaVersion, byteSize, contentHash) => ({
+        type,
+        id: 'art-1',
+        schemaVersion,
+        mediaType: 'application/json',
+        contentHash,
+        digestScope: 'artifact_bytes_sha256',
+        byteSize,
+      });
+      const shaHex = (buf) => createHash('sha256').update(buf).digest('hex');
+      const runBytes = Buffer.from('run-result-payload');
+      const pollCounts = new Map();
+      const seenAnalysisConfigHashes = [];
+
+      server = http.createServer((req, res) => {
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => {
+          const send = (status, body) => {
+            res.writeHead(status, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify(body));
+          };
+          if (req.method === 'GET' && req.url === '/auth/v1/user') {
+            return send(200, { id: U1, email: 'u@example.com', role: 'authenticated' });
+          }
+          const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+          const sv = body.schemaVersion;
+          const rid = body.requestId;
+          const op = body.operation;
+
+          if (op === 'capability.read') {
+            const dataBySchema = {
+              'lca.study-api.v2': {
+                type: 'capabilities',
+                contractVersion: '2.0.0',
+                runtimeEnabled: true,
+                operations: ['capability.read', 'study.create', 'task.read', 'artifact.read'],
+                profiles: [],
+              },
+              'lca.study-api.v3': {
+                type: 'capabilities',
+                contractVersion: '3.0.0',
+                runtimeEnabled: true,
+                operations: ['capability.read', 'analysis.request', 'artifact.read'],
+                analysisProfiles: ['lca.study-analysis-explicit-v1'],
+                reportTemplates: ['lca.study-report.v1'],
+              },
+              'lca.study-api.v4': {
+                type: 'capabilities',
+                contractVersion: '4.0.0',
+                runtimeEnabled: true,
+                operations: [
+                  'capability.read',
+                  'comment.append',
+                  'export.download',
+                  'share.download',
+                ],
+                finalizationProfiles: ['lca.study-report-unreviewed.v1'],
+                reviewClasses: ['internal'],
+                disclosurePolicies: ['lca.study-report-summary-share.v1'],
+              },
+              'lca.study-api.v6': {
+                type: 'capabilities',
+                contractVersion: '6.0.0',
+                runtimeEnabled: true,
+                operations: ['capability.read', 'export.download'],
+                methodProfiles: ['lca.study-method-pef-2021-ef31-cement-intermediate.v1'],
+                reportTemplates: ['lca.study-method-report.v1'],
+                finalizationProfiles: ['lca.study-report-unreviewed.v1'],
+                reviewClasses: ['internal'],
+                disclosurePolicies: ['lca.study-report-summary-share.v1'],
+                limits: {
+                  maxEvidenceRefs: 16,
+                  maxSelectedFactorRecords: 10,
+                  maxFactsBytes: 4194304,
+                  maxProjectionBytes: 2000000,
+                },
+              },
+            };
+            return send(200, {
+              schemaVersion: sv,
+              requestId: rid,
+              ok: true,
+              data: dataBySchema[sv],
+            });
+          }
+
+          if (op === 'study.create') {
+            return send(200, {
+              schemaVersion: sv,
+              requestId: rid,
+              ok: true,
+              data: {
+                type: 'study',
+                value: {
+                  studyId: U1,
+                  revision: 1,
+                  scope: { kind: 'user', id: U1 },
+                  title: body.title,
+                  status: 'active',
+                  currentRevisionId: null,
+                },
+              },
+            });
+          }
+
+          if (op === 'task.read') {
+            const key = body.resource.id;
+            const n = (pollCounts.get(key) ?? 0) + 1;
+            pollCounts.set(key, n);
+            return send(200, {
+              schemaVersion: sv,
+              requestId: rid,
+              ok: true,
+              data: {
+                type: 'task',
+                value: {
+                  studyId: U1,
+                  resource: body.resource,
+                  execution: {
+                    jobId: 'job-1',
+                    status: n % 2 === 1 ? 'queued' : 'completed',
+                    phase: null,
+                    progress: null,
+                  },
+                  errorCode: null,
+                },
+              },
+            });
+          }
+
+          if (op === 'artifact.read') {
+            return send(200, {
+              schemaVersion: sv,
+              requestId: rid,
+              ok: true,
+              data: {
+                type: 'artifact',
+                studyId: body.studyId,
+                artifactRef: body.artifactRef,
+                encoding: 'base64',
+                bytes: runBytes.toString('base64'),
+              },
+            });
+          }
+
+          if (op === 'analysis.request') {
+            seenAnalysisConfigHashes.push(body.configHash);
+            return send(200, {
+              schemaVersion: sv,
+              requestId: rid,
+              ok: true,
+              data: {
+                type: 'analysis',
+                value: {
+                  analysisId: U2,
+                  studyId: U1,
+                  profileId: body.profileId,
+                  configHash: body.configHash,
+                  runIds: body.config.runIds,
+                  execution: {
+                    jobId: 'job-a1',
+                    status: 'queued',
+                    phase: null,
+                    progress: null,
+                  },
+                  factsRef: null,
+                  errorCode: null,
+                },
+              },
+            });
+          }
+
+          if (op === 'comment.append') {
+            return send(200, {
+              schemaVersion: sv,
+              requestId: rid,
+              ok: true,
+              data: {
+                type: 'comment',
+                value: {
+                  commentId: 'cmt-1',
+                  studyId: U1,
+                  reportRevisionId: body.reportRevisionId,
+                  reportContentHash: body.expectedContentHash,
+                  actorId: U1,
+                  clientId: U2,
+                  text: body.text,
+                  createdAt: T0,
+                },
+              },
+            });
+          }
+
+          if (op === 'export.download') {
+            const isV6 = sv === 'lca.study-api.v6';
+            const fx = isV6 ? fx4 : fx2;
+            const projSha = shaHex(fx.projection);
+            return send(200, {
+              schemaVersion: sv,
+              requestId: rid,
+              ok: true,
+              data: {
+                type: 'exportDownload',
+                export: {
+                  exportId: fx.expected.exportId,
+                  studyId: fx.expected.studyId,
+                  reportRevisionId: fx.expected.reportRevisionId,
+                  reportContentHash: fx.expected.reportContentHash,
+                  finalization: fx.manifest.finalization,
+                  generatedAt: fx.manifest.generatedAt,
+                  projectionRef: refObj(
+                    'reportProjection',
+                    isV6 ? 'lca.study-report-view.v3' : 'lca.study-report-view.v1',
+                    fx.projection.length,
+                    projSha,
+                  ),
+                  resourcesRef: refObj(
+                    'renderResources',
+                    isV6 ? 'lca.study-export-manifest.v4' : 'lca.study-export-manifest.v2',
+                    10,
+                    'a'.repeat(64),
+                  ),
+                  bundleRef: refObj(
+                    'reportExportBundle',
+                    isV6 ? 'lca.study-export-bundle.v4' : 'lca.study-export-bundle.v2',
+                    fx.bytes.length,
+                    shaHex(fx.bytes),
+                  ),
+                  receipt: fx.receipt,
+                },
+                encoding: 'base64',
+                bytes: fx.bytes.toString('base64'),
+              },
+            });
+          }
+
+          if (op === 'share.download') {
+            const projSha = shaHex(fx2.projection);
+            return send(200, {
+              schemaVersion: sv,
+              requestId: rid,
+              ok: true,
+              data: {
+                type: 'download',
+                share: {
+                  shareId: 'sh-1',
+                  studyId: fx2.expected.studyId,
+                  reportRevisionId: fx2.expected.reportRevisionId,
+                  reportContentHash: fx2.expected.reportContentHash,
+                  exportId: fx2.expected.exportId,
+                  finalizationId: fx2.manifest.finalization.finalizationId,
+                  issuerId: U1,
+                  recipientId: U2,
+                  disclosurePolicyId: 'lca.study-report-summary-share.v1',
+                  disclosureContextHash: 'e'.repeat(64),
+                  grantEpoch: 1,
+                  status: 'active',
+                  createdAt: T0,
+                  expiresAt: T1,
+                  revokedAt: null,
+                  projectionRef: refObj(
+                    'reportProjection',
+                    'lca.study-report-view.v1',
+                    fx2.projection.length,
+                    projSha,
+                  ),
+                  bundleRef: refObj(
+                    'reportExportBundle',
+                    'lca.study-export-bundle.v2',
+                    fx2.bytes.length,
+                    shaHex(fx2.bytes),
+                  ),
+                },
+                encoding: 'base64',
+                bytes: fx2.bytes.toString('base64'),
+              },
+            });
+          }
+
+          return send(404, {
+            schemaVersion: sv,
+            requestId: rid,
+            ok: false,
+            code: 'NOT_FOUND',
+            message: 'not found',
+            retryable: false,
+            issues: [],
+          });
+        });
+      });
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const { port } = server.address();
+      const baseUrl = `http://127.0.0.1:${port}`;
+      const tsState = path.join(dir, 'state-ts');
+      const rsState = path.join(dir, 'state-rs');
+      const mkEnv = (stateDir) => ({
+        TIANGONG_LCA_API_BASE_URL: baseUrl,
+        TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test',
+        TIANGONG_LCA_ACCESS_TOKEN: jwt,
+        XDG_STATE_HOME: stateDir,
+      });
+      const tsEnv = mkEnv(tsState);
+      const rsEnv = mkEnv(rsState);
+      const normStateAndReqId = (v) => {
+        const s = JSON.stringify(v)
+          .replaceAll('/state-ts/', '/<STATE>/')
+          .replaceAll('/state-rs/', '/<STATE>/');
+        const parsed = JSON.parse(s);
+        if (parsed && typeof parsed === 'object') {
+          if ('requestId' in parsed) parsed.requestId = '<REQ>';
+          if (parsed.error?.details?.requestId) parsed.error.details.requestId = '<REQ>';
+        }
+        return parsed;
+      };
+
+      // 3a. capabilities + offline block
+      await assertDeepParityAsync(
+        ['study', 'capabilities', '--json'],
+        tsEnv,
+        rsEnv,
+        normStateAndReqId,
+      );
+      await assertDeepParityAsync(
+        ['study', 'capabilities', '--offline', '--json'],
+        tsEnv,
+        rsEnv,
+        normStateAndReqId,
+      );
+
+      // 3b. study create (writes intent.json), duplicate -> STUDY_RECOVERY_REQUIRED, request recover -> ok
+      const createInput = path.join(dir, 'create.json');
+      writeFileSync(
+        createInput,
+        JSON.stringify({
+          requestId: 'req-create-1',
+          idempotencyKey: 'key-create-1',
+          scope: { kind: 'personal' },
+          title: 'Parity Study',
+        }),
+      );
+      const cr1 = await assertDeepParityAsync(
+        ['study', 'create', '--input', createInput, '--json'],
+        tsEnv,
+        rsEnv,
+        normStateAndReqId,
+      );
+      const tsIntent = JSON.parse(cr1.tsRes.stdout).intentFile;
+      const rsIntent = JSON.parse(cr1.rsRes.stdout).intentFile;
+      assert.equal(readFileSync(rsIntent, 'utf8'), readFileSync(tsIntent, 'utf8'));
+
+      await assertDeepParityAsync(
+        ['study', 'create', '--input', createInput, '--json'],
+        tsEnv,
+        rsEnv,
+        normStateAndReqId,
+      );
+      const tsRec = await runProcessAsync(
+        process.execPath,
+        [tsBin, 'study', 'request', 'recover', '--intent-file', tsIntent, '--json'],
+        dir,
+        tsEnv,
+      );
+      const rsRec = await runProcessAsync(
+        rustBin,
+        ['study', 'request', 'recover', '--intent-file', rsIntent, '--json'],
+        dir,
+        rsEnv,
+      );
+      assert.equal(rsRec.status, 0, rsRec.stderr);
+      assert.equal(tsRec.status, 0, tsRec.stderr);
+      assert.deepEqual(
+        normStateAndReqId(normDir(JSON.parse(rsRec.stdout))),
+        normStateAndReqId(normDir(JSON.parse(tsRec.stdout))),
+      );
+
+      // 3c. task wait polling (queued -> completed)
+      const taskInput = path.join(dir, 'task.json');
+      writeFileSync(taskInput, JSON.stringify({ studyId: U1, resource: { type: 'run', id: U2 } }));
+      await assertDeepParityAsync(
+        [
+          'study',
+          'task',
+          'wait',
+          '--input',
+          taskInput,
+          '--wait-ms',
+          '2000',
+          '--poll-ms',
+          '10',
+          '--json',
+        ],
+        tsEnv,
+        rsEnv,
+        normStateAndReqId,
+      );
+
+      // 3d. artifact download + --force
+      const artInput = path.join(dir, 'art.json');
+      writeFileSync(
+        artInput,
+        JSON.stringify({
+          studyId: U1,
+          artifactRef: refObj('runResult', 'lca.run-result.v1', runBytes.length, shaHex(runBytes)),
+        }),
+      );
+      const tsArtOut = path.join(dir, 'art-ts.bin');
+      const rsArtOut = path.join(dir, 'art-rs.bin');
+      const normOut = (v) =>
+        JSON.parse(
+          JSON.stringify(normStateAndReqId(v))
+            .replaceAll('/art-ts.bin', '/<ART>')
+            .replaceAll('/art-rs.bin', '/<ART>'),
+        );
+      const tsArt = await runProcessAsync(
+        process.execPath,
+        [
+          tsBin,
+          'study',
+          'artifact',
+          'download',
+          '--input',
+          artInput,
+          '--output',
+          tsArtOut,
+          '--json',
+        ],
+        dir,
+        tsEnv,
+      );
+      const rsArt = await runProcessAsync(
+        rustBin,
+        ['study', 'artifact', 'download', '--input', artInput, '--output', rsArtOut, '--json'],
+        dir,
+        rsEnv,
+      );
+      assert.equal(rsArt.status, 0, rsArt.stderr);
+      assert.equal(tsArt.status, 0, tsArt.stderr);
+      assert.deepEqual(
+        normOut(normDir(JSON.parse(rsArt.stdout))),
+        normOut(normDir(JSON.parse(tsArt.stdout))),
+      );
+      assert.deepEqual(readFileSync(rsArtOut), readFileSync(tsArtOut));
+
+      // 3e. v3 analysis request (canonical configHash parity!)
+      const anaInput = path.join(dir, 'analysis.json');
+      writeFileSync(
+        anaInput,
+        JSON.stringify({
+          requestId: 'req-ana-1',
+          idempotencyKey: 'key-ana-1',
+          studyId: U1,
+          profileId: 'lca.study-analysis-explicit-v1',
+          config: {
+            schemaVersion: 'lca.study-analysis-config.v1',
+            kind: 'contribution',
+            runIds: [U1],
+          },
+        }),
+      );
+      await assertDeepParityAsync(
+        ['study', 'analysis', 'request', '--input', anaInput, '--json'],
+        tsEnv,
+        rsEnv,
+        normStateAndReqId,
+      );
+      assert.equal(seenAnalysisConfigHashes.length, 2);
+      assert.equal(seenAnalysisConfigHashes[0], seenAnalysisConfigHashes[1]);
+
+      // 3f. v4 comment append (verified actor + clientId binding)
+      const cmtInput = path.join(dir, 'comment.json');
+      writeFileSync(
+        cmtInput,
+        JSON.stringify({
+          requestId: 'req-cmt-1',
+          idempotencyKey: 'key-cmt-1',
+          reportRevisionId: U2,
+          expectedContentHash: 'a'.repeat(64),
+          text: 'Verified comment',
+        }),
+      );
+      await assertDeepParityAsync(
+        ['study', 'comment', 'append', '--input', cmtInput, '--json'],
+        tsEnv,
+        rsEnv,
+        normStateAndReqId,
+      );
+
+      // 3g. v4 export download + directory verify, share download, and v6 export download (methodProtocol + renderer v3!)
+      const expInput = path.join(dir, 'exp-dl.json');
+      writeFileSync(expInput, JSON.stringify({ exportId: fx2.expected.exportId }));
+      const shInput = path.join(dir, 'sh-dl.json');
+      writeFileSync(shInput, JSON.stringify({ shareId: 'sh-1' }));
+      const normPubDir = (v, tsName, rsName) =>
+        JSON.parse(
+          JSON.stringify(normStateAndReqId(v))
+            .replaceAll(`/${tsName}/`, '/<OUT>/')
+            .replaceAll(`/${rsName}/`, '/<OUT>/'),
+        );
+
+      for (const { label, extraArgs, trustFiles } of [
+        {
+          label: 'exp4',
+          extraArgs: ['export', 'download', '--api-version', '4', '--input', expInput],
+          trustFiles: f2,
+        },
+        {
+          label: 'sh4',
+          extraArgs: ['share', 'download', '--input', shInput],
+          trustFiles: f2,
+        },
+        {
+          label: 'exp6',
+          extraArgs: ['export', 'download', '--api-version', '6', '--input', expInput],
+          trustFiles: f4,
+        },
+      ]) {
+        const tsOut = path.join(dir, `${label}-ts`);
+        const rsOut = path.join(dir, `${label}-rs`);
+        const tail = [
+          '--anchors',
+          trustFiles.anchorsPath,
+          '--expected',
+          trustFiles.expectedPath,
+          '--json',
+        ];
+        const tsDl = await runProcessAsync(
+          process.execPath,
+          [tsBin, 'study', ...extraArgs, '--output-dir', tsOut, ...tail],
+          dir,
+          tsEnv,
+        );
+        const rsDl = await runProcessAsync(
+          rustBin,
+          ['study', ...extraArgs, '--output-dir', rsOut, ...tail],
+          dir,
+          rsEnv,
+        );
+        assert.equal(rsDl.status, 0, `Rust ${label} failed: ${rsDl.stderr}`);
+        assert.equal(tsDl.status, 0, `TS ${label} failed: ${tsDl.stderr}`);
+        assert.deepEqual(
+          normPubDir(normDir(JSON.parse(rsDl.stdout)), `${label}-ts`, `${label}-rs`),
+          normPubDir(normDir(JSON.parse(tsDl.stdout)), `${label}-ts`, `${label}-rs`),
+          `${label} download JSON mismatch`,
+        );
+        for (const fname of [
+          'export-manifest.json',
+          'export-receipt.json',
+          'report.html',
+          'projection.json',
+        ]) {
+          assert.deepEqual(
+            readFileSync(path.join(rsOut, fname)),
+            readFileSync(path.join(tsOut, fname)),
+            `${label} published ${fname} bytes mismatch`,
+          );
+        }
+      }
+
+      // Cross-verify Rust-published v6 directory with BOTH TS and Rust!
+      const v6DirVerifyArgs = [
+        'study',
+        'export',
+        'verify',
+        '--api-version',
+        '6',
+        '--directory',
+        path.join(dir, 'exp6-rs'),
+        '--anchors',
+        f4.anchorsPath,
+        '--expected',
+        f4.expectedPath,
+        '--offline',
+        '--json',
+      ];
+      const tsDirV = runProcess(process.execPath, [tsBin, ...v6DirVerifyArgs], dir);
+      const rsDirV = runProcess(rustBin, v6DirVerifyArgs, dir);
+      assert.equal(rsDirV.status, 0, rsDirV.stderr);
+      assert.equal(tsDirV.status, 0, tsDirV.stderr);
+      assert.deepEqual(normDir(JSON.parse(rsDirV.stdout)), normDir(JSON.parse(tsDirV.stdout)));
+    } finally {
+      if (server) await new Promise((resolve) => server.close(resolve));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+parityTest('Rust CLI dispatches all 14 root command groups natively without Node', () => {
   assert.ok(existsSync(rustBin), `Missing compiled Rust binary at ${rustBin}`);
-  const dir = mkdtempSync(path.join(os.tmpdir(), 'cli-rust-parity-unimpl-'));
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'cli-rust-parity-all14-'));
   try {
-    for (const args of [['study', 'list', '--json']]) {
-      const res = runProcess(rustBin, args, dir, { PATH: '' });
-      assert.equal(res.status, 2);
-      const body = JSON.parse(res.stderr);
-      assert.equal(body.error.code, 'RUST_COMMAND_NOT_IMPLEMENTED');
-      assert.equal(res.stdout, res.stderr);
+    for (const cmd of [
+      'setup',
+      'calculation',
+      'library',
+      'report',
+      'doctor',
+      'auth',
+      'dataset',
+      'review',
+      'study',
+      'release',
+      'runtime',
+      'pcr',
+      'validation',
+      'admin',
+    ]) {
+      const res = runProcess(rustBin, [cmd, '--help'], dir, { PATH: '' });
+      assert.equal(res.status, 0, `${cmd} --help failed: ${res.stderr}`);
+      assert.doesNotMatch(res.stderr, /RUST_COMMAND_NOT_IMPLEMENTED/);
     }
   } finally {
     rmSync(dir, { recursive: true, force: true });
