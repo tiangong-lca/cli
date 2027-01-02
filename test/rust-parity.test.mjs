@@ -6945,14 +6945,583 @@ parityTest(
   },
 );
 
+parityTest(
+  'Rust CLI matches TS CLI on Track B6.3 runtime (describe, status, ensure, lease-release, prune, exec) and native pcr --offline cache routing',
+  async () => {
+    assert.ok(existsSync(rustBin), `Missing compiled Rust binary at ${rustBin}`);
+    const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'cli-rust-parity-b63-')));
+    try {
+      // 1. runtime describe (--json and text) works standalone without Node or .env loading
+      const dotEnvDir = path.join(dir, 'dotenv-check');
+      mkdirSync(dotEnvDir, { recursive: true });
+      writeFileSync(path.join(dotEnvDir, '.env'), 'RUNTIME_SENTINEL=must-not-load\n');
+      const rsDescJson = runProcess(rustBin, ['runtime', 'describe', '--json'], dotEnvDir, {
+        PATH: '',
+      });
+      assert.equal(rsDescJson.status, 0, rsDescJson.stderr);
+      const desc = JSON.parse(rsDescJson.stdout);
+      assert.equal(desc.schema, 'tiangong-lca.cli-runtime-descriptor.v1');
+      assert.equal(desc.scope, 'cli-binary');
+      assert.equal(desc.package.name, '@tiangong-lca/cli');
+      assert.equal(desc.command.argv.length, 0);
+      assert.match(desc.binary.sha256, /^[0-9a-f]{64}$/u);
+      assert.match(desc.content_sha256, /^[0-9a-f]{64}$/u);
+      const rsDescText = runProcess(rustBin, ['runtime', 'describe'], dotEnvDir, { PATH: '' });
+      assert.equal(rsDescText.status, 0, rsDescText.stderr);
+      assert.match(rsDescText.stdout, /Content [0-9a-f]{64}/u);
+
+      // Help / invalid arguments / absent lease-release parity
+      for (const args of [
+        ['runtime', '--help'],
+        ['runtime', 'ensure', '--help'],
+        ['runtime', 'exec', '--help'],
+        ['runtime', 'unknown-op', '--json'],
+        ['runtime', 'describe', '--unknown-flag', '--json'],
+      ]) {
+        const tsR = runProcess(process.execPath, [tsBin, ...args], dir);
+        const rsR = runProcess(rustBin, args, dir);
+        assert.equal(rsR.status, tsR.status, `status mismatch for ${args.join(' ')}`);
+        if (tsR.status !== 0) {
+          assert.equal(JSON.parse(rsR.stdout).error.code, JSON.parse(tsR.stdout).error.code);
+        }
+      }
+
+      const absentCache = path.join(dir, 'absent-cache');
+      const tsAbsentRel = runProcess(
+        process.execPath,
+        [
+          tsBin,
+          'runtime',
+          'lease-release',
+          '--cache-dir',
+          absentCache,
+          '--lease',
+          'missing',
+          '--lease-owner',
+          'owner-a',
+        ],
+        dir,
+      );
+      const rsAbsentRel = runProcess(
+        rustBin,
+        [
+          'runtime',
+          'lease-release',
+          '--cache-dir',
+          absentCache,
+          '--lease',
+          'missing',
+          '--lease-owner',
+          'owner-a',
+        ],
+        dir,
+      );
+      assert.equal(rsAbsentRel.status, tsAbsentRel.status);
+      assert.equal(rsAbsentRel.stdout, tsAbsentRel.stdout);
+      assert.equal(existsSync(absentCache), false);
+
+      // 2. Build a cross-platform managed runtime component fixture using the compiled rustBin
+      //    so runtime ensure/status/lease-release/prune/exec work identically on Linux, macOS, and Windows!
+      const { runtimePlatform } = await import('../src/lib/runtime/descriptor.js');
+      const { componentKey } = await import('../src/lib/runtime/manifest.js');
+      const shaOf = (buf) => createHash('sha256').update(buf).digest('hex');
+      const binRelPath = process.platform === 'win32' ? 'bin/tool.exe' : 'bin/tool';
+      const toolBytes = readFileSync(rustBin);
+      const filesMap = {
+        [binRelPath]: toolBytes,
+        'metadata/license.txt': Buffer.from('fixture license\n'),
+        'metadata/production-lock.json': Buffer.from('{}\n'),
+        'metadata/provenance.json': Buffer.from('{}\n'),
+        'metadata/sbom.json': Buffer.from('{}\n'),
+      };
+      const fileEntries = Object.keys(filesMap)
+        .sort()
+        .map((p) => ({
+          path: p,
+          bytes: filesMap[p].length,
+          sha256: shaOf(filesMap[p]),
+          mode: p === binRelPath ? 493 : 420,
+        }));
+      const platform = runtimePlatform(process.platform, process.arch);
+      const manifest = {
+        schema: 'tiangong-lca.runtime-manifest.v1',
+        bootstrap_protocol: 'tiangong-lca.runtime-bootstrap.v1',
+        product: { id: 'parity-runtime', version: '1.0.0' },
+        minimum_hosts: {
+          [platform]: { os_release: '0.0.0', glibc: platform.startsWith('linux') ? '0.0' : null },
+        },
+        workspace: {
+          read: [{ schema: 'workspace.v1', features: ['ledger'] }],
+          write: [{ schema: 'workspace.v1', features: ['ledger'] }],
+        },
+        components: [
+          {
+            id: 'base',
+            version: '1.0.0',
+            platform,
+            archive: {
+              format: 'tar-gzip-ustar-v1',
+              url: 'https://github.com/tiangong-lca/runtime-fixture/releases/download/v1.0.0/base.tar.gz',
+              bytes: 128,
+              sha256: 'a'.repeat(64),
+            },
+            files: fileEntries,
+            content_sha256: shaOf(JSON.stringify(fileEntries)),
+            production_lock: 'metadata/production-lock.json',
+            sbom: 'metadata/sbom.json',
+            licenses: ['metadata/license.txt'],
+            provenance: ['metadata/provenance.json'],
+            protocols: ['fixture.v1'],
+            asset_fingerprints: { fixture: '1'.repeat(64) },
+          },
+        ],
+        launches: [
+          {
+            id: 'tool',
+            platform,
+            executable: { component: 'base', path: binRelPath },
+            environment: 'isolated',
+            argv: [],
+          },
+        ],
+      };
+      const manifestBytes = Buffer.from(JSON.stringify(manifest));
+      const manifestSha = shaOf(manifestBytes);
+      const manifestPath = path.join(dir, 'runtime-manifest.json');
+      writeFileSync(manifestPath, manifestBytes);
+      const compKey = componentKey(manifest.components[0]);
+
+      const seedUnverifiedCache = (cacheDir) => {
+        mkdirSync(cacheDir, { recursive: true });
+        writeFileSync(
+          path.join(cacheDir, '.runtime-cache.json'),
+          '{"schema":"tiangong-lca.runtime-cache.v1"}\n',
+        );
+        const compRoot = path.join(cacheDir, 'components', compKey, 'root');
+        for (const entry of fileEntries) {
+          const dst = path.join(compRoot, ...entry.path.split('/'));
+          mkdirSync(path.dirname(dst), { recursive: true });
+          writeFileSync(dst, filesMap[entry.path]);
+          if (process.platform !== 'win32') chmodSync(dst, entry.mode);
+        }
+      };
+
+      const tsCache = path.join(dir, 'cache-ts');
+      const rsCache = path.join(dir, 'cache-rs');
+      const workDir = path.join(dir, 'work');
+      mkdirSync(workDir, { recursive: true });
+      seedUnverifiedCache(tsCache);
+      seedUnverifiedCache(rsCache);
+
+      const normCache = (txt, cacheDir) => txt.split(cacheDir).join('<CACHE>');
+
+      // 2a. status on unverified bootstrap tree -> blocked (exit 69)
+      const tsUnv = runProcess(
+        process.execPath,
+        [
+          tsBin,
+          'runtime',
+          'status',
+          '--manifest',
+          manifestPath,
+          '--manifest-sha256',
+          manifestSha,
+          '--cache-dir',
+          tsCache,
+          '--json',
+        ],
+        dir,
+      );
+      const rsUnv = runProcess(
+        rustBin,
+        [
+          'runtime',
+          'status',
+          '--manifest',
+          manifestPath,
+          '--manifest-sha256',
+          manifestSha,
+          '--cache-dir',
+          rsCache,
+          '--json',
+        ],
+        dir,
+      );
+      assert.equal(rsUnv.status, tsUnv.status);
+      assert.equal(rsUnv.status, 69);
+      assert.deepEqual(
+        JSON.parse(normCache(rsUnv.stdout, rsCache)),
+        JSON.parse(normCache(tsUnv.stdout, tsCache)),
+      );
+
+      // 2b. ensure adopts unverified tree, writes byte-identical receipt & lease -> ready (exit 0)
+      const tsEns = runProcess(
+        process.execPath,
+        [
+          tsBin,
+          'runtime',
+          'ensure',
+          '--manifest',
+          manifestPath,
+          '--manifest-sha256',
+          manifestSha,
+          '--cache-dir',
+          tsCache,
+          '--lease',
+          'task-1',
+          '--lease-owner',
+          'urn:parity',
+          '--json',
+        ],
+        dir,
+      );
+      const rsEns = runProcess(
+        rustBin,
+        [
+          'runtime',
+          'ensure',
+          '--manifest',
+          manifestPath,
+          '--manifest-sha256',
+          manifestSha,
+          '--cache-dir',
+          rsCache,
+          '--lease',
+          'task-1',
+          '--lease-owner',
+          'urn:parity',
+          '--json',
+        ],
+        dir,
+      );
+      assert.equal(rsEns.status, tsEns.status, rsEns.stderr);
+      assert.equal(rsEns.status, 0);
+      assert.deepEqual(
+        JSON.parse(normCache(rsEns.stdout, rsCache)),
+        JSON.parse(normCache(tsEns.stdout, tsCache)),
+      );
+      // Cross-interop: Rust verifies TS cache AND TS verifies Rust cache!
+      const rsReadsTs = runProcess(
+        rustBin,
+        [
+          'runtime',
+          'status',
+          '--manifest',
+          manifestPath,
+          '--manifest-sha256',
+          manifestSha,
+          '--cache-dir',
+          tsCache,
+        ],
+        dir,
+      );
+      const tsReadsRs = runProcess(
+        process.execPath,
+        [
+          tsBin,
+          'runtime',
+          'status',
+          '--manifest',
+          manifestPath,
+          '--manifest-sha256',
+          manifestSha,
+          '--cache-dir',
+          rsCache,
+        ],
+        dir,
+      );
+      assert.equal(rsReadsTs.status, 0, rsReadsTs.stderr);
+      assert.equal(tsReadsRs.status, 0, tsReadsRs.stderr);
+      assert.equal(rsReadsTs.stdout, tsReadsRs.stdout);
+
+      // 2c. exec runs cached component executable (--version) with exact stdout/stderr/exitCode
+      const tsExec = runProcess(
+        process.execPath,
+        [
+          tsBin,
+          'runtime',
+          'exec',
+          '--manifest',
+          manifestPath,
+          '--manifest-sha256',
+          manifestSha,
+          '--cache-dir',
+          tsCache,
+          '--entry',
+          'tool',
+          '--cwd',
+          workDir,
+          '--',
+          '--version',
+        ],
+        dir,
+      );
+      const rsExec = runProcess(
+        rustBin,
+        [
+          'runtime',
+          'exec',
+          '--manifest',
+          manifestPath,
+          '--manifest-sha256',
+          manifestSha,
+          '--cache-dir',
+          rsCache,
+          '--entry',
+          'tool',
+          '--cwd',
+          workDir,
+          '--',
+          '--version',
+        ],
+        dir,
+      );
+      assert.equal(rsExec.status, tsExec.status, rsExec.stderr);
+      assert.equal(rsExec.status, 0);
+      assert.equal(rsExec.stdout, tsExec.stdout);
+      assert.equal(rsExec.stderr, tsExec.stderr);
+
+      // 2d. exec credential flag & cwd-inside-cache guards + prune without --apply
+      for (const badArgs of [
+        [
+          'runtime',
+          'exec',
+          '--manifest',
+          manifestPath,
+          '--manifest-sha256',
+          manifestSha,
+          '--cache-dir',
+          rsCache,
+          '--entry',
+          'tool',
+          '--cwd',
+          workDir,
+          '--',
+          '--password=secret',
+        ],
+        [
+          'runtime',
+          'exec',
+          '--manifest',
+          manifestPath,
+          '--manifest-sha256',
+          manifestSha,
+          '--cache-dir',
+          rsCache,
+          '--entry',
+          'tool',
+          '--cwd',
+          rsCache,
+        ],
+        [
+          'runtime',
+          'prune',
+          '--manifest',
+          manifestPath,
+          '--manifest-sha256',
+          manifestSha,
+          '--cache-dir',
+          rsCache,
+        ],
+      ]) {
+        const tsBad = runProcess(process.execPath, [tsBin, ...badArgs], dir);
+        const rsBad = runProcess(rustBin, badArgs, dir);
+        assert.equal(rsBad.status, tsBad.status, badArgs.join(' '));
+        assert.equal(JSON.parse(rsBad.stderr).error.code, JSON.parse(tsBad.stderr).error.code);
+      }
+
+      // 2e. prune while leased retains component; lease-release then prune removes it
+      const tsPruneRet = runProcess(
+        process.execPath,
+        [
+          tsBin,
+          'runtime',
+          'prune',
+          '--manifest',
+          manifestPath,
+          '--manifest-sha256',
+          manifestSha,
+          '--cache-dir',
+          tsCache,
+          '--apply',
+        ],
+        dir,
+      );
+      const rsPruneRet = runProcess(
+        rustBin,
+        [
+          'runtime',
+          'prune',
+          '--manifest',
+          manifestPath,
+          '--manifest-sha256',
+          manifestSha,
+          '--cache-dir',
+          rsCache,
+          '--apply',
+        ],
+        dir,
+      );
+      assert.equal(rsPruneRet.status, tsPruneRet.status);
+      assert.equal(rsPruneRet.stdout, tsPruneRet.stdout);
+      assert.deepEqual(JSON.parse(rsPruneRet.stdout).retained, [compKey]);
+
+      const tsRel = runProcess(
+        process.execPath,
+        [
+          tsBin,
+          'runtime',
+          'lease-release',
+          '--cache-dir',
+          tsCache,
+          '--lease',
+          'task-1',
+          '--lease-owner',
+          'urn:parity',
+        ],
+        dir,
+      );
+      const rsRel = runProcess(
+        rustBin,
+        [
+          'runtime',
+          'lease-release',
+          '--cache-dir',
+          rsCache,
+          '--lease',
+          'task-1',
+          '--lease-owner',
+          'urn:parity',
+        ],
+        dir,
+      );
+      assert.equal(rsRel.status, tsRel.status);
+      assert.equal(rsRel.stdout, tsRel.stdout);
+      assert.equal(JSON.parse(rsRel.stdout).released, true);
+
+      const tsPruneRm = runProcess(
+        process.execPath,
+        [
+          tsBin,
+          'runtime',
+          'prune',
+          '--manifest',
+          manifestPath,
+          '--manifest-sha256',
+          manifestSha,
+          '--cache-dir',
+          tsCache,
+          '--apply',
+        ],
+        dir,
+      );
+      const rsPruneRm = runProcess(
+        rustBin,
+        [
+          'runtime',
+          'prune',
+          '--manifest',
+          manifestPath,
+          '--manifest-sha256',
+          manifestSha,
+          '--cache-dir',
+          rsCache,
+          '--apply',
+        ],
+        dir,
+      );
+      assert.equal(rsPruneRm.status, tsPruneRm.status);
+      assert.equal(rsPruneRm.stdout, tsPruneRm.stdout);
+      assert.deepEqual(JSON.parse(rsPruneRm.stdout).removed, [compKey]);
+
+      // 3. Gate 3 Decision 3C: Rust pcr snapshot ensure --offline routes to native local cache reuse
+      //    (explicitly approved divergence from TS extractOfflineFlag exit 69).
+      const pcrCache = path.join(dir, 'pcr-offline-cache');
+      const pcrSeedTask = path.join(dir, 'pcr-seed-task');
+      const pcrOfflineTask = path.join(dir, 'pcr-offline-task');
+      mkdirSync(pcrSeedTask, { recursive: true });
+      mkdirSync(pcrOfflineTask, { recursive: true });
+      const libPath = path.join(dir, 'local-pcr.sqlite');
+      const libBytes = Buffer.from('SQLite format 3\0local-pcr-offline-fixture');
+      writeFileSync(libPath, libBytes);
+      const libSha = `sha256:${shaOf(libBytes)}`;
+      const sidecar = {
+        kind: 'tiangong-pcr-library',
+        format_version: 1,
+        bytes: libBytes.length,
+        sha256: libSha,
+        index_sha256: {
+          records: `sha256:${'1'.repeat(64)}`,
+          aliases: `sha256:${'2'.repeat(64)}`,
+          coverage: `sha256:${'3'.repeat(64)}`,
+          files: `sha256:${'4'.repeat(64)}`,
+        },
+        snapshot: {
+          content_version: '0.4.1',
+          source_commit: 'dc0638e2814c7108a6e4dea6d701c02824b3658d',
+          source_sha256: `sha256:${'5'.repeat(64)}`,
+          available_languages: ['en-US'],
+        },
+      };
+      writeFileSync(`${libPath}.json`, `${JSON.stringify(sidecar)}\n`);
+      const seedRes = runProcess(
+        rustBin,
+        [
+          'pcr',
+          'snapshot',
+          'ensure',
+          '--task-dir',
+          pcrSeedTask,
+          '--cache-dir',
+          pcrCache,
+          '--library',
+          libPath,
+          '--library-sha256',
+          libSha,
+          '--json',
+        ],
+        dir,
+      );
+      assert.equal(seedRes.status, 0, seedRes.stderr);
+      const offRes = runProcess(
+        rustBin,
+        [
+          'pcr',
+          'snapshot',
+          'ensure',
+          '--task-dir',
+          pcrOfflineTask,
+          '--cache-dir',
+          pcrCache,
+          '--offline',
+          '--json',
+        ],
+        dir,
+      );
+      assert.equal(offRes.status, 0, offRes.stdout + offRes.stderr);
+      const offJson = JSON.parse(offRes.stdout);
+      assert.equal(offJson.status, 'snapshot-ready');
+      assert.equal(offJson.pin.selection, 'offline-cache');
+      assert.equal(offJson.network, 'none');
+      // pcr exec still rejects --offline with exit 2
+      const execOff = runProcess(
+        rustBin,
+        ['pcr', 'exec', '--task-dir', pcrOfflineTask, '--offline', '--', '--version'],
+        dir,
+      );
+      assert.equal(execOff.status, 2);
+      assert.equal(JSON.parse(execOff.stderr).error.code, 'PCR_SNAPSHOT_ARGUMENT');
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
 parityTest('Rust CLI fails explicitly on unimplemented commands without forwarding to Node', () => {
   assert.ok(existsSync(rustBin), `Missing compiled Rust binary at ${rustBin}`);
   const dir = mkdtempSync(path.join(os.tmpdir(), 'cli-rust-parity-unimpl-'));
   try {
-    for (const args of [
-      ['runtime', 'describe', '--json'],
-      ['study', 'list', '--json'],
-    ]) {
+    for (const args of [['study', 'list', '--json']]) {
       const res = runProcess(rustBin, args, dir, { PATH: '' });
       assert.equal(res.status, 2);
       const body = JSON.parse(res.stderr);

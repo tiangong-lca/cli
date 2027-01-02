@@ -15,6 +15,7 @@ mod pcr;
 mod release;
 mod report;
 mod review;
+mod runtime;
 mod source_compare;
 mod supabase_http;
 mod tidas_exec;
@@ -1346,7 +1347,23 @@ fn execute_cli(
             };
             return pcr::run_pcr_command(&argv[1..], &ctx);
         }
-        if matches!(first, "runtime" | "study") {
+        if first == "runtime" {
+            let http_transport = supabase_http::UreqTransport;
+            let process_runner = runtime::SystemRuntimeProcessRunner;
+            let ctx = runtime::RuntimeCommandContext {
+                env: env_map,
+                offline,
+                emit_json_stdout,
+                os: env::consts::OS,
+                arch: env::consts::ARCH,
+                current_exe: None,
+                host_override: None,
+                http_transport: &http_transport,
+                process_runner: &process_runner,
+            };
+            return runtime::run_runtime_command(&argv[1..], &ctx);
+        }
+        if first == "study" {
             return not_implemented(first, emit_json_stdout);
         }
     }
@@ -1674,12 +1691,12 @@ mod tests {
         assert_eq!(release_help.exit_code, 0);
         let pcr_help = execute_cli(&s(&["pcr", "--help"]), &dir, &mut BTreeMap::new());
         assert_eq!(pcr_help.exit_code, 0);
+        let runtime_help = execute_cli(&s(&["runtime", "--help"]), &dir, &mut BTreeMap::new());
+        assert_eq!(runtime_help.exit_code, 0);
 
-        for args in [s(&["runtime", "describe"]), s(&["--", "study", "list"])] {
-            let res = execute_cli(&args, &dir, &mut BTreeMap::new());
-            assert_eq!(res.exit_code, 2);
-            assert!(res.stderr.contains("RUST_COMMAND_NOT_IMPLEMENTED"));
-        }
+        let study_res = execute_cli(&s(&["--", "study", "list"]), &dir, &mut BTreeMap::new());
+        assert_eq!(study_res.exit_code, 2);
+        assert!(study_res.stderr.contains("RUST_COMMAND_NOT_IMPLEMENTED"));
 
         let mut out = Vec::new();
         let mut err = Vec::new();

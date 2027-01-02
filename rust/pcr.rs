@@ -132,9 +132,9 @@ struct SnapshotCompatibility {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct FileProof {
-    bytes: u64,
-    sha256: String,
+pub(crate) struct FileProof {
+    pub(crate) bytes: u64,
+    pub(crate) sha256: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -167,12 +167,12 @@ struct SnapshotPin {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-struct RuntimeFileFact {
-    path: String,
-    bytes: u64,
-    sha256: String,
+pub(crate) struct RuntimeFileFact {
+    pub(crate) path: String,
+    pub(crate) bytes: u64,
+    pub(crate) sha256: String,
     #[serde(skip_serializing_if = "Option::is_none")]
-    link_target: Option<String>,
+    pub(crate) link_target: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -240,7 +240,7 @@ pub trait PcrProcessRunner {
 
 pub struct SystemPcrProcessRunner;
 
-fn read_bounded_stream(reader: &mut dyn Read, limit: usize) -> Result<Vec<u8>, ()> {
+pub(crate) fn read_bounded_stream(reader: &mut dyn Read, limit: usize) -> Result<Vec<u8>, ()> {
     let mut out = Vec::new();
     let res = reader.take(limit as u64 + 1).read_to_end(&mut out);
     if res.is_err() || out.len() > limit {
@@ -318,7 +318,7 @@ fn pcr_err(code: &str, message: impl Into<String>) -> AppError {
     AppError::cli(&format!("PCR_SNAPSHOT_{code}"), message, 2)
 }
 
-fn runtime_err(code: &str, message: impl Into<String>) -> AppError {
+pub(crate) fn runtime_err(code: &str, message: impl Into<String>) -> AppError {
     AppError::cli(code, message, 69)
 }
 
@@ -375,7 +375,7 @@ fn write_failed_err(_: std::io::Error) -> AppError {
     )
 }
 
-fn is_lower_hex(s: &str, len: usize) -> bool {
+pub(crate) fn is_lower_hex(s: &str, len: usize) -> bool {
     s.len() == len && s.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
@@ -406,7 +406,7 @@ fn parse_prefixed_sha(value: Option<&Value>) -> Result<String, AppError> {
     Ok(format!("sha256:{valid}"))
 }
 
-fn parse_u64_exact(value: Option<&Value>) -> Option<u64> {
+pub(crate) fn parse_u64_exact(value: Option<&Value>) -> Option<u64> {
     let v = value?;
     if v.is_u64() {
         let n = v.as_u64().unwrap();
@@ -472,7 +472,7 @@ fn parse_proof(value: Option<&Value>, maximum: u64) -> Result<FileProof, AppErro
     })
 }
 
-fn parse_json_bytes(bytes: &[u8]) -> Result<Value, AppError> {
+pub(crate) fn parse_json_bytes(bytes: &[u8]) -> Result<Value, AppError> {
     let text = std::str::from_utf8(bytes)
         .map_err(|_| pcr_err("INVALID", "PCR metadata must be complete UTF-8 JSON."))?;
     serde_json::from_str::<Value>(text)
@@ -681,7 +681,7 @@ fn compatible_reader(compatibility: &SnapshotCompatibility, reader: &ReaderProfi
 
 // --- Distribution URL validation (mirrors src/lib/runtime/manifest-values.ts) ---
 
-fn distribution_url(raw: &str, redirected: bool) -> Result<String, AppError> {
+pub(crate) fn distribution_url(raw: &str, redirected: bool) -> Result<String, AppError> {
     if raw.is_empty() || raw.len() > 4096 || raw.bytes().any(|b| b < 32 || b == 127) {
         return Err(runtime_err(
             "RUNTIME_MANIFEST_INVALID",
@@ -738,6 +738,45 @@ fn distribution_url(raw: &str, redirected: bool) -> Result<String, AppError> {
                     "Runtime manifest has invalid release asset URL.",
                 ));
             }
+        } else if host == "nodejs.org" {
+            let segs: Vec<&str> = path.split('/').skip(1).collect();
+            let valid = segs.len() == 3
+                && segs[0] == "dist"
+                && segs[1].strip_prefix('v').is_some_and(|v| {
+                    let parts: Vec<&str> = v.split('.').collect();
+                    parts.len() == 3
+                        && parts
+                            .iter()
+                            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+                })
+                && !segs[2].is_empty();
+            if !valid {
+                return Err(runtime_err(
+                    "RUNTIME_MANIFEST_INVALID",
+                    "Runtime manifest has invalid Node release URL.",
+                ));
+            }
+        } else {
+            let valid = path.rsplit_once("/-/").is_some_and(|(_, file)| {
+                !file.contains('/')
+                    && file.strip_suffix(".tgz").is_some_and(|stem| {
+                        stem.rsplit_once('-').is_some_and(|(pkg, ver)| {
+                            !pkg.is_empty() && {
+                                let parts: Vec<&str> = ver.split('.').collect();
+                                parts.len() == 3
+                                    && parts.iter().all(|p| {
+                                        !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())
+                                    })
+                            }
+                        })
+                    })
+            });
+            if !valid {
+                return Err(runtime_err(
+                    "RUNTIME_MANIFEST_INVALID",
+                    "Runtime manifest has invalid registry tarball URL.",
+                ));
+            }
         }
     }
     Ok(parsed.into())
@@ -745,7 +784,7 @@ fn distribution_url(raw: &str, redirected: bool) -> Result<String, AppError> {
 
 // --- Storage, path canonicalization, and hashing (mirrors runtime/storage.ts & runtime/files.ts) ---
 
-fn normalize_display_path(path: &Path) -> PathBuf {
+pub(crate) fn normalize_display_path(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         let s = path.to_string_lossy();
@@ -770,7 +809,7 @@ fn clean_lexical_path(path: &Path) -> PathBuf {
     out
 }
 
-fn env_get_ci<'a>(env: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
+pub(crate) fn env_get_ci<'a>(env: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
     env.iter()
         .find(|(k, v)| k.eq_ignore_ascii_case(key) && !v.is_empty())
         .map(|(_, v)| v.as_str())
@@ -786,7 +825,7 @@ fn resolve_home_from(env: &BTreeMap<String, String>, fallback: Option<String>) -
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
-fn resolve_home_dir(env: &BTreeMap<String, String>) -> PathBuf {
+pub(crate) fn resolve_home_dir(env: &BTreeMap<String, String>) -> PathBuf {
     #[cfg(windows)]
     let sys_home = std::env::var("USERPROFILE").ok();
     #[cfg(not(windows))]
@@ -808,7 +847,7 @@ fn default_pcr_cache(env: &BTreeMap<String, String>, platform: &str) -> PathBuf 
     base.join("tiangong-lca").join("pcr-snapshots").join("v1")
 }
 
-fn canonical_cache_root(value: &str, home_dir: &Path) -> Result<PathBuf, AppError> {
+pub(crate) fn canonical_cache_root(value: &str, home_dir: &Path) -> Result<PathBuf, AppError> {
     let raw = Path::new(value);
     if !raw.is_absolute() {
         return Err(runtime_err(
@@ -848,7 +887,7 @@ fn canonical_cache_root(value: &str, home_dir: &Path) -> Result<PathBuf, AppErro
     Ok(root)
 }
 
-fn cache_path(root: &Path, relative: &str) -> Result<PathBuf, AppError> {
+pub(crate) fn cache_path(root: &Path, relative: &str) -> Result<PathBuf, AppError> {
     if relative.is_empty()
         || relative.contains('\\')
         || Path::new(relative).is_absolute()
@@ -892,7 +931,7 @@ fn cache_path(root: &Path, relative: &str) -> Result<PathBuf, AppError> {
     Ok(final_path)
 }
 
-fn mkdir_private(dir: &Path) -> std::io::Result<()> {
+pub(crate) fn mkdir_private(dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dir)?;
     #[cfg(unix)]
     {
@@ -925,7 +964,7 @@ fn finalize_write_once(
     Ok(())
 }
 
-fn write_once(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), AppError> {
+pub(crate) fn write_once(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), AppError> {
     let target = cache_path(root, relative)?;
     let parent = target.parent().unwrap();
     if let Ok(meta) = fs::symlink_metadata(&target) {
@@ -960,7 +999,7 @@ fn write_once(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), AppError>
     finalize_write_once(link_res, &target, bytes)
 }
 
-fn hash_runtime_file(file: &Path, label: &str) -> Result<RuntimeFileFact, AppError> {
+pub(crate) fn hash_runtime_file(file: &Path, label: &str) -> Result<RuntimeFileFact, AppError> {
     let before = fs::symlink_metadata(file).map_err(|_| {
         runtime_err(
             "RUNTIME_FILE_INVALID",
@@ -1525,7 +1564,7 @@ fn download_archive_attempt(
     }
 }
 
-fn download_runtime_archive(
+pub(crate) fn download_runtime_archive(
     archive_url: &str,
     expected: &FileProof,
     dest_file: &Path,
@@ -3139,12 +3178,13 @@ fn run_pcr_inner(args: &[String], ctx: &PcrCommandContext<'_>) -> Result<CliResu
             "Snapshot operations accept no trailing arguments.",
         ));
     }
+    let effective_offline = flags.offline || ctx.offline;
     if is_exec
         && (flags.version.is_some()
             || flags.library.is_some()
             || flags.library_sha256.is_some()
             || flags.tool_root.is_some()
-            || flags.offline
+            || effective_offline
             || flags.json)
     {
         return Err(pcr_err(
@@ -3158,7 +3198,7 @@ fn run_pcr_inner(args: &[String], ctx: &PcrCommandContext<'_>) -> Result<CliResu
         version: flags.version.as_deref(),
         library: flags.library.as_deref(),
         library_sha256: flags.library_sha256.as_deref(),
-        offline_flag: flags.offline,
+        offline_flag: effective_offline,
         reader: None,
     };
     if is_exec {
@@ -6384,6 +6424,62 @@ mod tests {
                     tool_incompat.to_str().unwrap(),
                 ]),
                 &ctx_fail
+            )
+            .exit_code,
+            2
+        );
+
+        // Gate 3 Decision 3C: distribution_url nodejs.org / registry.npmjs.org + global offline routing to native offline cache
+        assert!(
+            distribution_url(
+                "https://nodejs.org/dist/v24.19.0/node-v24.19.0-linux-x64.tar.gz",
+                false
+            )
+            .is_ok()
+        );
+        assert!(distribution_url("https://nodejs.org/bad/path", false).is_err());
+        assert!(
+            distribution_url(
+                "https://registry.npmjs.org/@tiangong-lca/cli/-/cli-0.5.0.tgz",
+                false
+            )
+            .is_ok()
+        );
+        assert!(distribution_url("https://registry.npmjs.org/bad/pkg.tgz", false).is_err());
+        let t_off_global = f.base.join("t-off-global");
+        fs::create_dir_all(&t_off_global).unwrap();
+        let ctx_global_off = PcrCommandContext {
+            env: &env,
+            offline: true,
+            emit_json_stdout: true,
+            platform: "linux",
+            http_transport: &err_http,
+            process_runner: &fail_verify_runner,
+        };
+        let off_global_res = run_pcr_command(
+            &s_args(&[
+                "snapshot",
+                "ensure",
+                "--task-dir",
+                t_off_global.to_str().unwrap(),
+                "--cache-dir",
+                f.cache.to_str().unwrap(),
+                "--json",
+            ]),
+            &ctx_global_off,
+        );
+        assert_eq!(off_global_res.exit_code, 0, "{}", off_global_res.stderr);
+        assert!(off_global_res.stdout.contains("\"offline-cache\""));
+        assert_eq!(
+            run_pcr_command(
+                &s_args(&[
+                    "exec",
+                    "--task-dir",
+                    t_off_global.to_str().unwrap(),
+                    "--",
+                    "--version"
+                ]),
+                &ctx_global_off,
             )
             .exit_code,
             2
