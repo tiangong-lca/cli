@@ -39,8 +39,8 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2027-01-02
-lastReviewedCommit: 948c8b233ca62bf2d62978387886d21212790bbc
+lastReviewedAt: 2027-01-03
+lastReviewedCommit: 13514b96a7b341fa2156b84e4a44d368aa96d911
 lastReviewedNote: 'Isolated Track B (feature/issue-674-rust-cli): decouple auth-identity-receipt subpath (B1) and add single-crate Rust CLI skeleton, rust-toolchain.toml, parity tests, and CI gate (B2).'
 related:
   - .docpact/config.yaml
@@ -116,7 +116,7 @@ A missing template never changes business facts or repeats an operation. Declare
 - Never broaden current-user RLS, actor/environment binding, exact references or ordinary maintenance authorization. CLI carries no service-role credential and performs no raw database mutation fallback.
 - Preserve OAuth/PKCE, private session storage, credential redaction, identity receipts, run locks and bounded batch recovery. Credentials never enter argv, logs, templates or results.
 - Reuse scientific rules from their owners. Missing evidence and unsupported calculations remain explicit; AI-facing convenience must not invent numerical facts.
-- Keep the four public library subpaths and their consumers intact. New internal directories are not package exports. Application use cases own Dataset/Review preconditions and acknowledgment interpretation; adapters own authentication, transport and private journal IO. Commands derive continuations from returned facts. Common journal storage never decides replay or readback policy.
+- Per Gate 3 Decision 3A (A3) on the isolated Rust migration branch (`feature/issue-674-rust-cli`), the four npm TS library subpaths (`./auth-identity-receipt`, `./command-spec`, `./runtime`, `./batch`) are retired from `package.json` `exports` after migrating downstream consumers (`agent-skills#209`, `foundry#431`); the package exposes only `./bin/tiangong-lca.js` alongside the standalone four-platform Rust binary (`scripts/ci/package-rust-standalone.mjs`). New internal directories are not package exports. Application use cases own Dataset/Review preconditions and acknowledgment interpretation; adapters own authentication, transport and private journal IO. Commands derive continuations from returned facts. Common journal storage never decides replay or readback policy.
 - Release commands and runtime/PCR child-process protocols retain their current contracts. Downstream adoption belongs to later, independent work after CLI release.
 
 Alias, Length×time and Flow-identity repair workflows are outside the CLI. Do not restore their entrypoints or reinterpret their historical plans through ordinary maintenance. Generic maintenance and scientific validation keep their existing safeguards. Batch scheduling remains a public library API; core commands consume shared concurrency primitives directly.

@@ -23,57 +23,11 @@ const TEST_DIR = dirname(fileURLToPath(import.meta.url));
 const REPOSITORY_ROOT = dirname(TEST_DIR);
 const PACKAGE_JSON_PATH = join(REPOSITORY_ROOT, 'package.json');
 const PACKAGE_JSON = readJson(PACKAGE_JSON_PATH);
-const EXPECTED_BATCH_RUNTIME_EXPORTS = Object.freeze([
-  'BatchContractError',
-  'BatchItemIdentityDriftError',
-  'BatchItemProjectionDriftError',
-  'BatchItemResourceDriftError',
-  'BatchItemResumeContractError',
-  'BatchMutationReplayError',
-  'BatchMutationRetryError',
-  'BatchRunLockIdentityConflictError',
-  'BatchRunLockTimeoutError',
-  'MAX_BATCH_CONCURRENCY',
-  'assertBatchContractMatches',
-  'assertBatchItemContractMatches',
-  'batchRunLockPath',
-  'batchRunLockStatePath',
-  'canonicalBatchJson',
-  'createBatchContract',
-  'createBatchItemContract',
-  'parseBatchContract',
-  'parseBatchItemContract',
-  'runBoundedBatch',
-  'sha256BatchBytes',
-  'sha256BatchJson',
-  'withBatchRunLock',
-]);
-const EXPECTED_RUNTIME_RUNTIME_EXPORTS = Object.freeze([
-  'CLI_RUNTIME_DESCRIPTOR_SCHEMA',
-  'CLI_RUNTIME_EXPECTATION_SCHEMA',
-  'RUNTIME_ARCHIVE_FORMAT',
-  'RUNTIME_BOOTSTRAP_PROTOCOL',
-  'RUNTIME_HOST_CONTEXT_PROTOCOL',
-  'RUNTIME_MANIFEST_SCHEMA',
-  'RUNTIME_PLATFORMS',
-  'assertCliRuntimeMatches',
-  'assertWorkspaceCompatibility',
-  'copyTrustedRuntimeManifestBytes',
-  'describeCliRuntime',
-  'ensureRuntimeComponents',
-  'executeRuntimeLaunch',
-  'inspectRuntimeComponents',
-  'loadTrustedRuntimeManifest',
-  'parseRuntimeManifest',
-  'pruneRuntimeComponents',
-  'receiveRuntimeHostContext',
-  'trustRuntimeManifest',
-  'writeRuntimeComponentArchive',
-]);
-const EXPECTED_AUTH_IDENTITY_RUNTIME_EXPORTS = Object.freeze([
-  'AUTH_IDENTITY_MAX_TIMEOUT_MS',
-  'AUTH_IDENTITY_RECEIPT_SCHEMA',
-  'parseAuthIdentityReceipt',
+const RETIRED_TS_LIBRARY_SUBPATHS = Object.freeze([
+  './auth-identity-receipt',
+  './command-spec',
+  './runtime',
+  './batch',
 ]);
 const PACKAGE_MANAGER = 'pnpm@11.24.0';
 const PACKAGE_MANAGER_VERSION = PACKAGE_MANAGER.slice('pnpm@'.length);
@@ -615,27 +569,18 @@ test('the Node 24-compatible graph pins the released TIDAS 0.10.1 runtime', () =
   });
 });
 
-test('the package exposes only the launcher and typed public primitive subpaths', () => {
+test('the package exposes only the launcher after retiring the four TS library subpaths (Gate 3 A3)', () => {
   assert.deepEqual(PACKAGE_JSON.exports, {
     './bin/tiangong-lca.js': './bin/tiangong-lca.js',
-    './auth-identity-receipt': {
-      types: './dist/src/auth-identity-receipt.d.ts',
-      import: './dist/src/auth-identity-receipt.js',
-    },
-    './command-spec': {
-      types: './dist/src/command-spec.d.ts',
-      import: './dist/src/command-spec.js',
-    },
-    './runtime': {
-      types: './dist/src/runtime.d.ts',
-      import: './dist/src/runtime.js',
-    },
-    './batch': {
-      types: './dist/src/batch.d.ts',
-      import: './dist/src/batch.js',
-    },
   });
   assert.equal(PACKAGE_JSON.exports['.'], undefined, 'the package root must remain unsupported');
+  for (const subpath of RETIRED_TS_LIBRARY_SUBPATHS) {
+    assert.equal(
+      PACKAGE_JSON.exports[subpath],
+      undefined,
+      `retired TS library subpath ${subpath} must not be exported`,
+    );
+  }
   assert.equal(
     readJson(join(REPOSITORY_ROOT, 'tsconfig.build.json')).compilerOptions?.declaration,
     true,
@@ -765,7 +710,7 @@ maybePackTest(
       stage('verify installed launchers and bootstrap');
       assertRootBinBehavior(installedBinPath, consumerRoot, installedManifest.version);
       assertProductionBootstrap(installedBinPath, consumerRoot);
-      assertModuleHostBehavior(consumerRoot, cleanRepository, installedManifest.version);
+      assertModuleHostBehavior(consumerRoot, installedManifest.version);
       rmSync(cleanRepository, { recursive: true, force: true });
       stage('verify installed Study recovery and business operations');
       await Promise.all([
@@ -1399,59 +1344,18 @@ async function assertInstalledStudyRecovery(packageRoot, cwd) {
   }
 }
 
-function assertModuleHostBehavior(consumerRoot, compilerRoot, expectedVersion) {
+function assertModuleHostBehavior(consumerRoot, expectedVersion) {
   const launcherSpecifier = `${PACKAGE_JSON.name}/bin/tiangong-lca.js`;
-  const authIdentitySpecifier = `${PACKAGE_JSON.name}/auth-identity-receipt`;
-  const commandSpecSpecifier = `${PACKAGE_JSON.name}/command-spec`;
-  const batchSpecifier = `${PACKAGE_JSON.name}/batch`;
-  const runtimeSpecifier = `${PACKAGE_JSON.name}/runtime`;
   const esmHostPath = join(consumerRoot, 'esm-host.mjs');
   const cjsHostPath = join(consumerRoot, 'cjs-host.cjs');
   const rootHostPath = join(consumerRoot, 'root-host.mjs');
   const deepAuthHostPath = join(consumerRoot, 'deep-auth-host.mjs');
-  const typescriptHostPath = join(consumerRoot, 'typescript-host.mts');
-  const emptyTypeRoots = join(consumerRoot, 'empty-types');
-  mkdirSync(emptyTypeRoots);
 
   writeFileSync(
     esmHostPath,
     [
       `import { resolveInvokedUrl, runFromBin } from '${launcherSpecifier}';`,
-      `import * as authIdentityApi from '${authIdentitySpecifier}';`,
-      `import { parseAuthIdentityReceipt } from '${authIdentitySpecifier}';`,
-      `import { createFoundryCommandSpec } from '${commandSpecSpecifier}';`,
-      `import * as batchApi from '${batchSpecifier}';`,
-      `import * as runtimeApi from '${runtimeSpecifier}';`,
-      `import { describeCliRuntime, assertCliRuntimeMatches, CLI_RUNTIME_EXPECTATION_SCHEMA } from '${runtimeSpecifier}';`,
-      `if (JSON.stringify(Object.keys(runtimeApi).sort()) !== ${JSON.stringify(JSON.stringify([...EXPECTED_RUNTIME_RUNTIME_EXPORTS].sort()))}) throw new Error('ESM runtime named-export contract failed');`,
-      `let manifestRejected=false; try { runtimeApi.parseRuntimeManifest({}); } catch(error) { manifestRejected=error?.code==='RUNTIME_MANIFEST_INVALID'; } if(!manifestRejected) throw new Error('Runtime manifest parser failed open');`,
-      `if (runtimeApi.RUNTIME_HOST_CONTEXT_PROTOCOL !== 'tiangong-lca.runtime-host.v1') throw new Error('Runtime host protocol identity changed');`,
-      `let contextRejected=false; try { await runtimeApi.receiveRuntimeHostContext(); } catch(error) { contextRejected=error?.code==='RUNTIME_HOST_CONTEXT'; } if(!contextRejected) throw new Error('Unmanaged host received context');`,
-      `let copyRejected=false; try { runtimeApi.copyTrustedRuntimeManifestBytes({sha256:'0'.repeat(64),manifest:{}}); } catch(error) { copyRejected=error?.code==='RUNTIME_MANIFEST_UNTRUSTED'; } if(!copyRejected) throw new Error('Serialized runtime authority was accepted');`,
-      'const observedRuntime = describeCliRuntime();',
-      `if (observedRuntime.package.version !== '${expectedVersion}' || observedRuntime.scope !== 'cli-package') throw new Error('ESM runtime descriptor failed');`,
-      'assertCliRuntimeMatches({ schema: CLI_RUNTIME_EXPECTATION_SCHEMA, package_version: observedRuntime.package.version, platform: observedRuntime.platform, content_sha256: observedRuntime.content_sha256, node_version: observedRuntime.node.version, node_sha256: observedRuntime.node.sha256 });',
-      `import { createBatchContract, runBoundedBatch, withBatchRunLock } from '${batchSpecifier}';`,
-      `if (JSON.stringify(Object.keys(batchApi).sort()) !== ${JSON.stringify(JSON.stringify([...EXPECTED_BATCH_RUNTIME_EXPORTS].sort()))}) throw new Error('ESM batch named-export contract failed');`,
-      `if (JSON.stringify(Object.keys(authIdentityApi).sort()) !== ${JSON.stringify(JSON.stringify([...EXPECTED_AUTH_IDENTITY_RUNTIME_EXPORTS].sort()))}) throw new Error('ESM auth identity named-export contract failed');`,
-      "let authRejected = false; try { parseAuthIdentityReceipt({}); } catch (error) { authRejected = error?.code === 'AUTH_IDENTITY_RECEIPT_INVALID'; } if (!authRejected) throw new Error('Auth identity parser failed open');",
       "if (resolveInvokedUrl(null) !== null) throw new Error('ESM launcher resolver contract failed');",
-      "const spec = createFoundryCommandSpec({ executable: 'tool', argv: ['--json'] });",
-      "if (spec.schema !== 'tiangong-foundry.command-spec.v1') throw new Error('CommandSpec export failed');",
-      "const contract = createBatchContract({ identity: { id: 'pack' }, content: ['a'], policy: { parallel: 1 } });",
-      'const batch = await runBoundedBatch({',
-      '  contract,',
-      "  items: ['a'],",
-      '  getItemIdentity: (item) => item,',
-      '  projectItemContent: (item) => item,',
-      '  projectItemPolicy: () => null,',
-      "  mode: 'read',",
-      '  maxConcurrency: 1,',
-      '  execute: ({ item }) => item.toUpperCase(),',
-      '});',
-      "if (batch.results_input_order[0]?.value !== 'A') throw new Error('Batch export failed');",
-      "const lockReceipt = await withBatchRunLock({ runPath: './esm-run-lock-proof', identity: { id: 'esm' }, reason: 'pack-proof' }, (receipt) => receipt);",
-      "if (!lockReceipt.lock_path.endsWith('.lock')) throw new Error('Batch run-lock export failed');",
       "if ((await runFromBin(['--version'], {})) !== 0) throw new Error('ESM launcher returned nonzero');",
       '',
     ].join('\n'),
@@ -1469,76 +1373,11 @@ function assertModuleHostBehavior(consumerRoot, compilerRoot, expectedVersion) {
     { encoding: 'utf8', flag: 'wx' },
   );
   writeFileSync(
-    typescriptHostPath,
-    [
-      `import { describeCliRuntime, assertCliRuntimeMatches, ensureRuntimeComponents, type CliRuntimeDescriptor, type CliRuntimeExpectation, type RuntimeManifest, type RuntimeManagerOptions } from '${runtimeSpecifier}';`,
-      `import { receiveRuntimeHostContext, copyTrustedRuntimeManifestBytes, RUNTIME_HOST_CONTEXT_PROTOCOL, type RuntimeHostContext, type RuntimeExecutionSpawn } from '${runtimeSpecifier}';`,
-      `const hostProtocol: 'tiangong-lca.runtime-host.v1' = RUNTIME_HOST_CONTEXT_PROTOCOL; void hostProtocol;`,
-      'async function managedHost(): Promise<Uint8Array> { const context: RuntimeHostContext = await receiveRuntimeHostContext(); const directory: string = context.cwd; const entry: string = context.entry; const options: RuntimeManagerOptions = {cacheDir:context.cacheDir,host:context.host}; void directory; void entry; void options; return copyTrustedRuntimeManifestBytes(context.manifest); } void managedHost;',
-      'const adapter: RuntimeExecutionSpawn = async (_executable, _argv, _options, context) => { const inherited: RuntimeHostContext | undefined = context; void inherited; return {status:0,signal:null,stdout:"",stderr:""}; }; void adapter;',
-      'const observedRuntime: CliRuntimeDescriptor = describeCliRuntime();',
-      "const expectation: CliRuntimeExpectation = { schema: 'tiangong-lca.cli-runtime-expectation.v1', package_version: observedRuntime.package.version, platform: observedRuntime.platform, content_sha256: observedRuntime.content_sha256, node_version: observedRuntime.node.version, node_sha256: observedRuntime.node.sha256 };",
-      'assertCliRuntimeMatches(expectation);',
-      'const ensure = ensureRuntimeComponents; const managerOptions: RuntimeManagerOptions = {};',
-      'void ensure; void managerOptions; const manifestType: RuntimeManifest | null = null; void manifestType;',
-      `import { createFoundryCommandSpec, type FoundryCommandSpec } from '${commandSpecSpecifier}';`,
-      `import { parseAuthIdentityReceipt, type AuthIdentityReceipt } from '${authIdentitySpecifier}';`,
-      `import { createBatchContract, runBoundedBatch, withBatchRunLock, type BatchRunLockReceipt, type BatchRunResult } from '${batchSpecifier}';`,
-      'const parseReceipt: (value: unknown) => AuthIdentityReceipt = parseAuthIdentityReceipt;',
-      'void parseReceipt;',
-      "const spec: FoundryCommandSpec = createFoundryCommandSpec({ executable: 'tool', argv: ['--json'] });",
-      "const contract = createBatchContract({ identity: { id: 'typed' }, content: ['a'], policy: { parallel: 1 } });",
-      'const result: BatchRunResult<string, string, { id: string }> = await runBoundedBatch({',
-      '  contract,',
-      "  items: ['a'],",
-      '  getItemIdentity: (item) => item,',
-      '  projectItemContent: (item) => item,',
-      '  projectItemPolicy: () => null,',
-      "  mode: 'read',",
-      '  maxConcurrency: 1,',
-      '  execute: ({ item }) => `${spec.executable}:${item}`,',
-      '});',
-      "if (result.status !== 'completed') throw new Error('typed batch contract failed');",
-      "const receipt: BatchRunLockReceipt = await withBatchRunLock({ runPath: './typed-run-lock-proof', identity: { id: 'typed' }, reason: 'type-proof' }, (value) => value);",
-      "if (!receipt.identity_sha256) throw new Error('typed run-lock contract failed');",
-      '',
-    ].join('\n'),
-    { encoding: 'utf8', flag: 'wx' },
-  );
-  writeFileSync(
     cjsHostPath,
     [
       '(async () => {',
       `  const { resolveInvokedUrl, runFromBin } = await import('${launcherSpecifier}');`,
-      `  const authIdentityApi = await import('${authIdentitySpecifier}');`,
-      `  const { parseAuthIdentityReceipt } = authIdentityApi;`,
-      `  const { createFoundryCommandSpec } = await import('${commandSpecSpecifier}');`,
-      `  const batchApi = await import('${batchSpecifier}');`,
-      `  const runtimeApi = await import('${runtimeSpecifier}');`,
-      `  if (JSON.stringify(Object.keys(runtimeApi).sort()) !== ${JSON.stringify(JSON.stringify([...EXPECTED_RUNTIME_RUNTIME_EXPORTS].sort()))}) throw new Error('CJS runtime named-export contract failed');`,
-      `  if (runtimeApi.describeCliRuntime().package.version !== '${expectedVersion}') throw new Error('CJS runtime descriptor failed');`,
-      `  let contextRejected=false; try { await runtimeApi.receiveRuntimeHostContext(); } catch(error) { contextRejected=error?.code==='RUNTIME_HOST_CONTEXT'; } if(!contextRejected) throw new Error('CJS unmanaged host received context');`,
-      `  const { createBatchContract, runBoundedBatch, withBatchRunLock } = batchApi;`,
-      `  if (JSON.stringify(Object.keys(batchApi).sort()) !== ${JSON.stringify(JSON.stringify([...EXPECTED_BATCH_RUNTIME_EXPORTS].sort()))}) throw new Error('CJS batch named-export contract failed');`,
-      `  if (JSON.stringify(Object.keys(authIdentityApi).sort()) !== ${JSON.stringify(JSON.stringify([...EXPECTED_AUTH_IDENTITY_RUNTIME_EXPORTS].sort()))}) throw new Error('CJS auth identity named-export contract failed');`,
-      "  let authRejected = false; try { parseAuthIdentityReceipt({}); } catch (error) { authRejected = error?.code === 'AUTH_IDENTITY_RECEIPT_INVALID'; } if (!authRejected) throw new Error('CJS auth identity parser failed open');",
       "  if (resolveInvokedUrl(null) !== null) throw new Error('CJS launcher resolver contract failed');",
-      "  const spec = createFoundryCommandSpec({ executable: 'tool', argv: ['--json'] });",
-      "  if (spec.schema !== 'tiangong-foundry.command-spec.v1') throw new Error('CJS CommandSpec export failed');",
-      "  const contract = createBatchContract({ identity: { id: 'cjs-pack' }, content: ['a'], policy: { parallel: 1 } });",
-      '  const batch = await runBoundedBatch({',
-      '    contract,',
-      "    items: ['a'],",
-      '    getItemIdentity: (item) => item,',
-      '    projectItemContent: (item) => item,',
-      '    projectItemPolicy: () => null,',
-      "    mode: 'read',",
-      '    maxConcurrency: 1,',
-      '    execute: ({ item }) => item.toUpperCase(),',
-      '  });',
-      "  if (batch.results_input_order[0]?.value !== 'A') throw new Error('CJS Batch export failed');",
-      "  const lockReceipt = await withBatchRunLock({ runPath: './cjs-run-lock-proof', identity: { id: 'cjs' }, reason: 'pack-proof' }, (receipt) => receipt);",
-      "  if (!lockReceipt.lock_path.endsWith('.lock')) throw new Error('CJS Batch run-lock export failed');",
       "  if ((await runFromBin(['--version'], {})) !== 0) throw new Error('CJS launcher returned nonzero');",
       '})().catch((error) => {',
       '  process.stderr.write(`${error instanceof Error ? error.stack : String(error)}\\n`);',
@@ -1573,27 +1412,27 @@ function assertModuleHostBehavior(consumerRoot, compilerRoot, expectedVersion) {
     'the internal auth deep import must remain unsupported',
   );
   assert.match(deepAuthImport.stderr, /ERR_PACKAGE_PATH_NOT_EXPORTED/u);
-  execFileSync(
-    'pnpm',
-    [
-      'exec',
-      'tsc',
-      '--noEmit',
-      '--ignoreConfig',
-      '--strict',
-      '--skipLibCheck',
-      '--target',
-      'ES2023',
-      '--module',
-      'NodeNext',
-      '--moduleResolution',
-      'NodeNext',
-      '--typeRoots',
-      emptyTypeRoots,
-      typescriptHostPath,
-    ],
-    commandOptions(compilerRoot),
-  );
+  for (const subpath of RETIRED_TS_LIBRARY_SUBPATHS) {
+    const suffix = subpath.slice(2);
+    const retiredHostPath = join(consumerRoot, `retired-${suffix}.mjs`);
+    writeFileSync(
+      retiredHostPath,
+      [`await import('${PACKAGE_JSON.name}/${suffix}');`, ''].join('\n'),
+      { encoding: 'utf8', flag: 'wx' },
+    );
+    const retiredImport = spawnSync(
+      process.execPath,
+      [retiredHostPath],
+      commandOptions(consumerRoot),
+    );
+    assert.ifError(retiredImport.error);
+    assert.notEqual(
+      retiredImport.status,
+      0,
+      `retired TS library subpath ${subpath} must fail closed in packed consumers`,
+    );
+    assert.match(retiredImport.stderr, /ERR_PACKAGE_PATH_NOT_EXPORTED/u);
+  }
 }
 
 function assertPackedFiles(fileMetadata) {

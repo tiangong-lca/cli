@@ -215,6 +215,9 @@ jobs:
           fi
           node --import tsx --test test/rust-parity.test.mjs
 
+      - name: Package and verify zero-Node standalone Rust bundle
+        run: node ./scripts/ci/package-rust-standalone.mjs
+
   rust-quality-gate-summary:
     name: rust-quality-gate summary
     if: always()

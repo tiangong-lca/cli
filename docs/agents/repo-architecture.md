@@ -30,8 +30,8 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2027-01-02
-lastReviewedCommit: 948c8b233ca62bf2d62978387886d21212790bbc
+lastReviewedAt: 2027-01-03
+lastReviewedCommit: 13514b96a7b341fa2156b84e4a44d368aa96d911
 lastReviewedNote: 'Isolated Track B (feature/issue-674-rust-cli): decouple auth-identity-receipt subpath (B1) and add single-crate Rust CLI skeleton, rust-toolchain.toml, parity tests, and CI gate (B2).'
 related:
   - ../../AGENTS.md
@@ -95,11 +95,12 @@ The stable launcher composes current command/application/adapter layers and the 
 | `bin/tiangong-lca.js` | stable launcher entrypoint exposed as the public `tiangong-lca` executable |
 | `src/main.ts` | process entry, dotenv loading, stdout and stderr wiring |
 | `src/cli.ts` | top-level command dispatch, parsing, and help routing |
-| `src/auth-identity-receipt.ts` | supported offline parser/constants/types package subpath for safe identity receipts |
-| `src/command-spec.ts` | supported content-bound CommandSpec package subpath |
-| `src/runtime.ts` | supported installed CLI/Node/asset inspection and exact expectation API |
+| `src/auth-identity-receipt.ts` | internal TS parity facade (retired from `package.json` `exports` per Gate 3 A3; downstream consumers migrated) |
+| `src/command-spec.ts` | internal TS parity facade (retired from `package.json` `exports` per Gate 3 A3; downstream consumers migrated) |
+| `src/runtime.ts` | internal TS parity facade (retired from `package.json` `exports` per Gate 3 A3; standalone Rust `tiangong-lca runtime *` is primary) |
 | `src/lib/runtime/**`, `src/commands/runtime/**` | runtime integrity/execution owners and separate command parsing/presentation |
-| `src/batch.ts` | stable re-export facade for the supported batch package subpath |
+| `src/batch.ts` | internal TS parity facade (retired from `package.json` `exports` per Gate 3 A3; downstream consumers migrated) |
+| `rust/**`, `Cargo.toml`, `rust-toolchain.toml` | single-crate standalone zero-Node Rust `tiangong-lca` implementation covering all 14 root command groups and native Rust replacements for `model-result-kernel`, `study-contract` v2–v6, and `study-renderer` v1–v3 |
 | `src/lib/batch/**` | bounded acyclic owners for batch types, contracts/errors, projection, scheduler runtime, attempts/recovery, and engine coordination |
 | `src/lib/auth/oauth-pkce.ts` | strict Supabase public-client authorize/token/refresh/UserInfo protocol with S256 PKCE and bounded responses |
 | `src/lib/auth/oauth-loopback.ts` | exact literal-loopback callback, state/code validation, self-contained localized callback HTML (`en-US`/`zh-CN`/`de-DE`/`fr-FR` via `Accept-Language` and zero-JS CSS switching), and shell-free platform browser launch |

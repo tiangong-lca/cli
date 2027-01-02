@@ -31,8 +31,8 @@ checkPaths:
   - scripts/docpact
   - scripts/docpact-gate.sh
   - scripts/install-git-hooks.sh
-lastReviewedAt: 2027-01-02
-lastReviewedCommit: 948c8b233ca62bf2d62978387886d21212790bbc
+lastReviewedAt: 2027-01-03
+lastReviewedCommit: 13514b96a7b341fa2156b84e4a44d368aa96d911
 lastReviewedNote: 'Isolated Track B (feature/issue-674-rust-cli): decouple auth-identity-receipt subpath (B1) and add single-crate Rust CLI skeleton, rust-toolchain.toml, parity tests, and CI gate (B2).'
 related:
   - ../../AGENTS.md
@@ -59,7 +59,7 @@ pnpm test
 pnpm prepush:gate
 ```
 
-The complete gate verifies bundled public rules, lint/typecheck and Data API consumers, peers, the independent package lane, independent launcher/entrypoint tests, full-source coverage and its exact 100% assertion. Never add coverage exclusions, ignore pragmas or weaker assertions to pass a refactor. Only the existing Windows-native and explicitly enabled service lanes may use their documented environment gates. Every pull request targeting main runs the four required jobs, including dependency-only, documentation-only and source-only changes. The summary rejects an incomplete or failed matrix. In four-platform CI (`.github/workflows/quality-gate.yml`), `scripts/ci/run-quality-gate.mjs` runs OS-independent static lint on the primary `ubuntu-latest/x64` tuple while keeping full `typecheck`, `peers:check`, `test:package`, `test:entrypoints`, `test:coverage`, and `test:coverage:assert-full` on all four required platform tuples, executing the isolated `test:package` lane concurrently with `test:entrypoints` + `test:coverage`.
+The complete gate verifies bundled public rules, lint/typecheck and Data API consumers, peers, the independent package lane (verifying Gate 3 A3 retirement of the four npm TS library subpaths), independent launcher/entrypoint tests, full-source coverage and its exact 100% assertion. On the isolated Rust migration branch, the four-platform `rust-quality-gate` matrix additionally enforces `cargo fmt`, `cargo clippy --locked --all-targets -- -D warnings`, `cargo test --locked --all-targets`, 100% Rust LLVM coverage on primary Linux, `test/rust-parity.test.mjs`, and zero-Node standalone bundle packaging/smoke via `node ./scripts/ci/package-rust-standalone.mjs` (`<= 40 MiB` binary ceiling, zero JS/Node files, SHA256SUMS, corrupted-asset/digest refusal, `--offline` blocking, native Rust `pcr --offline`, and loopback interruption recovery without replay). Never add coverage exclusions, ignore pragmas or weaker assertions to pass a refactor. Only the existing Windows-native and explicitly enabled service lanes may use their documented environment gates. Every pull request targeting main runs the four required jobs, including dependency-only, documentation-only and source-only changes. The summary rejects an incomplete or failed matrix. In four-platform CI (`.github/workflows/quality-gate.yml`), `scripts/ci/run-quality-gate.mjs` runs OS-independent static lint on the primary `ubuntu-latest/x64` tuple while keeping full `typecheck`, `peers:check`, `test:package`, `test:entrypoints`, `test:coverage`, and `test:coverage:assert-full` on all four required platform tuples, executing the isolated `test:package` lane concurrently with `test:entrypoints` + `test:coverage`.
 
 `pnpm test:entrypoints` runs outside coverage instrumentation so native launcher and process IO remain independently exercised. `pnpm test:package` likewise runs independently; its source-free installed CLI uses native Node and production dependencies. The repository-only tsx loader orchestrates tests and is not a consumer runtime requirement.
 

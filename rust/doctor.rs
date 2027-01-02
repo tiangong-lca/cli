@@ -331,42 +331,81 @@ pub fn inspect_cli_runtime(root: &Path, os: &str, arch: &str) -> Result<Value, A
         .map(crate::envelope::strip_windows_verbatim_prefix)
         .map_err(|_| AppError::cli("RUNTIME_LAYOUT_INVALID", "Invalid package root.", 69))?;
     let manifest_path = canonical_root.join("package.json");
-    let (manifest_fact, manifest_bytes) = hash_regular_file_bytes(&manifest_path, "package.json")?;
-    let manifest_raw = String::from_utf8(manifest_bytes).map_err(|_| {
-        AppError::cli(
-            "RUNTIME_PACKAGE_INVALID",
-            "Runtime package manifest is not valid JSON.",
-            69,
-        )
-    })?;
-    let manifest: Value = serde_json::from_str(&manifest_raw).map_err(|_| {
-        AppError::cli(
-            "RUNTIME_PACKAGE_INVALID",
-            "Runtime package manifest is not valid JSON.",
-            69,
-        )
-    })?;
-    let version = manifest
-        .get("version")
-        .and_then(Value::as_str)
-        .filter(|v| !v.is_empty())
-        .ok_or_else(|| {
+    let standalone_bin_rel = if os == "windows" {
+        "bin/tiangong-lca.exe"
+    } else {
+        "bin/tiangong-lca"
+    };
+    let standalone_bin_path = canonical_root.join(standalone_bin_rel);
+    let (scope, version, manifest_sha256, mut files, walk_dirs): (
+        &'static str,
+        String,
+        String,
+        Vec<Value>,
+        &[&str],
+    ) = if manifest_path.exists() {
+        let (manifest_fact, manifest_bytes) =
+            hash_regular_file_bytes(&manifest_path, "package.json")?;
+        let manifest_raw = String::from_utf8(manifest_bytes).map_err(|_| {
             AppError::cli(
                 "RUNTIME_PACKAGE_INVALID",
-                "Runtime package version is invalid.",
+                "Runtime package manifest is not valid JSON.",
                 69,
             )
         })?;
-    if manifest.get("name").and_then(Value::as_str) != Some("@tiangong-lca/cli") {
+        let manifest: Value = serde_json::from_str(&manifest_raw).map_err(|_| {
+            AppError::cli(
+                "RUNTIME_PACKAGE_INVALID",
+                "Runtime package manifest is not valid JSON.",
+                69,
+            )
+        })?;
+        let version = manifest
+            .get("version")
+            .and_then(Value::as_str)
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| {
+                AppError::cli(
+                    "RUNTIME_PACKAGE_INVALID",
+                    "Runtime package version is invalid.",
+                    69,
+                )
+            })?
+            .to_string();
+        if manifest.get("name").and_then(Value::as_str) != Some("@tiangong-lca/cli") {
+            return Err(AppError::cli(
+                "RUNTIME_PACKAGE_INVALID",
+                "Runtime package name is invalid.",
+                69,
+            ));
+        }
+        let sha = manifest_fact["sha256"].as_str().unwrap().to_string();
+        (
+            "cli-package",
+            version,
+            sha,
+            vec![manifest_fact],
+            &["bin", "dist/src", "assets"],
+        )
+    } else if fs::symlink_metadata(&standalone_bin_path).is_ok() {
+        let bin_fact = hash_regular_file(&standalone_bin_path, standalone_bin_rel)?;
+        let sha = bin_fact["sha256"].as_str().unwrap().to_string();
+        (
+            "cli-binary",
+            env!("CARGO_PKG_VERSION").to_string(),
+            sha,
+            Vec::new(),
+            &["bin", "assets"],
+        )
+    } else {
         return Err(AppError::cli(
-            "RUNTIME_PACKAGE_INVALID",
-            "Runtime package name is invalid.",
+            "RUNTIME_FILE_INVALID",
+            "Runtime files must be bounded regular files.",
             69,
         ));
-    }
+    };
 
-    let mut files = vec![manifest_fact.clone()];
-    for rel in ["bin", "dist/src", "assets"] {
+    for &rel in walk_dirs {
         if rel == "dist/src"
             && let Ok(dist_meta) = fs::symlink_metadata(canonical_root.join("dist"))
             && (dist_meta.file_type().is_symlink() || !dist_meta.is_dir())
@@ -409,12 +448,12 @@ pub fn inspect_cli_runtime(root: &Path, os: &str, arch: &str) -> Result<Value, A
 
     Ok(json!({
         "schema": "tiangong-lca.cli-runtime-descriptor.v1",
-        "scope": "cli-package",
+        "scope": scope,
         "package": {
             "name": "@tiangong-lca/cli",
             "version": version,
             "root": canonical_root.to_string_lossy(),
-            "manifest_sha256": manifest_fact["sha256"],
+            "manifest_sha256": manifest_sha256,
         },
         "platform": platform,
         "node": {
@@ -1045,6 +1084,30 @@ mod tests {
             serde_json::from_str::<Value>(&conflict_out_res.stdout).unwrap()["status"],
             json!("failed")
         );
+
+        // inspect_cli_runtime succeeds for standalone Rust bundles (no package.json) on POSIX and Windows,
+        // and fails closed when standalone binary or package.json is not a regular file.
+        let standalone_pkg = temp_pkg("standalone-rust");
+        fs::remove_file(standalone_pkg.join("package.json")).unwrap();
+        fs::create_dir_all(standalone_pkg.join("package.json")).unwrap();
+        assert!(inspect_cli_runtime(&standalone_pkg, "linux", "x86_64").is_err());
+        fs::remove_dir_all(standalone_pkg.join("package.json")).unwrap();
+        fs::remove_dir_all(standalone_pkg.join("dist")).unwrap();
+        fs::remove_file(standalone_pkg.join("bin/tiangong-lca.js")).unwrap();
+        fs::create_dir_all(standalone_pkg.join("bin/tiangong-lca")).unwrap();
+        assert!(inspect_cli_runtime(&standalone_pkg, "linux", "x86_64").is_err());
+        fs::remove_dir_all(standalone_pkg.join("bin/tiangong-lca")).unwrap();
+        fs::write(standalone_pkg.join("bin/tiangong-lca"), b"ELF-stub").unwrap();
+        let posix_desc = inspect_cli_runtime(&standalone_pkg, "linux", "x86_64").unwrap();
+        assert_eq!(posix_desc["scope"], json!("cli-binary"));
+        assert_eq!(
+            posix_desc["package"]["version"],
+            json!(env!("CARGO_PKG_VERSION"))
+        );
+        fs::write(standalone_pkg.join("bin/tiangong-lca.exe"), b"MZ-stub").unwrap();
+        let win_desc = inspect_cli_runtime(&standalone_pkg, "windows", "x86_64").unwrap();
+        assert_eq!(win_desc["scope"], json!("cli-binary"));
+        let _ = fs::remove_dir_all(&standalone_pkg);
 
         // inspect_cli_runtime succeeds even when optional bin/ directory is absent.
         let nobin_pkg = temp_pkg("nobin");

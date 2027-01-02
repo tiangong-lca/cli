@@ -13,8 +13,8 @@ whenToUpdate:
 checkPaths:
   - .github/dependabot.yml
   - docs/agents/dependency-maintenance.md
-lastReviewedAt: 2026-10-16
-lastReviewedCommit: '09166a54977b87d4b2657dbfc4f1f3b92400d3ff'
+lastReviewedAt: 2027-01-03
+lastReviewedCommit: 13514b96a7b341fa2156b84e4a44d368aa96d911
 lastReviewedNote: 'Reviewed command composition, enforced dependency boundaries, application writes, private journal invariants and specialized protocol preservation.'
 related:
   - repo-validation.md
@@ -22,7 +22,7 @@ related:
 
 # Dependency maintenance
 
-Dependabot monitors the single root pnpm graph through its npm ecosystem and GitHub Actions through a separate entry. Weekly Tuesday scans use Asia/Shanghai, a seven-day version cooldown, two package PRs and one Actions PR. Supabase, Oxlint and the declared development tools have related patch/minor groups; package majors and the exact internal SDK remain separately reviewable. Preserve runtime/compiler/package-manager constraints, dependency pins, overrides and install restrictions when assessing a candidate.
+Dependabot monitors the single root pnpm graph through its npm ecosystem, the Rust crate graph (`Cargo.toml` / `Cargo.lock`) through its cargo ecosystem (grouping minor/patch updates under `cargo-minor-patch`), and GitHub Actions through a separate entry. Weekly Tuesday scans use Asia/Shanghai, a seven-day version cooldown, two package PRs per ecosystem and one Actions PR. Supabase, Oxlint and the declared development tools have related patch/minor groups; package majors and the exact internal SDK remain separately reviewable. Preserve runtime/compiler/package-manager constraints, dependency pins, overrides and install restrictions when assessing a candidate.
 
 Keep `@types/node` on Node 24 LTS: the npm entry ignores versions `>=25.0.0`, while all 24.x patch and minor updates remain eligible under the existing monitoring policy. Revisit this exclusion only after an explicitly approved runtime/toolchain major upgrade; a newer typings major alone is not adoption approval.
 

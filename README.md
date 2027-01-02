@@ -13,8 +13,8 @@ whenToUpdate:
 checkPaths:
   - README.md
   - src/commands/**
-lastReviewedAt: 2027-01-02
-lastReviewedCommit: 948c8b233ca62bf2d62978387886d21212790bbc
+lastReviewedAt: 2027-01-03
+lastReviewedCommit: 13514b96a7b341fa2156b84e4a44d368aa96d911
 lastReviewedNote: 'Isolated Track B (feature/issue-674-rust-cli): decouple auth-identity-receipt subpath (B1) and add single-crate Rust CLI skeleton, rust-toolchain.toml, parity tests, and CI gate (B2).'
 ---
 
@@ -198,7 +198,7 @@ pnpm prepush:gate
 
 下游迁移在 CLI 正式 Release 后由调用方分别推进，其完成状态不作为 CLI 验收条件。
 
-`lib` 按能力划分；Alias、Length×time、Flow-identity 专项修复流程不随包提供。Batch 调度保留在 `@tiangong-lca/cli/batch` 公共库，CLI 内部直接使用共享并发锁设施。
+`lib` 按能力划分；Alias、Length×time、Flow-identity 专项修复流程不随包提供。按 Gate 3 Decision 3A (A3)，四个历史 npm TS 公共子路径（`./auth-identity-receipt`、`./command-spec`、`./runtime`、`./batch`）已从隔离分支 `package.json` `exports` 退役，CLI 内部与独立 Rust 二进制继续保持共享并发锁和零 Node 执行能力。
 
 ## Local research reports
 
