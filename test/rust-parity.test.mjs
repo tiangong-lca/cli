@@ -4507,12 +4507,1096 @@ parityTest(
   },
 );
 
+parityTest(
+  'Rust CLI matches TS CLI on Track B6-B review and dataset maintenance commands (loopback-mocked)',
+  async () => {
+    assert.ok(existsSync(rustBin), `Missing compiled Rust binary at ${rustBin}`);
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'cli-rust-parity-b6b-'));
+    const uid = '11111111-1111-4111-8111-111111111111';
+    const reviewId = '22222222-2222-4222-8222-222222222222';
+    const flowId = '33333333-3333-4333-8333-333333333333';
+    const procId = '44444444-4444-4444-8444-444444444444';
+    const email = 'owner@example.com';
+    const checksum = 'a'.repeat(64);
+    const scopeDigest = 'b'.repeat(64);
+
+    const mkFlowDoc = (id, ver, label) => ({
+      flowDataSet: {
+        flowInformation: {
+          dataSetInformation: {
+            'common:UUID': id,
+            name: { baseName: { '@xml:lang': 'en', '#text': label } },
+          },
+          quantitativeReference: { referenceToReferenceFlowProperty: '0' },
+        },
+        flowProperties: {
+          flowProperty: {
+            '@dataSetInternalID': '0',
+            referenceToFlowPropertyDataSet: {
+              '@type': 'flow property data set',
+              '@refObjectId': '93a60a56-a3c8-11da-a746-0800200b9a66',
+              '@version': '01.00.000',
+            },
+            meanValue: '1',
+          },
+        },
+        administrativeInformation: {
+          publicationAndOwnership: { 'common:dataSetVersion': ver },
+        },
+      },
+    });
+    const mkProcDoc = (id, ver, refFlowId) => ({
+      processDataSet: {
+        processInformation: { dataSetInformation: { 'common:UUID': id } },
+        exchanges: refFlowId
+          ? {
+              exchange: [
+                {
+                  referenceToFlowDataSet: {
+                    '@type': 'flow data set',
+                    '@refObjectId': refFlowId,
+                    '@version': '01.00.000',
+                  },
+                },
+              ],
+            }
+          : {},
+        administrativeInformation: {
+          publicationAndOwnership: { 'common:dataSetVersion': ver },
+        },
+      },
+    });
+
+    let db = new Map();
+    let reviewState = 1;
+    let submitMode = 'ok';
+    let decideMode = 'ok';
+    let recoverReviewId = null;
+    let derivStatus = 'queued';
+    let derivSnapSha = 'a'.repeat(64);
+    let derivEmbAt = '2026-01-01T00:00:00.000Z';
+    let activePlanMeta = { plan_sha256: '', operation_id: '' };
+
+    const resetDb = (withProcFlowRef = true) => {
+      db = new Map();
+      db.set(`flows:${flowId}:01.00.000`, {
+        table: 'flows',
+        id: flowId,
+        version: '01.00.000',
+        user_id: uid,
+        state_code: 0,
+        modified_at: '2026-01-01T00:00:00.000Z',
+        json: mkFlowDoc(flowId, '01.00.000', 'Old flow'),
+        json_ordered: mkFlowDoc(flowId, '01.00.000', 'Old flow'),
+        model_id: null,
+        rule_verification: true,
+      });
+      db.set(`processes:${procId}:01.00.000`, {
+        table: 'processes',
+        id: procId,
+        version: '01.00.000',
+        user_id: uid,
+        state_code: 0,
+        modified_at: '2026-01-01T00:00:00.000Z',
+        json: mkProcDoc(procId, '01.00.000', withProcFlowRef ? flowId : null),
+        json_ordered: mkProcDoc(procId, '01.00.000', withProcFlowRef ? flowId : null),
+        model_id: null,
+        rule_verification: true,
+      });
+      reviewState = 1;
+      submitMode = 'ok';
+      decideMode = 'ok';
+      recoverReviewId = null;
+      derivStatus = 'queued';
+      derivSnapSha = 'a'.repeat(64);
+      derivEmbAt = '2026-01-01T00:00:00.000Z';
+    };
+    resetDb();
+
+    const readBody = (req) =>
+      new Promise((resolve) => {
+        const chunks = [];
+        req.on('data', (c) => chunks.push(c));
+        req.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+      });
+
+    const server = http.createServer(async (req, res) => {
+      const u = new URL(req.url, 'http://127.0.0.1');
+      const raw = await readBody(req);
+      const sendJson = (status, body, extra = {}) => {
+        res.writeHead(status, { 'content-type': 'application/json', ...extra });
+        res.end(JSON.stringify(body));
+      };
+      if (u.pathname === '/auth/v1/user') {
+        return sendJson(200, { id: uid, email, role: 'authenticated' });
+      }
+      if (u.pathname === '/rest/v1/rpc/qry_review_get_capabilities_v1') {
+        return sendJson(200, {
+          roles: ['review-member'],
+          capabilities: { listReviewerQueue: true, submitDecision: false },
+        });
+      }
+      if (u.pathname === '/rest/v1/rpc/qry_review_get_member_workload_summary_v1') {
+        return sendJson(200, [
+          {
+            user_id: uid,
+            team_id: reviewId,
+            role: 'review-member',
+            display_name: email,
+            pending_count: 2,
+            reviewed_count: 3,
+            created_at: '2026-01-01',
+            modified_at: null,
+            total_count: 1,
+          },
+        ]);
+      }
+      if (
+        u.pathname === '/rest/v1/rpc/qry_review_get_admin_queue_items_strict_v1' ||
+        u.pathname === '/rest/v1/rpc/qry_review_get_member_queue_items_strict_v1'
+      ) {
+        return sendJson(200, [{ id: reviewId, state_code: 1, total_count: 2 }]);
+      }
+      if (u.pathname === '/rest/v1/rpc/qry_root_review_reference_progress_v2') {
+        return sendJson(
+          200,
+          [
+            {
+              reference_review_id: flowId,
+              target_table: 'flows',
+              data_id: flowId,
+              data_version: '01.00.000',
+              data_name: { en: 'Old flow' },
+              submitted_revision_checksum: null,
+              state_code: 1,
+              reviewer_count: 2,
+              completed_reviewer_count: 1,
+              actor_comment_state_code: null,
+              actor_comment_modified_at: null,
+            },
+          ],
+          { 'content-range': '0-0/1' },
+        );
+      }
+      if (u.pathname === '/rest/v1/rpc/qry_review_get_items') {
+        const body = raw ? JSON.parse(raw) : {};
+        if (
+          Array.isArray(body.p_review_ids) &&
+          body.p_review_ids[0] === '99999999-9999-4999-8999-999999999999'
+        ) {
+          return sendJson(200, [], { 'content-range': '*/0' });
+        }
+        return sendJson(
+          200,
+          [
+            {
+              id: reviewId,
+              data_id: procId,
+              data_version: '01.00.000',
+              target_table: 'processes',
+              submitted_revision_checksum: checksum,
+              state_code: reviewState,
+              opinion_scope: 'admin',
+              json: {
+                data: { table: 'processes', id: procId, version: '01.00.000' },
+                comment: { message: 'fix please' },
+              },
+            },
+          ],
+          { 'content-range': '0-0/1' },
+        );
+      }
+      if (u.pathname === '/rest/v1/rpc/qry_review_get_comment_items') {
+        return sendJson(
+          200,
+          [
+            {
+              review_id: reviewId,
+              reviewer_id: uid,
+              state_code: 1,
+              json: { b: 1, a: 2 },
+              created_at: '2026-01-01T00:00:00Z',
+              modified_at: '2026-01-01T00:00:00Z',
+            },
+          ],
+          { 'content-range': '0-0/1' },
+        );
+      }
+      if (u.pathname === '/rest/v1/rpc/qry_review_submit_scope') {
+        return sendJson(200, {
+          ok: true,
+          data: {
+            submissionMode: 'root',
+            scopeDigest,
+            targets: [
+              {
+                table: 'processes',
+                id: procId,
+                version: '01.00.000',
+                is_root: true,
+                previous_state_code: 0,
+                proposed_state_code: 20,
+                owner_match: true,
+              },
+            ],
+          },
+        });
+      }
+      if (u.pathname === '/rest/v1/rpc/qry_review_submit_receipt') {
+        return sendJson(200, recoverReviewId);
+      }
+      if (u.pathname === '/functions/v1/app_dataset_submit_review') {
+        if (submitMode === '500') {
+          return sendJson(500, { ok: false, code: 'INTERNAL' });
+        }
+        return sendJson(200, {
+          ok: true,
+          data: { reviewId, submissionMode: 'root', affectedDatasets: [] },
+        });
+      }
+      if (u.pathname === '/functions/v1/app_review_save_comment_draft') {
+        return sendJson(200, { ok: true });
+      }
+      if (u.pathname === '/functions/v1/app_review_batch_decision') {
+        if (decideMode === 'oauth_deny') {
+          return sendJson(403, {
+            code: '42501',
+            message: 'OAuth client is not authorized for this API route',
+            details: 'secret-detail',
+          });
+        }
+        return sendJson(200, { ok: true, results: [{ reviewId, ok: true }] });
+      }
+      if (u.pathname === '/functions/v1/app_dataset_delete') {
+        const b = JSON.parse(raw);
+        db.delete(`${b.table}:${b.id}:${b.version}`);
+        return sendJson(200, { ok: true });
+      }
+      if (u.pathname === '/rest/v1/rpc/cmd_dataset_save_draft') {
+        const b = JSON.parse(raw);
+        const row = db.get(`${b.p_table}:${b.p_id}:${b.p_version}`);
+        if (row) {
+          row.json_ordered = b.p_json_ordered;
+          row.json = b.p_json_ordered;
+        }
+        return sendJson(200, { ok: true });
+      }
+      if (u.pathname === '/rest/v1/rpc/cmd_dataset_delete') {
+        const b = JSON.parse(raw);
+        db.delete(`${b.p_table}:${b.p_id}:${b.p_version}`);
+        return sendJson(200, { ok: true, audit_id: '42' });
+      }
+      if (u.pathname === '/rest/v1/rpc/cmd_dataset_derivative_rebuild_snapshot') {
+        const pSha = 'c'.repeat(64);
+        return sendJson(200, {
+          ok: true,
+          command: 'cmd_dataset_derivative_rebuild_snapshot',
+          schema_version: 'dataset-derivative-snapshot.v1',
+          table: 'processes',
+          id: procId,
+          version: '01.00.000',
+          user_id: uid,
+          state_code: 0,
+          modified_at: '2026-01-01T00:00:00.000Z',
+          json_sha256: pSha,
+          json_ordered_sha256: pSha,
+          extracted_md_sha256: 'd'.repeat(64),
+          embedding_ft_sha256: 'e'.repeat(64),
+          embedding_ft_at: derivEmbAt,
+          snapshot_sha256: derivSnapSha,
+        });
+      }
+      if (u.pathname === '/rest/v1/rpc/cmd_dataset_derivative_rebuild_plan_guarded') {
+        const b = JSON.parse(raw);
+        activePlanMeta = {
+          plan_sha256: b.p_plan.plan_sha256,
+          operation_id: b.p_plan.operation_id,
+        };
+        return sendJson(200, {
+          ok: true,
+          command: 'cmd_dataset_derivative_rebuild_plan_guarded',
+          schema_version: 'dataset-derivative-rebuild-plan.v1',
+          plan_sha256: b.p_plan.plan_sha256,
+          operation_id: b.p_plan.operation_id,
+          target_visibility: 'owner_draft',
+          plan_request_sha256: '1'.repeat(64),
+          idempotent_replay: false,
+          action_count: 1,
+          accepted_count: 1,
+          summary_audit_id: '10',
+          request_id: 'req-deriv-1',
+          status: 'queued',
+          action_request_sha256: '2'.repeat(64),
+          database_audit_id: '11',
+        });
+      }
+      if (u.pathname === '/rest/v1/rpc/cmd_dataset_derivative_rebuild_read') {
+        const done = derivStatus === 'completed';
+        return sendJson(200, {
+          ok: true,
+          command: 'cmd_dataset_derivative_rebuild_read',
+          schema_version: 'dataset-derivative-rebuild-status.v1',
+          request_id: 'req-deriv-1',
+          plan_sha256: activePlanMeta.plan_sha256,
+          operation_id: activePlanMeta.operation_id,
+          action_id: 'rebuild-p1',
+          table: 'processes',
+          id: procId,
+          version: '01.00.000',
+          status: derivStatus,
+          phase: done ? 'done' : 'queued',
+          fence_active: !done,
+          plan_request_sha256: '1'.repeat(64),
+          action_request_sha256: '2'.repeat(64),
+          database_audit_id: '11',
+          summary_audit_id: '10',
+          completed_snapshot_sha256: done ? derivSnapSha : null,
+          completed_at: done ? '2026-01-02T00:00:00.000Z' : null,
+          error: null,
+        });
+      }
+      if (req.method === 'GET' && u.pathname.startsWith('/rest/v1/')) {
+        const table = u.pathname.slice('/rest/v1/'.length);
+        const idEq = u.searchParams.get('id')?.replace(/^eq\./u, '') ?? null;
+        const verEq = u.searchParams.get('version')?.replace(/^eq\./u, '') ?? null;
+        const rows = [...db.values()]
+          .filter((r) => r.table === table)
+          .filter((r) => !idEq || r.id === idEq)
+          .filter((r) => !verEq || r.version === verEq)
+          .sort((a, b) => `${a.id}\0${a.version}`.localeCompare(`${b.id}\0${b.version}`));
+        const range = rows.length === 0 ? '*/0' : `0-${rows.length - 1}/${rows.length}`;
+        return sendJson(200, rows, { 'content-range': range });
+      }
+      return sendJson(404, { code: 'NOT_FOUND' });
+    });
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const origin = `http://127.0.0.1:${port}`;
+    const tsHome = path.join(dir, 'home-ts');
+    const rsHome = path.join(dir, 'home-rs');
+    mkdirSync(tsHome, { recursive: true });
+    mkdirSync(rsHome, { recursive: true });
+    const tidasBin = process.env.TIDAS_BIN || createMockTidasAnalysisBin(dir);
+    const baseEnv = {
+      TIDAS_BIN: tidasBin,
+      TIANGONG_LCA_API_BASE_URL: origin,
+      TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test',
+      TIANGONG_LCA_AUTH_MODE: 'access-token',
+      TIANGONG_LCA_ACCESS_TOKEN: 'tok-test',
+    };
+    const tsEnv = {
+      ...baseEnv,
+      HOME: tsHome,
+      USERPROFILE: tsHome,
+      XDG_STATE_HOME: path.join(tsHome, '.local', 'state'),
+    };
+    const rsEnv = {
+      ...baseEnv,
+      HOME: rsHome,
+      USERPROFILE: rsHome,
+      XDG_STATE_HOME: path.join(rsHome, '.local', 'state'),
+    };
+
+    const scrubReview = (v) => {
+      const c = structuredClone(v);
+      if (c?.context?.observation?.time) c.context.observation.time = '<TIME>';
+      if (c?.data?.recovery?.journal) c.data.recovery.journal = '<JOURNAL>';
+      return c;
+    };
+
+    const runReviewPair = async (args, setupFn, label) => {
+      setupFn?.();
+      const tsRes = await runProcessAsync(process.execPath, [tsBin, ...args], dir, tsEnv);
+      setupFn?.();
+      const rsRes = await runProcessAsync(rustBin, args, dir, rsEnv);
+      assert.equal(
+        rsRes.status,
+        tsRes.status,
+        `${label} exit: ts=${tsRes.stdout} rs=${rsRes.stdout}`,
+      );
+      if (args.includes('--json')) {
+        const tsObj = scrubReview(JSON.parse(tsRes.stdout));
+        const rsObj = scrubReview(JSON.parse(rsRes.stdout));
+        assert.deepEqual(rsObj, tsObj, `${label} JSON mismatch`);
+        return { tsObj, rsObj };
+      }
+      assert.equal(rsRes.stdout, tsRes.stdout, `${label} stdout mismatch`);
+      return { tsRes, rsRes };
+    };
+
+    try {
+      // 1. Help & withdraw parity (byte-for-byte!)
+      for (const hArgs of [
+        ['review', '--help'],
+        ['review', '--help', '--json'],
+        ['review', 'draft', '--help', '--json'],
+        ['review', 'draft', 'save', '--help', '--json'],
+        ['review', 'list', '--help', '--json'],
+        ['review', 'opinions', '--help', '--json'],
+        ['review', 'workload', '--help', '--json'],
+        ['review', 'withdraw', '--json'],
+        ['dataset', 'maintenance', '--help'],
+        ['dataset', 'maintenance', 'plan', '--help'],
+        ['dataset', 'maintenance', 'apply', '--help'],
+        ['dataset', 'maintenance', 'verify', '--help'],
+        ['dataset', 'maintenance', 'clear-account', '--help'],
+      ]) {
+        await runReviewPair(hArgs, null, hArgs.join(' '));
+      }
+
+      // 2. Review reads parity
+      await runReviewPair(
+        ['review', 'capabilities', '--json'],
+        () => resetDb(),
+        'review capabilities',
+      );
+      await runReviewPair(
+        ['review', 'workload', '--role', 'review-member', '--limit', '20', '--json'],
+        () => resetDb(),
+        'review workload',
+      );
+      const q1 = await runReviewPair(
+        [
+          'review',
+          'list',
+          '--role',
+          'review-admin',
+          '--queue',
+          'unassigned',
+          '--limit',
+          '1',
+          '--json',
+        ],
+        () => resetDb(),
+        'review list queue',
+      );
+      await runReviewPair(
+        [
+          'review',
+          'list',
+          '--role',
+          'review-admin',
+          '--queue',
+          'unassigned',
+          '--limit',
+          '1',
+          '--cursor',
+          q1.tsObj.completeness.nextCursor,
+          '--json',
+        ],
+        () => resetDb(),
+        'review list cursor',
+      );
+      await runReviewPair(
+        [
+          'review',
+          'list',
+          '--role',
+          'submitter',
+          '--type',
+          'process',
+          '--data-id',
+          procId,
+          '--data-version',
+          '01.00.000',
+          '--json',
+        ],
+        () => resetDb(),
+        'review list target',
+      );
+      await runReviewPair(
+        ['review', 'get', '--id', reviewId, '--json'],
+        () => resetDb(),
+        'review get',
+      );
+      await runReviewPair(
+        ['review', 'get', '--id', '99999999-9999-4999-8999-999999999999', '--json'],
+        () => resetDb(),
+        'review get not found',
+      );
+      await runReviewPair(
+        ['review', 'opinions', '--id', reviewId, '--json'],
+        () => resetDb(),
+        'review opinions',
+      );
+      await runReviewPair(
+        ['review', 'package', '--id', reviewId, '--json'],
+        () => resetDb(),
+        'review package',
+      );
+      await runReviewPair(
+        ['review', 'materials', '--id', reviewId, '--json'],
+        () => resetDb(),
+        'review materials',
+      );
+
+      // 3. Review writes parity: submit (dry-run, drift, live, replay, unknown + receipt recovery), resubmit, draft save, comment, decide (ok + OAuth route denial)
+      const subFile = path.join(dir, 'rev-sub.json');
+      writeFileSync(
+        subFile,
+        JSON.stringify({
+          requestId: 'req-rev-sub-1',
+          expectedActor: uid,
+          expectedEnvironment: origin,
+          targets: [{ type: 'process', id: procId, version: '01.00.000' }],
+          expectedScopeDigest: scopeDigest,
+        }),
+      );
+      await runReviewPair(
+        ['review', 'submit', '--input', subFile, '--dry-run', '--json'],
+        () => resetDb(),
+        'review submit dry-run',
+      );
+      await runReviewPair(
+        ['review', 'submit', '--input', subFile, '--json'],
+        () => resetDb(),
+        'review submit live',
+      );
+      await runReviewPair(
+        ['review', 'submit', '--input', subFile, '--json'],
+        () => resetDb(),
+        'review submit replay',
+      );
+
+      const subUnkFile = path.join(dir, 'rev-sub-unk.json');
+      writeFileSync(
+        subUnkFile,
+        JSON.stringify({
+          requestId: 'req-rev-sub-unk',
+          expectedActor: uid,
+          expectedEnvironment: origin,
+          targets: [{ type: 'process', id: procId, version: '01.00.000' }],
+        }),
+      );
+      await runReviewPair(
+        ['review', 'submit', '--input', subUnkFile, '--json'],
+        () => {
+          resetDb();
+          submitMode = '500';
+        },
+        'review submit unknown',
+      );
+      await runReviewPair(
+        ['review', 'submit', '--input', subUnkFile, '--json'],
+        () => {
+          resetDb();
+          recoverReviewId = reviewId;
+        },
+        'review submit recover',
+      );
+
+      const resubFile = path.join(dir, 'rev-resub.json');
+      writeFileSync(
+        resubFile,
+        JSON.stringify({
+          requestId: 'req-rev-resub-1',
+          expectedActor: uid,
+          expectedEnvironment: origin,
+          reviewId,
+          expectedState: -1,
+          changeSummary: 'updated process',
+          targets: [{ type: 'process', id: procId, version: '01.00.000' }],
+        }),
+      );
+      await runReviewPair(
+        ['review', 'resubmit', '--input', resubFile, '--dry-run', '--json'],
+        () => {
+          resetDb();
+          reviewState = -1;
+        },
+        'review resubmit dry-run',
+      );
+
+      const draftFile = path.join(dir, 'rev-draft.json');
+      writeFileSync(
+        draftFile,
+        JSON.stringify({
+          requestId: 'req-rev-draft-1',
+          expectedActor: uid,
+          expectedEnvironment: origin,
+          reviewId,
+          expectedState: 1,
+          expectedCommentState: 0,
+          expectedRevisionChecksum: checksum,
+          json: {
+            modellingAndValidation: {
+              validation: {
+                review: [
+                  {
+                    '@type': 'Independent external review',
+                    'common:scope': {
+                      '@name': 'Documentation',
+                      'common:method': { '@name': 'Documentation' },
+                    },
+                    'common:reviewDetails': { '@xml:lang': 'en', '#text': 'Checked' },
+                    'common:referenceToNameOfReviewerAndInstitution': {
+                      '@type': 'contact data set',
+                      '@refObjectId': reviewId,
+                      '@version': '01.00.000',
+                      '@uri': `../contacts/${reviewId}.xml`,
+                      'common:shortDescription': { '@xml:lang': 'en', '#text': 'Reviewer' },
+                    },
+                  },
+                ],
+              },
+            },
+          },
+        }),
+      );
+      await runReviewPair(
+        ['review', 'draft', 'save', '--input', draftFile, '--dry-run', '--json'],
+        () => resetDb(),
+        'review draft save dry-run',
+      );
+      await runReviewPair(
+        ['review', 'draft', 'save', '--input', draftFile, '--json'],
+        () => resetDb(),
+        'review draft save live',
+      );
+
+      const decideFile = path.join(dir, 'rev-decide.json');
+      writeFileSync(
+        decideFile,
+        JSON.stringify({
+          requestId: 'req-rev-dec-1',
+          expectedActor: uid,
+          expectedEnvironment: origin,
+          reviewId,
+          expectedState: 1,
+          decision: 'approve',
+        }),
+      );
+      await runReviewPair(
+        ['review', 'decide', '--input', decideFile, '--json'],
+        () => {
+          resetDb();
+          decideMode = 'oauth_deny';
+        },
+        'review decide oauth deny',
+      );
+      const decideOkFile = path.join(dir, 'rev-decide-ok.json');
+      writeFileSync(
+        decideOkFile,
+        JSON.stringify({
+          requestId: 'req-rev-dec-2',
+          expectedActor: uid,
+          expectedEnvironment: origin,
+          reviewId,
+          expectedState: 1,
+          decision: 'reject',
+          reason: 'incomplete docs',
+        }),
+      );
+      await runReviewPair(
+        ['review', 'decide', '--input', decideOkFile, '--json'],
+        () => resetDb(),
+        'review decide ok',
+      );
+
+      // 4. Dataset maintenance parity: plan -> apply -> verify (repair-references), parallel flow delete, rebuild-derivatives, clear-account
+      const desiredProcPath = path.join(dir, 'desired-proc.json');
+      writeFileSync(desiredProcPath, JSON.stringify(mkProcDoc(procId, '01.00.000', null)));
+      const repairScopePath = path.join(dir, 'repair-scope.json');
+      writeFileSync(
+        repairScopePath,
+        JSON.stringify({
+          schema_version: 1,
+          task_id: 'task-repair-1',
+          operation: 'repair-references',
+          account: { user_id: uid, email },
+          actions: [
+            {
+              action_id: 'save-p1',
+              action: 'save_draft',
+              table: 'processes',
+              id: procId,
+              version: '01.00.000',
+              expected_user_id: uid,
+              expected_state_code: 0,
+              reason_code: 'UNLINK',
+              reason: 'unlink deleted flow',
+              evidence: [],
+              desired_payload_path: 'desired-proc.json',
+            },
+            {
+              action_id: 'del-f1',
+              action: 'delete',
+              table: 'flows',
+              id: flowId,
+              version: '01.00.000',
+              expected_user_id: uid,
+              expected_state_code: 0,
+              reason_code: 'DELETE_FLOW',
+              reason: 'delete unused flow',
+              evidence: [],
+            },
+          ],
+        }),
+      );
+      const tsRepairDir = path.join(dir, 'maint-repair-ts');
+      const rsRepairDir = path.join(dir, 'maint-repair-rs');
+      resetDb(true);
+      const tsPlanRes = await runProcessAsync(
+        process.execPath,
+        [
+          tsBin,
+          'dataset',
+          'maintenance',
+          'plan',
+          '--scope',
+          repairScopePath,
+          '--operation',
+          'repair-references',
+          '--out-dir',
+          tsRepairDir,
+          '--json',
+        ],
+        dir,
+        tsEnv,
+      );
+      resetDb(true);
+      const rsPlanRes = await runProcessAsync(
+        rustBin,
+        [
+          'dataset',
+          'maintenance',
+          'plan',
+          '--scope',
+          repairScopePath,
+          '--operation',
+          'repair-references',
+          '--out-dir',
+          rsRepairDir,
+          '--json',
+        ],
+        dir,
+        rsEnv,
+      );
+      assert.equal(tsPlanRes.status, 0, tsPlanRes.stderr);
+      assert.equal(rsPlanRes.status, 0, rsPlanRes.stderr);
+      const tsPlan = JSON.parse(tsPlanRes.stdout);
+      const rsPlan = JSON.parse(rsPlanRes.stdout);
+      assert.equal(rsPlan.status, tsPlan.status);
+      assert.equal(rsPlan.scope_sha256, tsPlan.scope_sha256);
+      assert.equal(rsPlan.visible_snapshot_sha256, tsPlan.visible_snapshot_sha256);
+      assert.equal(rsPlan.projected_reference_sha256, tsPlan.projected_reference_sha256);
+      assert.deepEqual(rsPlan.summary, tsPlan.summary);
+
+      // Apply + verify for both TS and Rust
+      resetDb(true);
+      const tsApplyRes = await runProcessAsync(
+        process.execPath,
+        [
+          tsBin,
+          'dataset',
+          'maintenance',
+          'apply',
+          '--plan',
+          path.join(tsRepairDir, 'maintenance-plan.json'),
+          '--commit',
+          '--approve-plan',
+          tsPlan.plan_sha256,
+          '--confirm',
+          email,
+          '--json',
+        ],
+        dir,
+        tsEnv,
+      );
+      const tsVerifyRes = await runProcessAsync(
+        process.execPath,
+        [
+          tsBin,
+          'dataset',
+          'maintenance',
+          'verify',
+          '--plan',
+          path.join(tsRepairDir, 'maintenance-plan.json'),
+          '--json',
+        ],
+        dir,
+        tsEnv,
+      );
+      resetDb(true);
+      const rsApplyRes = await runProcessAsync(
+        rustBin,
+        [
+          'dataset',
+          'maintenance',
+          'apply',
+          '--plan',
+          path.join(rsRepairDir, 'maintenance-plan.json'),
+          '--commit',
+          '--approve-plan',
+          rsPlan.plan_sha256,
+          '--confirm',
+          email,
+          '--json',
+        ],
+        dir,
+        rsEnv,
+      );
+      const rsVerifyRes = await runProcessAsync(
+        rustBin,
+        [
+          'dataset',
+          'maintenance',
+          'verify',
+          '--plan',
+          path.join(rsRepairDir, 'maintenance-plan.json'),
+          '--json',
+        ],
+        dir,
+        rsEnv,
+      );
+      assert.equal(rsApplyRes.status, tsApplyRes.status);
+      assert.equal(JSON.parse(rsApplyRes.stdout).status, 'completed');
+      assert.equal(rsVerifyRes.status, tsVerifyRes.status);
+      assert.equal(JSON.parse(rsVerifyRes.stdout).status, 'passed');
+
+      // Parallel flow delete parity
+      const delScopePath = path.join(dir, 'del-scope.json');
+      writeFileSync(
+        delScopePath,
+        JSON.stringify({
+          schema_version: 1,
+          task_id: 'task-par-del',
+          operation: 'delete',
+          account: { user_id: uid, email },
+          actions: [
+            {
+              action_id: 'del-f1',
+              action: 'delete',
+              table: 'flows',
+              id: flowId,
+              version: '01.00.000',
+              expected_user_id: uid,
+              expected_state_code: 0,
+              reason_code: 'DEL',
+              reason: 'del',
+              evidence: [],
+            },
+          ],
+        }),
+      );
+      const rsParDir = path.join(dir, 'maint-par-rs');
+      resetDb(false);
+      const rsParPlan = JSON.parse(
+        (
+          await runProcessAsync(
+            rustBin,
+            [
+              'dataset',
+              'maintenance',
+              'plan',
+              '--scope',
+              delScopePath,
+              '--operation',
+              'delete',
+              '--out-dir',
+              rsParDir,
+              '--json',
+            ],
+            dir,
+            rsEnv,
+          )
+        ).stdout,
+      );
+      const rsParApply = await runProcessAsync(
+        rustBin,
+        [
+          'dataset',
+          'maintenance',
+          'apply',
+          '--plan',
+          path.join(rsParDir, 'maintenance-plan.json'),
+          '--commit',
+          '--approve-plan',
+          rsParPlan.plan_sha256,
+          '--confirm',
+          email,
+          '--max-parallel',
+          '2',
+          '--json',
+        ],
+        dir,
+        rsEnv,
+      );
+      assert.equal(rsParApply.status, 0, rsParApply.stderr);
+      assert.equal(JSON.parse(rsParApply.stdout).status, 'completed');
+
+      // rebuild-derivatives parity
+      const derivScopePath = path.join(dir, 'deriv-scope.json');
+      writeFileSync(
+        derivScopePath,
+        JSON.stringify({
+          schema_version: 1,
+          task_id: 'task-deriv-1',
+          operation: 'rebuild-derivatives',
+          target_mode: 'owner_draft',
+          account: { user_id: uid, email },
+          actions: [
+            {
+              action_id: 'rebuild-p1',
+              action: 'rebuild_derivatives',
+              table: 'processes',
+              id: procId,
+              version: '01.00.000',
+              expected_user_id: uid,
+              expected_state_code: 0,
+              reason_code: 'REB',
+              reason: 'rebuild',
+              evidence: [],
+              components: ['extracted_md', 'embedding_ft'],
+            },
+          ],
+        }),
+      );
+      const rsDerivDir = path.join(dir, 'maint-deriv-rs');
+      resetDb(true);
+      const rsDerivPlan = JSON.parse(
+        (
+          await runProcessAsync(
+            rustBin,
+            [
+              'dataset',
+              'maintenance',
+              'plan',
+              '--scope',
+              derivScopePath,
+              '--operation',
+              'rebuild-derivatives',
+              '--out-dir',
+              rsDerivDir,
+              '--json',
+            ],
+            dir,
+            rsEnv,
+          )
+        ).stdout,
+      );
+      const rsDerivApply = await runProcessAsync(
+        rustBin,
+        [
+          'dataset',
+          'maintenance',
+          'apply',
+          '--plan',
+          path.join(rsDerivDir, 'maintenance-plan.json'),
+          '--commit',
+          '--approve-plan',
+          rsDerivPlan.plan_sha256,
+          '--confirm',
+          email,
+          '--json',
+        ],
+        dir,
+        rsEnv,
+      );
+      assert.equal(rsDerivApply.status, 0, rsDerivApply.stderr);
+      assert.equal(JSON.parse(rsDerivApply.stdout).status, 'accepted');
+      const rsDerivPending = await runProcessAsync(
+        rustBin,
+        [
+          'dataset',
+          'maintenance',
+          'verify',
+          '--plan',
+          path.join(rsDerivDir, 'maintenance-plan.json'),
+          '--json',
+        ],
+        dir,
+        rsEnv,
+      );
+      assert.equal(rsDerivPending.status, 1);
+      assert.equal(JSON.parse(rsDerivPending.stdout).status, 'pending');
+      derivStatus = 'completed';
+      derivSnapSha = 'f'.repeat(64);
+      derivEmbAt = '2026-01-02T00:00:00.000Z';
+      const rsDerivPassed = await runProcessAsync(
+        rustBin,
+        [
+          'dataset',
+          'maintenance',
+          'verify',
+          '--plan',
+          path.join(rsDerivDir, 'maintenance-plan.json'),
+          '--json',
+        ],
+        dir,
+        rsEnv,
+      );
+      assert.equal(rsDerivPassed.status, 0, rsDerivPassed.stdout);
+      assert.equal(JSON.parse(rsDerivPassed.stdout).status, 'passed');
+
+      // clear-account dry-run + commit parity
+      resetDb(true);
+      const tsClearDir = path.join(dir, 'clear-ts');
+      const rsClearDir = path.join(dir, 'clear-rs');
+      const tsClear = await runProcessAsync(
+        process.execPath,
+        [
+          tsBin,
+          'dataset',
+          'maintenance',
+          'clear-account',
+          '--state-code',
+          '0',
+          '--out-dir',
+          tsClearDir,
+          '--commit',
+          '--confirm',
+          email,
+          '--json',
+        ],
+        dir,
+        tsEnv,
+      );
+      resetDb(true);
+      const rsClear = await runProcessAsync(
+        rustBin,
+        [
+          'dataset',
+          'maintenance',
+          'clear-account',
+          '--state-code',
+          '0',
+          '--out-dir',
+          rsClearDir,
+          '--commit',
+          '--confirm',
+          email,
+          '--json',
+        ],
+        dir,
+        rsEnv,
+      );
+      assert.equal(rsClear.status, tsClear.status);
+      assert.deepEqual(JSON.parse(rsClear.stdout).summary, JSON.parse(tsClear.stdout).summary);
+      assert.equal(JSON.parse(rsClear.stdout).status, 'cleared_account');
+
+      // Offline exit 69 checks
+      for (const offArgs of [
+        ['--offline', 'review', 'capabilities', '--json'],
+        ['--offline', 'dataset', 'maintenance', 'clear-account', '--json'],
+      ]) {
+        const rsOff = await runProcessAsync(rustBin, offArgs, dir, rsEnv);
+        assert.equal(rsOff.status, 69, offArgs.join(' ') + ': ' + rsOff.stdout + rsOff.stderr);
+      }
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
 parityTest('Rust CLI fails explicitly on unimplemented commands without forwarding to Node', () => {
   assert.ok(existsSync(rustBin), `Missing compiled Rust binary at ${rustBin}`);
   const dir = mkdtempSync(path.join(os.tmpdir(), 'cli-rust-parity-unimpl-'));
   try {
     for (const args of [
-      ['review', 'list', '--json'],
+      ['report', 'render', '--json'],
       ['dataset', 'model', 'build-resulting-process', '--input', '-', '--json'],
     ]) {
       const res = runProcess(rustBin, args, dir, { PATH: '' });

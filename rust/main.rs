@@ -8,7 +8,9 @@ mod elementary_directions;
 mod envelope;
 mod identity;
 mod library;
+mod maintenance;
 mod model_calc;
+mod review;
 mod source_compare;
 mod supabase_http;
 mod tidas_exec;
@@ -380,6 +382,20 @@ pub(crate) fn suggest_commands<'a>(
         .into_iter()
         .take(limit)
         .map(|(candidate, _, _)| candidate)
+        .collect()
+}
+
+pub(crate) fn suggestion_next_actions(
+    query: &str,
+    candidates: &[&str],
+    format_cmd: impl Fn(&str) -> String,
+) -> Vec<NextAction> {
+    suggest_commands(query, candidates, 3)
+        .into_iter()
+        .map(|candidate| NextAction {
+            description: format!("Did you mean '{candidate}'?"),
+            command: format_cmd(candidate),
+        })
         .collect()
 }
 
@@ -1209,7 +1225,17 @@ fn execute_cli(
                     );
                 }
                 Some("maintenance") => {
-                    return not_implemented("dataset maintenance", emit_json_stdout);
+                    let http_transport = supabase_http::UreqTransport;
+                    let tidas_runner = tidas_exec::SystemTidasRunner;
+                    return maintenance::run_dataset_maintenance_command(
+                        &argv[2..],
+                        cwd,
+                        env_map,
+                        offline,
+                        emit_json_stdout,
+                        &http_transport,
+                        &tidas_runner,
+                    );
                 }
                 Some(sub) => return unknown_command("dataset", Some(sub), emit_json_stdout),
             }
@@ -1265,10 +1291,25 @@ fn execute_cli(
                 &http_transport,
             );
         }
-        if matches!(
-            first,
-            "report" | "review" | "runtime" | "pcr" | "study" | "release"
-        ) {
+        if first == "review" {
+            let package_root = envelope::detect_package_root();
+            let mut stdin = std::io::stdin();
+            let http_transport = supabase_http::UreqTransport;
+            let tidas_runner = tidas_exec::SystemTidasRunner;
+            let mut ctx = review::ReviewCommandContext {
+                cwd,
+                env: env_map,
+                offline,
+                is_windows: cfg!(windows),
+                package_root: package_root.as_deref(),
+                journal_dir: None,
+                stdin: &mut stdin,
+                http_transport: &http_transport,
+                tidas_runner: &tidas_runner,
+            };
+            return review::run_review_command(&argv[1..], &mut ctx);
+        }
+        if matches!(first, "report" | "runtime" | "pcr" | "study" | "release") {
             return not_implemented(first, emit_json_stdout);
         }
     }
@@ -1576,10 +1617,17 @@ mod tests {
         assert_eq!(batch_help.exit_code, 0);
         let admin_help = execute_cli(&s(&["admin", "--help"]), &dir, &mut BTreeMap::new());
         assert_eq!(admin_help.exit_code, 0);
+        let review_help = execute_cli(&s(&["review", "--help"]), &dir, &mut BTreeMap::new());
+        assert_eq!(review_help.exit_code, 0);
+        let maint_help = execute_cli(
+            &s(&["dataset", "maintenance", "--help"]),
+            &dir,
+            &mut BTreeMap::new(),
+        );
+        assert_eq!(maint_help.exit_code, 0);
 
         for args in [
             s(&["dataset", "model", "build-resulting-process"]),
-            s(&["dataset", "maintenance", "plan"]),
             s(&["runtime", "describe"]),
             s(&["--", "report", "render"]),
         ] {

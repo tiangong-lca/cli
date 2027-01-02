@@ -878,10 +878,14 @@ pub fn content_digest(value: &Value) -> String {
     sha256_hex(buf.as_bytes())
 }
 
-pub fn sha256_json(value: &Value) -> String {
+pub fn stable_json_text(value: &Value) -> String {
     let mut buf = String::new();
     write_js_json(value, true, &mut buf);
-    sha256_hex(buf.as_bytes())
+    buf
+}
+
+pub fn sha256_json(value: &Value) -> String {
+    sha256_hex(stable_json_text(value).as_bytes())
 }
 
 pub fn base64url_encode(input: &[u8]) -> String {

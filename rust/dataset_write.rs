@@ -239,17 +239,14 @@ pub fn apply_service_rejection(value: &mut CommandResult, receipt: &ServiceRejec
 // =========================================================================
 
 pub fn is_private_journal_file(meta: &fs::Metadata) -> bool {
-    if !meta.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        (meta.permissions().mode() & 0o077) == 0
+        meta.is_file() && (meta.permissions().mode() & 0o077) == 0
     }
     #[cfg(not(unix))]
     {
-        true
+        meta.is_file()
     }
 }
 
@@ -6694,11 +6691,11 @@ mod tests {
         let tidas = SyncMockTidas::new("ok");
         let now_fn = || "2026-04-01T12:00:00.000Z".to_string();
         let s_args = |xs: &[&str]| xs.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
-        let set_0600 = |p: &Path| {
+        let set_0600 = |_p: &Path| {
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
-                fs::set_permissions(p, fs::Permissions::from_mode(0o600)).unwrap();
+                fs::set_permissions(_p, fs::Permissions::from_mode(0o600)).unwrap();
             }
         };
 
