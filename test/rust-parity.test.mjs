@@ -7113,7 +7113,12 @@ parityTest(
       seedUnverifiedCache(tsCache);
       seedUnverifiedCache(rsCache);
 
-      const normCache = (txt, cacheDir) => txt.split(cacheDir).join('<CACHE>');
+      const normCache = (txt, cacheDir) =>
+        txt
+          .split(JSON.stringify(cacheDir).slice(1, -1))
+          .join('<CACHE>')
+          .split(cacheDir)
+          .join('<CACHE>');
 
       // 2a. status on unverified bootstrap tree -> blocked (exit 69)
       const tsUnv = runProcess(

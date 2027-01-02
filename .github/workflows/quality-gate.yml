@@ -208,7 +208,10 @@ jobs:
           cargo test --locked --all-targets
           cargo build --release --locked
           if [ "${{ matrix.primary }}" = "true" ]; then
-            cargo llvm-cov --locked --all-targets --fail-under-lines 100 --fail-under-functions 100 --fail-under-regions 100
+            if ! cargo llvm-cov --locked --all-targets --fail-under-lines 100 --fail-under-functions 100 --fail-under-regions 100; then
+              cargo llvm-cov report --text | grep -n -B 1 -A 1 -E '\|[ ]+0\||  \^0' | head -n 80 || true
+              exit 1
+            fi
           fi
           node --import tsx --test test/rust-parity.test.mjs
 
