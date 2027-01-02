@@ -1798,14 +1798,25 @@ mod tests {
         thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut content_length: usize = 0;
             loop {
                 let mut line = String::new();
                 if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
                     break;
                 }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.trim().eq_ignore_ascii_case("content-length")
+                {
+                    content_length = v.trim().parse().unwrap_or(0);
+                }
+            }
+            if content_length > 0 {
+                let mut body_buf = vec![0u8; content_length];
+                let _ = reader.read_exact(&mut body_buf);
             }
             let _ = stream.write_all(&raw_response);
             let _ = stream.flush();
+            let _ = stream.shutdown(std::net::Shutdown::Write);
         });
         format!("http://{addr}")
     }
@@ -1819,7 +1830,7 @@ mod tests {
             allow_redirects,
         };
         let url_get = spawn_once_http(
-            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n[]"
+            b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n[]"
                 .to_vec(),
         );
         let res = http_request_text(
@@ -1838,7 +1849,9 @@ mod tests {
             Some("application/json")
         );
 
-        let url_post = spawn_once_http(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec());
+        let url_post = spawn_once_http(
+            b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok".to_vec(),
+        );
         let res2 = http_request_text(
             &transport,
             "POST",
@@ -1852,7 +1865,7 @@ mod tests {
 
         // Redirect blocked when allow_redirects = false.
         let url_redir = spawn_once_http(
-            b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/x\r\nContent-Length: 0\r\n\r\n"
+            b"HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: http://127.0.0.1:1/x\r\nContent-Length: 0\r\n\r\n"
                 .to_vec(),
         );
         assert_eq!(
@@ -1874,12 +1887,19 @@ mod tests {
             while !loop_stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
                 if let Ok((mut s, _)) = loop_listener.accept() {
                     let _ = s.set_nonblocking(false);
-                    let mut buf = [0u8; 512];
-                    let _ = s.read(&mut buf);
+                    let mut reader = BufReader::new(s.try_clone().unwrap());
+                    loop {
+                        let mut line = String::new();
+                        if reader.read_line(&mut line).unwrap_or(0) == 0 || line == "\r\n" {
+                            break;
+                        }
+                    }
                     let resp = format!(
-                        "HTTP/1.1 302 Found\r\nLocation: {loop_url_clone}\r\nContent-Length: 0\r\n\r\n"
+                        "HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: {loop_url_clone}\r\nContent-Length: 0\r\n\r\n"
                     );
                     let _ = s.write_all(resp.as_bytes());
+                    let _ = s.flush();
+                    let _ = s.shutdown(std::net::Shutdown::Write);
                 } else {
                     thread::sleep(Duration::from_millis(2));
                 }
@@ -2303,7 +2323,10 @@ mod tests {
                 .code,
             "STATE_LOCK_FAILED"
         );
+        #[cfg(unix)]
         fs::create_dir_all(dir.join("dirlock.json.lock")).unwrap();
+        #[cfg(not(unix))]
+        fs::write(dir.join("dirlock.json.lock"), "not-json").unwrap();
         assert_eq!(
             with_state_file_lock(&dir.join("dirlock.json"), "test", 0, &mut ok_one)
                 .unwrap_err()
