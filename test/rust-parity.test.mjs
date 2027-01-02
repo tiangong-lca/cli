@@ -15,6 +15,7 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadTidasProcessesFromDir, upsertLibraryProcesses } from '../src/lib/library/store.js';
+import { allocationFixture } from './helpers/process-allocation-fixture.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const tsBin = path.join(root, 'bin', 'tiangong-lca.js');
@@ -1728,6 +1729,737 @@ parityTest(
           readFileSync(path.join(tsExpDir, `${k}.json`), 'utf8'),
         );
       }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
+function createMockTidasAnalysisBin(dir) {
+  const scriptPath = path.join(dir, 'mock-tidas-analysis.cjs');
+  const script = `
+const fs = require('node:fs');
+const path = require('node:path');
+const sdk = require(${JSON.stringify(path.join(root, 'node_modules', '@tiangong-lca', 'tidas-sdk'))});
+const req = JSON.parse(fs.readFileSync(0, 'utf8'));
+const schemas = {
+  contacts: [sdk.ContactSchema, sdk.createContact],
+  flowproperties: [sdk.FlowPropertySchema, sdk.createFlowProperty],
+  flows: [sdk.FlowSchema, sdk.createFlow],
+  lciamethods: [sdk.LCIAMethodSchema, sdk.createLCIAMethod],
+  lifecyclemodels: [sdk.LifeCycleModelSchema, sdk.createLifeCycleModel],
+  processes: [sdk.ProcessSchema, sdk.createProcess],
+  sources: [sdk.SourceSchema, sdk.createSource],
+  unitgroups: [sdk.UnitGroupSchema, sdk.createUnitGroup],
+};
+const catToKind = {
+  contacts: 'contact',
+  flowproperties: 'flowproperty',
+  flows: 'flow',
+  lciamethods: 'lciamethod',
+  lifecyclemodels: 'lifecyclemodel',
+  processes: 'process',
+  sources: 'source',
+  unitgroups: 'unitgroup',
+};
+function validateOne(cat, doc) {
+  const [schema] = schemas[cat];
+  const parsed = schema.safeParse(structuredClone(doc));
+  return parsed.success
+    ? { ok: true, issues: [] }
+    : { ok: false, issues: parsed.error.issues };
+}
+function toFlowEvidence(docs) {
+  return (docs || []).flatMap((item) => {
+    if (item && typeof item.uuid === 'string' && typeof item.version === 'string' && typeof item.type === 'string') {
+      return [item];
+    }
+    const r = item && item.flowDataSet;
+    if (!r) return [];
+    const uuid = r.flowInformation && r.flowInformation.dataSetInformation && r.flowInformation.dataSetInformation['common:UUID'];
+    const version = r.administrativeInformation && r.administrativeInformation.publicationAndOwnership && r.administrativeInformation.publicationAndOwnership['common:dataSetVersion'];
+    const type = r.modellingAndValidation && r.modellingAndValidation.LCIMethod && r.modellingAndValidation.LCIMethod.typeOfDataSet;
+    return typeof uuid === 'string' && typeof version === 'string' && typeof type === 'string' ? [{ uuid, version, type }] : [];
+  });
+}
+function toFlowNameEvidence(docs) {
+  return (docs || []).flatMap((item) => {
+    if (item && item.document && typeof item.uuid === 'string' && typeof item.version === 'string') return [item];
+    const r = item && item.flowDataSet;
+    if (!r) return [];
+    const uuid = r.flowInformation && r.flowInformation.dataSetInformation && r.flowInformation.dataSetInformation['common:UUID'];
+    const version = r.administrativeInformation && r.administrativeInformation.publicationAndOwnership && r.administrativeInformation.publicationAndOwnership['common:dataSetVersion'];
+    return typeof uuid === 'string' && typeof version === 'string' ? [{ uuid, version, document: item }] : [];
+  });
+}
+let analysis;
+if (req.operation === 'contract_pack') {
+  const pack = sdk.getTidasContractPack(catToKind[req.category], {
+    include: req.include || ['schema', 'methodology'],
+    profile: 'default',
+    includeAiContext: false,
+  });
+  analysis = {
+    protocol: 'document-analysis.v1',
+    operation: 'contract_pack',
+    result: {
+      category: req.category,
+      assetFingerprint: 'mock',
+      schemaText: pack.schemaText ?? null,
+      methodologyText: pack.methodologyText ?? null,
+    },
+  };
+} else if (req.operation === 'validate_schema') {
+  analysis = {
+    protocol: 'document-analysis.v1',
+    operation: 'validate_schema',
+    results: req.items.map((it) => validateOne(it.category, it.document)),
+  };
+} else if (req.operation === 'process_semantics') {
+  analysis = {
+    protocol: 'document-analysis.v1',
+    operation: 'process_semantics',
+    result: sdk.analyzeProcessSemantics(structuredClone(req.document), { flows: toFlowEvidence(req.flowDocuments) }),
+  };
+} else if (req.operation === 'process_flow_references') {
+  analysis = {
+    protocol: 'document-analysis.v1',
+    operation: 'process_flow_references',
+    result: sdk.analyzeProcessFlowReferences(structuredClone(req.document), { flows: toFlowNameEvidence(req.flowDocuments) }),
+  };
+} else if (req.operation === 'inventory_triage') {
+  const result = req.mode === 'normalized'
+    ? sdk.analyzeInventoryTriage(req.input)
+    : req.mode === 'tidas'
+      ? sdk.analyzeTidasInventoryTriage(req.options)
+      : sdk.applyInventoryTriageOperations(req.document, req.operations);
+  analysis = { protocol: 'document-analysis.v1', operation: 'inventory_triage', mode: req.mode, result };
+} else if (req.operation === 'validate_document_bundle') {
+  const sharedFlows = req.flowDocuments && req.flowDocuments.length ? req.flowDocuments : (req.referenceDocuments || []);
+  const fEv = toFlowEvidence(sharedFlows);
+  const fNameEv = toFlowNameEvidence(sharedFlows);
+  const results = req.items.map((it) => {
+    const out = { schema: validateOne(it.category, it.document) };
+    if (it.runProcessSemantics && it.category === 'processes') {
+      out.processSemantics = sdk.analyzeProcessSemantics(structuredClone(it.document), { flows: fEv });
+    }
+    if (it.runProcessFlowReferences && it.category === 'processes') {
+      out.processFlowReferences = sdk.analyzeProcessFlowReferences(structuredClone(it.document), { flows: fNameEv });
+    }
+    if (it.inventoryTriage) {
+      out.inventoryTriage = it.inventoryTriage.mode === 'normalized'
+        ? sdk.analyzeInventoryTriage(it.inventoryTriage.payload)
+        : sdk.analyzeTidasInventoryTriage({ document: it.document, referenceDocuments: req.referenceDocuments, ...(it.inventoryTriage.payload || {}) });
+    }
+    return out;
+  });
+  analysis = { protocol: 'document-analysis.v1', operation: 'validate_document_bundle', results };
+}
+console.log(JSON.stringify({
+  schema_version: 'tidas.operation-report.v1',
+  command: 'validate',
+  status: 'succeeded',
+  exit_class: 'success',
+  completeness: 'complete',
+  invocation: {
+    schema_version: 'tidas.invocation-context.v1',
+    input_policy: 'explicit-path-or-dash',
+    report_destination: 'stdout',
+    diagnostic_destination: 'stderr',
+  },
+  summary: { analysis },
+  diagnostics: [],
+  artifacts: [],
+  next_actions: [],
+}));
+`;
+  writeFileSync(scriptPath, script, 'utf8');
+  if (process.platform === 'win32') {
+    const cmdPath = path.join(dir, 'mock-tidas-analysis.cmd');
+    writeFileSync(cmdPath, `@echo off\r\n"${process.execPath}" "${scriptPath}" %*\r\n`, 'utf8');
+    return cmdPath;
+  }
+  const shPath = path.join(dir, 'mock-tidas-analysis.sh');
+  writeFileSync(shPath, `#!/bin/sh\nexec "${process.execPath}" "${scriptPath}" "$@"\n`, 'utf8');
+  chmodSync(shPath, 0o755);
+  return shPath;
+}
+
+parityTest(
+  'Rust CLI matches TS CLI on B4 Part 2 dataset contract, compare, identity, elementary directions, validate, triage, admit, and validation run',
+  () => {
+    assert.ok(existsSync(rustBin), `Missing compiled Rust binary at ${rustBin}`);
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'cli-rust-parity-b4p2-'));
+    try {
+      const usingRealTidas = Boolean(process.env.TIDAS_BIN);
+      const tidasBin = process.env.TIDAS_BIN || createMockTidasAnalysisBin(dir);
+      const env = { TIDAS_BIN: tidasBin };
+      const norm = (text) => {
+        const obj = JSON.parse(text);
+        if (obj?.context?.observation?.time) obj.context.observation.time = '<ts>';
+        if (obj?.reports?.[0]) obj.reports[0].duration_ms = 0;
+        return obj;
+      };
+      const assertDeepParity = (args, label) => {
+        const ts = runProcess(process.execPath, [tsBin, ...args], dir, env);
+        const rs = runProcess(rustBin, args, dir, env);
+        assert.equal(
+          rs.status,
+          ts.status,
+          `${label} status mismatch\nTS:${ts.stdout}${ts.stderr}\nRS:${rs.stdout}${rs.stderr}`,
+        );
+        assert.deepEqual(norm(rs.stdout), norm(ts.stdout), `${label} stdout mismatch`);
+        assert.equal(rs.stderr, ts.stderr, `${label} stderr mismatch`);
+        return norm(rs.stdout);
+      };
+
+      // 1. Help & ruleset-only contract
+      assertParity(['validation', '--help'], dir, env);
+      assertDeepParity(
+        ['dataset', 'process', 'contract', '--include', 'ruleset', '--json'],
+        'process contract ruleset',
+      );
+      if (usingRealTidas) {
+        const rsC = runProcess(rustBin, ['dataset', 'process', 'contract', '--json'], dir, env);
+        assert.equal(rsC.status, 0, rsC.stdout + rsC.stderr);
+        const rsCJ = JSON.parse(rsC.stdout);
+        assert.equal(rsCJ.outcome, 'contract_read');
+        assert.equal(rsCJ.data.components.schema.available, true);
+        assert.equal(rsCJ.data.components.methodology.available, true);
+        assert.equal(rsCJ.data.components.ruleset.available, true);
+      } else {
+        assertDeepParity(['dataset', 'process', 'contract', '--json'], 'process contract full');
+        assertDeepParity(['dataset', 'flow', 'contract', '--json'], 'flow contract full');
+        assertDeepParity(['dataset', 'contact', 'contract', '--json'], 'contact contract full');
+      }
+
+      // 2. dataset source compare
+      const srcA = {
+        sourceDataSet: {
+          sourceInformation: {
+            dataSetInformation: {
+              'common:UUID': '11111111-1111-4111-8111-111111111111',
+              'common:shortName': [{ '@xml:lang': 'en', '#text': 'ISO 14040' }],
+              sourceCitation: 'ISO 14040:2006 DOI: 10.1000/xyz123',
+            },
+          },
+          administrativeInformation: {
+            publicationAndOwnership: { 'common:dataSetVersion': '01.00.000' },
+          },
+        },
+      };
+      const cmpIn = path.join(dir, 'cmp.json');
+      writeFileSync(cmpIn, JSON.stringify({ proposed: srcA, candidates: [srcA] }));
+      assertDeepParity(
+        ['dataset', 'source', 'compare', '--input', cmpIn, '--json'],
+        'source compare',
+      );
+
+      // 3. dataset flow identity-preflight + identity-verdict
+      const mkSimpleFlow = (uuid) => ({
+        flowDataSet: {
+          flowInformation: {
+            dataSetInformation: {
+              'common:UUID': uuid,
+              name: { baseName: [{ '@xml:lang': 'en', '#text': 'Steel coil' }] },
+            },
+          },
+          modellingAndValidation: { LCIMethod: { typeOfDataSet: 'Product flow' } },
+          administrativeInformation: {
+            publicationAndOwnership: { 'common:dataSetVersion': '01.00.000' },
+          },
+        },
+      });
+      const pfIn = path.join(dir, 'pf.json');
+      writeFileSync(
+        pfIn,
+        JSON.stringify({
+          target: mkSimpleFlow('11111111-1111-4111-8111-111111111111'),
+          expectedActor: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa',
+          expectedEnvironment: 'https://lca.tiangong.earth',
+          candidates: [
+            {
+              id: '22222222-2222-4222-8222-222222222222',
+              version: '01.00.000',
+              stateCode: 100,
+              summary: 'Existing steel',
+              content: mkSimpleFlow('22222222-2222-4222-8222-222222222222'),
+            },
+          ],
+          searchCoverage: {
+            scope: 'combined',
+            queries: ['steel'],
+            returned: 1,
+            total: 1,
+            truncated: false,
+            candidateBudget: 10,
+            sufficientForAdmission: true,
+            unsearchedNote: 'Top 10 checked',
+          },
+          issuedAt: new Date(Date.now() - 60_000).toISOString(),
+          freshnessWindowSeconds: 3600,
+        }),
+      );
+      const pfRes = assertDeepParity(
+        ['dataset', 'flow', 'identity-preflight', '--input', pfIn, '--json'],
+        'identity-preflight',
+      );
+      const vdIn = path.join(dir, 'vd.json');
+      writeFileSync(
+        vdIn,
+        JSON.stringify({
+          preflight: pfRes.data,
+          decision: 'distinct',
+          reviewer: {
+            kind: 'human',
+            reviewerId: 'rev-1',
+            reviewedAt: new Date(Date.now() - 5_000).toISOString(),
+          },
+          candidateDispositions: [
+            {
+              id: '22222222-2222-4222-8222-222222222222',
+              version: '01.00.000',
+              disposition: 'distinct',
+              reason: 'Different alloy grade',
+            },
+          ],
+          partialSearchAcknowledgment: 'Bounded search checked top 10 candidates only.',
+        }),
+      );
+      assertDeepParity(
+        ['dataset', 'flow', 'identity-verdict', '--input', vdIn, '--json'],
+        'identity-verdict',
+      );
+
+      // 4. Valid TIDAS Process fixture: validate, triage, admit, check-elementary-directions, validation run
+      const { payload: validProc, context } = allocationFixture();
+      const validFlow = context.flow_documents[0];
+      const procIn = path.join(dir, 'valid-proc.json');
+      const flowIn = path.join(dir, 'valid-flow.json');
+      const refsIn = path.join(dir, 'refs.json');
+      writeFileSync(procIn, JSON.stringify(validProc));
+      writeFileSync(flowIn, JSON.stringify(validFlow));
+      writeFileSync(refsIn, JSON.stringify({ documents: context.flow_documents }));
+
+      assertDeepParity(
+        [
+          'dataset',
+          'process',
+          'validate',
+          '--input',
+          procIn,
+          '--reference-documents',
+          refsIn,
+          '--inventory-triage',
+          '--json',
+        ],
+        'process validate valid + triage',
+      );
+      assertDeepParity(
+        ['dataset', 'process', 'validate', '--input', procIn, '--checks', 'schema', '--json'],
+        'process validate schema-only',
+      );
+      assertDeepParity(
+        ['dataset', 'flow', 'validate', '--input', flowIn, '--inventory-triage', '--json'],
+        'flow validate valid + triage',
+      );
+
+      const edIn = path.join(dir, 'ed.json');
+      writeFileSync(
+        edIn,
+        JSON.stringify({
+          candidates: [validProc],
+          flowDocuments: context.flow_documents,
+          scope: {
+            scopeKind: 'public_release',
+            projectRef: 'proj-test',
+            manifestId: 'm-1',
+            scanComplete: true,
+            entries: [],
+          },
+        }),
+      );
+      assertDeepParity(
+        ['dataset', 'process', 'check-elementary-directions', '--input', edIn, '--json'],
+        'check-elementary-directions',
+      );
+
+      const triageIn = path.join(dir, 'triage.json');
+      writeFileSync(
+        triageIn,
+        JSON.stringify({ document: validProc, referenceDocuments: context.flow_documents }),
+      );
+      assertDeepParity(
+        ['dataset', 'process', 'triage', '--input', triageIn, '--json'],
+        'process triage',
+      );
+      assertDeepParity(
+        ['dataset', 'process', 'triage', '--input', triageIn, '--apply', '--json'],
+        'process triage --apply',
+      );
+
+      // Process admit (dir with valid + unknown annual + duplicate)
+      const admitDir = path.join(dir, 'admit-in');
+      mkdirSync(admitDir, { recursive: true });
+      const unknownAnnual = structuredClone(validProc);
+      unknownAnnual.processDataSet.processInformation.dataSetInformation['common:UUID'] =
+        '22222222-2222-4222-8222-222222222222';
+      unknownAnnual.processDataSet.modellingAndValidation.dataSourcesTreatmentAndRepresentativeness.annualSupplyOrProductionVolume =
+        [];
+      writeFileSync(path.join(admitDir, '01-valid.json'), JSON.stringify(validProc));
+      writeFileSync(path.join(admitDir, '02-unknown.json'), JSON.stringify(unknownAnnual));
+      assertDeepParity(
+        [
+          'dataset',
+          'process',
+          'admit',
+          '--input',
+          admitDir,
+          '--reference-documents',
+          refsIn,
+          '--allow-unknown-annual',
+          '--json',
+        ],
+        'process admit valid + unknown-annual',
+      );
+
+      // validation run on valid package dir
+      const pkgDir = path.join(dir, 'pkg');
+      mkdirSync(path.join(pkgDir, 'processes'), { recursive: true });
+      mkdirSync(path.join(pkgDir, 'flows'), { recursive: true });
+      writeFileSync(path.join(pkgDir, 'processes', 'p1.json'), JSON.stringify(validProc));
+      writeFileSync(path.join(pkgDir, 'flows', 'f1.json'), JSON.stringify(validFlow));
+      assertDeepParity(
+        ['validation', 'run', '--input-dir', pkgDir, '--json'],
+        'validation run valid pkg',
+      );
+
+      // 5. Differential regression suite covering all Codex P1 findings (#1-#8):
+      // P1 #1: validate --elementary-directions must reject unpublished state_code:0 & stale expectedSha256.
+      const pubScopeFile = path.join(dir, 'pub-scope.json');
+      writeFileSync(
+        pubScopeFile,
+        JSON.stringify({
+          scopeKind: 'public_release',
+          projectRef: 'proj-test',
+          manifestId: 'm-pub',
+          scanComplete: true,
+          entries: [],
+        }),
+      );
+      const draftProcFile = path.join(dir, 'draft-proc.json');
+      writeFileSync(draftProcFile, JSON.stringify({ ...validProc, state_code: 0 }));
+      assertDeepParity(
+        [
+          'dataset',
+          'process',
+          'validate',
+          '--input',
+          draftProcFile,
+          '--reference-documents',
+          refsIn,
+          '--elementary-directions',
+          '--elementary-direction-scope',
+          pubScopeFile,
+          '--json',
+        ],
+        'validate --elementary-directions rejects state_code:0 in public_release scope',
+      );
+      const staleProcFile = path.join(dir, 'stale-proc.json');
+      writeFileSync(
+        staleProcFile,
+        JSON.stringify({ ...validProc, expectedSha256: '0'.repeat(64) }),
+      );
+      assertDeepParity(
+        [
+          'dataset',
+          'process',
+          'validate',
+          '--input',
+          staleProcFile,
+          '--reference-documents',
+          refsIn,
+          '--elementary-directions',
+          '--elementary-direction-scope',
+          pubScopeFile,
+          '--json',
+        ],
+        'validate --elementary-directions rejects stale expectedSha256',
+      );
+
+      // P1 #2: Conflicting duplicate @xml:lang in functionalUnitOrOther must fail validate & admit.
+      const dupFuProc = structuredClone(validProc);
+      dupFuProc.processDataSet.processInformation.quantitativeReference.functionalUnitOrOther = [
+        { '@xml:lang': 'en', '#text': '1 kg aluminum' },
+        { '@xml:lang': 'en', '#text': '1 kg steel' },
+      ];
+      const dupFuFile = path.join(dir, 'dup-fu.json');
+      writeFileSync(dupFuFile, JSON.stringify(dupFuProc));
+      const rsDupFu = runProcess(
+        rustBin,
+        [
+          'dataset',
+          'process',
+          'validate',
+          '--input',
+          dupFuFile,
+          '--reference-documents',
+          refsIn,
+          '--json',
+        ],
+        dir,
+        env,
+      );
+      assert.equal(rsDupFu.status, 1, rsDupFu.stdout + rsDupFu.stderr);
+      assert.ok(
+        JSON.parse(rsDupFu.stdout).data.validation.issues.some(
+          (i) => i.code === 'duplicate_language_entry',
+        ),
+      );
+      const rsDupAdmit = runProcess(
+        rustBin,
+        [
+          'dataset',
+          'process',
+          'admit',
+          '--input',
+          dupFuFile,
+          '--reference-documents',
+          refsIn,
+          '--json',
+        ],
+        dir,
+        env,
+      );
+      assert.equal(rsDupAdmit.status, 1, rsDupAdmit.stdout + rsDupAdmit.stderr);
+      assert.equal(JSON.parse(rsDupAdmit.stdout).data.admission.items[0].status, 'rejected');
+
+      // P1 #3: Malformed process ({processDataSet:{}} and exchanges.exchange:[null]) must fail structured, never panic or report admissible.
+      const emptyProcFile = path.join(dir, 'empty-proc.json');
+      writeFileSync(emptyProcFile, JSON.stringify({ processDataSet: {} }));
+      const rsEmptyEd = runProcess(
+        rustBin,
+        [
+          'dataset',
+          'process',
+          'validate',
+          '--input',
+          emptyProcFile,
+          '--elementary-directions',
+          '--json',
+        ],
+        dir,
+        env,
+      );
+      assert.equal(rsEmptyEd.status, 1);
+      assert.equal(
+        JSON.parse(rsEmptyEd.stdout).data.validation.elementary_flow_directions.candidates[0]
+          .admissionStatus,
+        'blocked_candidate_defect',
+      );
+      const nullExchProc = structuredClone(validProc);
+      nullExchProc.processDataSet.exchanges.exchange = [null];
+      const nullExchFile = path.join(dir, 'null-exch.json');
+      writeFileSync(nullExchFile, JSON.stringify(nullExchProc));
+      const rsNullExch = runProcess(
+        rustBin,
+        [
+          'dataset',
+          'process',
+          'validate',
+          '--input',
+          nullExchFile,
+          '--elementary-directions',
+          '--json',
+        ],
+        dir,
+        env,
+      );
+      assert.equal(rsNullExch.status, 1);
+      assert.ok(
+        JSON.parse(rsNullExch.stdout).data.validation.elementary_flow_directions.findings.some(
+          (f) => f.code === 'exchange_entry_malformed',
+        ),
+      );
+
+      // P1 #4: Malformed numeric inputs ("e1" and fullwidth "１０００ kg/年") fail structured, never panic.
+      const fwAnnualProc = structuredClone(validProc);
+      fwAnnualProc.processDataSet.modellingAndValidation.dataSourcesTreatmentAndRepresentativeness.annualSupplyOrProductionVolume =
+        [{ '@xml:lang': 'zh', '#text': '１０００ kg/年' }];
+      const fwFile = path.join(dir, 'fw-annual.json');
+      writeFileSync(fwFile, JSON.stringify(fwAnnualProc));
+      if (usingRealTidas) {
+        const rsFw = runProcess(
+          rustBin,
+          [
+            'dataset',
+            'process',
+            'validate',
+            '--input',
+            fwFile,
+            '--reference-documents',
+            refsIn,
+            '--json',
+          ],
+          dir,
+          env,
+        );
+        assert.equal(rsFw.status, 1);
+        const rsFwJson = JSON.parse(rsFw.stdout);
+        assert.equal(rsFwJson.outcome, 'validation_failed');
+        assert.ok(
+          rsFwJson.data.validation.issues.some(
+            (i) => i.code === 'annual_supply_or_production_volume_invalid',
+          ),
+        );
+      } else {
+        assertDeepParity(
+          [
+            'dataset',
+            'process',
+            'validate',
+            '--input',
+            fwFile,
+            '--reference-documents',
+            refsIn,
+            '--json',
+          ],
+          'fullwidth annual digits fail cleanly without panic',
+        );
+      }
+
+      // P1 #5: ECMAScript float serialization parity (2025.0 integral float, 0.000001 micro-quantity,
+      // and IEEE-754 Schubfach midpoint tie-breaking 1000000000000000.2).
+      const floatYearRaw = JSON.stringify(validProc).replace(':2025', ':2025.0');
+      assert.ok(floatYearRaw.includes(':2025.0'), 'fixture must contain replaced 2025.0 token');
+      const floatYearFile = path.join(dir, 'float-year.json');
+      writeFileSync(floatYearFile, floatYearRaw);
+      const fyRes = assertDeepParity(
+        [
+          'dataset',
+          'process',
+          'validate',
+          '--input',
+          floatYearFile,
+          '--reference-documents',
+          refsIn,
+          '--json',
+        ],
+        'float year 2025.0 payload_sha256 and contentDigest parity',
+      );
+      assert.ok(fyRes.data.validation.payload_sha256);
+
+      const microProc = structuredClone(validProc);
+      microProc.processDataSet.exchanges.exchange[0].meanAmount = '0.000001';
+      microProc.processDataSet.exchanges.exchange[0].resultingAmount = '0.000001';
+      const microEdIn = path.join(dir, 'micro-ed.json');
+      writeFileSync(
+        microEdIn,
+        JSON.stringify({ candidates: [microProc], flowDocuments: context.flow_documents }),
+      );
+      assertDeepParity(
+        ['dataset', 'process', 'check-elementary-directions', '--input', microEdIn, '--json'],
+        'micro-quantity 0.000001 findingId & reportInputDigest parity',
+      );
+
+      const tieProc = structuredClone(validProc);
+      tieProc.processDataSet.exchanges.exchange[0].meanAmount = '1000000000000000.2';
+      tieProc.processDataSet.exchanges.exchange[0].resultingAmount = '1000000000000000.2';
+      const tieEdIn = path.join(dir, 'tie-ed.json');
+      writeFileSync(
+        tieEdIn,
+        JSON.stringify({ candidates: [tieProc], flowDocuments: context.flow_documents }),
+      );
+      assertDeepParity(
+        ['dataset', 'process', 'check-elementary-directions', '--input', tieEdIn, '--json'],
+        'IEEE-754 midpoint tie 1000000000000000.2 findingId & contentDigest parity',
+      );
+
+      // P1 #6: Chinese-adjacent standard identifiers in source compare.
+      const mkSrcCit = (uuid, citation) => ({
+        sourceDataSet: {
+          sourceInformation: {
+            dataSetInformation: {
+              'common:UUID': uuid,
+              'common:shortName': [{ '@xml:lang': 'en', '#text': 'Std' }],
+              sourceCitation: citation,
+            },
+          },
+          administrativeInformation: {
+            publicationAndOwnership: { 'common:dataSetVersion': '01.00.000' },
+          },
+        },
+      });
+      const zhCmpIn = path.join(dir, 'zh-cmp.json');
+      writeFileSync(
+        zhCmpIn,
+        JSON.stringify({
+          proposed: mkSrcCit(
+            '11111111-1111-4111-8111-111111111111',
+            '标准ISO 14040:2006；依据GB/T 24040-2008',
+          ),
+          candidates: [
+            mkSrcCit('22222222-2222-4222-8222-222222222222', 'ISO 14040:2006标准'),
+            mkSrcCit('33333333-3333-4333-8333-333333333333', 'GB/T 24040-2008'),
+          ],
+        }),
+      );
+      assertDeepParity(
+        ['dataset', 'source', 'compare', '--input', zhCmpIn, '--json'],
+        'source compare Chinese-adjacent ISO/GB standards',
+      );
+
+      // P1 #7: Flow name mismatch preserves params/severity/rawCode, meanAmount:2 emits invalid_type+expected, bad admit refs returns INPUT_INVALID_JSON.
+      const badNameProc = structuredClone(validProc);
+      badNameProc.processDataSet.exchanges.exchange[0].referenceToFlowDataSet[
+        'common:shortDescription'
+      ] = [{ '@xml:lang': 'en', '#text': 'Wrong name' }];
+      const badNameFile = path.join(dir, 'bad-name.json');
+      writeFileSync(badNameFile, JSON.stringify(badNameProc));
+      assertDeepParity(
+        [
+          'dataset',
+          'process',
+          'validate',
+          '--input',
+          badNameFile,
+          '--reference-documents',
+          refsIn,
+          '--json',
+        ],
+        'flow reference name mismatch preserves full issue params/severity/rawCode',
+      );
+      const badTypeProc = structuredClone(validProc);
+      badTypeProc.processDataSet.exchanges.exchange[0].meanAmount = 2;
+      const badTypeFile = path.join(dir, 'bad-type.json');
+      writeFileSync(badTypeFile, JSON.stringify(badTypeProc));
+      const rsBadType = runProcess(
+        rustBin,
+        ['dataset', 'process', 'validate', '--input', badTypeFile, '--checks', 'schema', '--json'],
+        dir,
+        env,
+      );
+      assert.equal(rsBadType.status, 1);
+      assert.ok(
+        JSON.parse(rsBadType.stdout).data.validation.issues.some(
+          (i) => i.code === 'invalid_type' && i.expected === 'string',
+        ),
+      );
+      const badRefJson = path.join(dir, 'bad-ref.json');
+      writeFileSync(badRefJson, '{');
+      assertDeepParity(
+        [
+          'dataset',
+          'process',
+          'admit',
+          '--input',
+          procIn,
+          '--reference-documents',
+          badRefJson,
+          '--json',
+        ],
+        'malformed admission reference JSON returns INPUT_INVALID_JSON',
+      );
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

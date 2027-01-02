@@ -1,10 +1,14 @@
 mod classification;
 mod dataset_local;
+mod elementary_directions;
 mod envelope;
+mod identity;
 mod library;
 mod model_calc;
+mod source_compare;
 mod supabase_http;
 mod tidas_exec;
+mod validation;
 
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -1171,6 +1175,7 @@ fn execute_cli(
                 Some(sub) if DATASET_TYPES.contains(&sub) => {
                     let mut stdin = std::io::stdin();
                     let runner = model_calc::SystemModelEngineRunner;
+                    let tidas_runner = tidas_exec::SystemTidasRunner;
                     let mut ctx = dataset_local::DatasetCommandContext {
                         cwd,
                         env: env_map,
@@ -1180,6 +1185,7 @@ fn execute_cli(
                         emit_json_stdout,
                         stdin: &mut stdin,
                         model_runner: &runner,
+                        tidas_runner: &tidas_runner,
                     };
                     return dataset_local::run_dataset_command(&argv[1..], &mut ctx);
                 }
@@ -1188,6 +1194,16 @@ fn execute_cli(
                 }
                 Some(sub) => return unknown_command("dataset", Some(sub), emit_json_stdout),
             }
+        }
+        if first == "validation" {
+            let runner = tidas_exec::SystemTidasRunner;
+            return validation::run_validation_command(
+                &argv[1..],
+                cwd,
+                env_map,
+                &runner,
+                emit_json_stdout,
+            );
         }
         if matches!(
             first,
@@ -1198,7 +1214,6 @@ fn execute_cli(
                 | "pcr"
                 | "study"
                 | "doctor"
-                | "validation"
                 | "release"
                 | "admin"
         ) {
@@ -1494,6 +1509,8 @@ mod tests {
         assert_eq!(setup_help.exit_code, 0);
         let calc_help = execute_cli(&s(&["calculation", "--help"]), &dir, &mut BTreeMap::new());
         assert_eq!(calc_help.exit_code, 0);
+        let val_help = execute_cli(&s(&["validation", "--help"]), &dir, &mut BTreeMap::new());
+        assert_eq!(val_help.exit_code, 0);
 
         for args in [
             s(&["dataset", "process", "get"]),

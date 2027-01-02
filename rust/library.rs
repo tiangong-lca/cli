@@ -2322,6 +2322,17 @@ mod tests {
                 .to_string(),
             })
         }
+
+        fn run_with_stdin(
+            &self,
+            _executable: &str,
+            _args: &[String],
+            _cwd: &Path,
+            _env: &BTreeMap<String, String>,
+            _stdin_bytes: &[u8],
+        ) -> Result<TidasProcessOutput, AppError> {
+            Err(AppError::cli("UNUSED", "unused", 1))
+        }
     }
 
     fn copy_dir_all(src: &Path, dst: &Path) {
@@ -3882,6 +3893,14 @@ mod tests {
             2
         );
 
+        assert!(
+            StubTidas {
+                complete: true,
+                src_tidas_dir: None
+            }
+            .run_with_stdin("tidas", &[], &dir, &env, b"{}")
+            .is_err()
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

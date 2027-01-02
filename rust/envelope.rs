@@ -26,13 +26,14 @@ pub enum CommandErrorCategory {
     Environment,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AppError {
     pub code: String,
     pub message: String,
     pub category: Option<CommandErrorCategory>,
     pub exit_code: Option<u8>,
     pub is_input: bool,
+    pub details: Option<Box<Value>>,
 }
 
 impl AppError {
@@ -43,6 +44,14 @@ impl AppError {
             category: Some(command_error_category(code).unwrap_or(CommandErrorCategory::Input)),
             exit_code: None,
             is_input: true,
+            details: None,
+        }
+    }
+
+    pub fn input_with_details(code: &str, message: impl Into<String>, details: Value) -> Self {
+        Self {
+            details: Some(Box::new(details)),
+            ..Self::input(code, message)
         }
     }
 
@@ -53,12 +62,16 @@ impl AppError {
             category: None,
             exit_code: Some(exit_code),
             is_input: false,
+            details: None,
         }
     }
 
     pub fn mapped_store(self) -> Self {
         if !self.is_input && self.code != "CLI_OFFLINE_NETWORK_BLOCKED" {
-            Self::input(&self.code, self.message)
+            Self {
+                details: self.details,
+                ..Self::input(&self.code, self.message)
+            }
         } else {
             self
         }
@@ -185,15 +198,48 @@ pub fn command_error_category(code: &str) -> Option<CommandErrorCategory> {
         | "CONTENT_CONFLICT"
         | "CREATE_CONFLICT"
         | "DATASET_IMPORT_LCA_TIDAS_EXIT_MISMATCH"
+        | "DATASET_MAINTENANCE_ACCOUNT_EMAIL_MISMATCH"
+        | "DATASET_MAINTENANCE_ACCOUNT_MISMATCH"
+        | "DATASET_MAINTENANCE_APPLY_MODE_CONFLICT"
+        | "DATASET_MAINTENANCE_APPROVAL_RECORD_MISMATCH"
+        | "DATASET_MAINTENANCE_CLEAR_ACCOUNT_MODE_CONFLICT"
+        | "DATASET_MAINTENANCE_DERIVATIVE_PRIMARY_MISMATCH"
+        | "DATASET_MAINTENANCE_DERIVATIVE_REPLAY_MISMATCH"
+        | "DATASET_MAINTENANCE_DESIRED_PAYLOAD_HASH_MISMATCH"
+        | "DATASET_MAINTENANCE_OPERATION_ACTION_MISMATCH"
+        | "DATASET_MAINTENANCE_OPERATION_MISMATCH"
+        | "DATASET_MAINTENANCE_PLAN_HASH_MISMATCH"
+        | "DATASET_MAINTENANCE_SCOPE_OWNER_MISMATCH"
+        | "DATASET_REFERENCE_INTENT_IDENTITY_MISMATCH"
         | "DELETE_CONFLICT"
+        | "DERIVATIVE_ADMISSION_REPLAY_MISMATCH"
+        | "DERIVATIVE_COMPLETION_PROOF_MISMATCH"
+        | "DESIRED_PAYLOAD_IDENTITY_MISMATCH"
         | "EXPECTED_BEFORE_HASH_MISMATCH"
         | "IDEMPOTENCY_CONFLICT"
         | "IDENTITY_BINDING_MISMATCH"
         | "IDENTITY_MISMATCH"
+        | "IDENTITY_PREFLIGHT_DIGEST_MISMATCH"
+        | "IDENTITY_VERDICT_CANDIDATE_DRIFT"
+        | "IDENTITY_VERDICT_CONTEXT_DRIFT"
+        | "IDENTITY_VERDICT_DIGEST_MISMATCH"
+        | "IDENTITY_VERDICT_EXPIRED"
+        | "IDENTITY_VERDICT_IDENTITY_DRIFT"
+        | "IDENTITY_VERDICT_TARGET_DRIFT"
+        | "IDENTITY_VERDICT_TYPE_DRIFT"
+        | "LCA_RELEASE_DOWNLOAD_HASH_MISMATCH"
+        | "LCA_RELEASE_DOWNLOAD_SIZE_MISMATCH"
+        | "LCA_RELEASE_UPLOAD_HASH_MISMATCH"
+        | "LCA_RELEASE_UPLOAD_SIZE_MISMATCH"
+        | "LCA_RELEASE_UPLOAD_URL_METADATA_MISMATCH"
         | "LIBRARY_PROCESS_AMBIGUOUS"
+        | "LIFECYCLEMODEL_ALLOCATION_QUANTITY_BASIS_CONFLICT"
         | "OAUTH_STATE_MISMATCH"
         | "OWNER_CONFLICT"
         | "PIN_CONFLICT"
+        | "PROCESS_ALLOCATION_WRITE_EVIDENCE_STALE"
+        | "PROCESS_CONTENT_CONFLICT"
+        | "PROJECTED_REFERENCE_CLOSURE_MISMATCH"
         | "REFERENCE_MISMATCH"
         | "REQUEST_CONFLICT"
         | "REVIEW_STATE_CONFLICT"
@@ -204,6 +250,9 @@ pub fn command_error_category(code: &str) -> Option<CommandErrorCategory> {
         | "RUNTIME_LEASE_CONFLICT"
         | "SAVE_CONFLICT"
         | "SAVE_DRAFT_READBACK_MISMATCH"
+        | "STUDY_EXPORT_RENDERER_MISMATCH"
+        | "STUDY_OPERATION_MISMATCH"
+        | "STUDY_RECOVERY_BINDING_MISMATCH"
         | "SUPABASE_RUNTIME_PROFILE_MISMATCH"
         | "TARGET_OWNER_MISMATCH"
         | "TRANSLATION_STALE"
@@ -677,8 +726,123 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     out
 }
 
+pub fn format_ecma_f64(value: f64) -> String {
+    if value == 0.0 {
+        return "0".to_string();
+    }
+    let negative = value.is_sign_negative();
+    let abs = value.abs();
+    // `serde_json` formats finite floats via `zmij` (Schubfach), matching ECMA-262
+    // shortest round-trip decimal digits with even-digit midpoint tie-breaking.
+    let raw = serde_json::to_string(&abs).unwrap();
+    let (mantissa, raw_exp) = match raw.split_once(['e', 'E']) {
+        Some((m, e)) => (m, e.parse::<i32>().unwrap()),
+        None => (raw.as_str(), 0),
+    };
+    let (int_part, frac_part) = match mantissa.split_once('.') {
+        Some((i, f)) => (i, f),
+        None => (mantissa, ""),
+    };
+    let combined = format!("{int_part}{frac_part}");
+    let trimmed_leading = combined.trim_start_matches('0');
+    let leading_zeros = (combined.len() - trimmed_leading.len()) as i32;
+    let digits = trimmed_leading.trim_end_matches('0');
+    let k = digits.len() as i32;
+    let n = raw_exp + (int_part.len() as i32) - leading_zeros;
+    let mut out = String::new();
+    if negative {
+        out.push('-');
+    }
+    if k <= n && n <= 21 {
+        out.push_str(digits);
+        for _ in 0..(n - k) {
+            out.push('0');
+        }
+    } else if 0 < n && n <= 21 {
+        let split = n as usize;
+        out.push_str(&digits[..split]);
+        out.push('.');
+        out.push_str(&digits[split..]);
+    } else if -6 < n && n <= 0 {
+        out.push_str("0.");
+        for _ in 0..(-n) {
+            out.push('0');
+        }
+        out.push_str(digits);
+    } else {
+        let e = n - 1;
+        if k == 1 {
+            out.push_str(digits);
+        } else {
+            out.push_str(&digits[..1]);
+            out.push('.');
+            out.push_str(&digits[1..]);
+        }
+        out.push('e');
+        if e >= 0 {
+            out.push('+');
+        }
+        out.push_str(&e.to_string());
+    }
+    out
+}
+
+fn write_js_json(value: &Value, sort_keys: bool, out: &mut String) {
+    match value {
+        Value::Null => out.push_str("null"),
+        Value::Bool(b) => out.push_str(if *b { "true" } else { "false" }),
+        Value::Number(n) => {
+            out.push_str(&format_ecma_f64(n.as_f64().unwrap()));
+        }
+        Value::String(s) => out.push_str(&serde_json::to_string(s).unwrap()),
+        Value::Array(items) => {
+            out.push('[');
+            for (idx, item) in items.iter().enumerate() {
+                if idx > 0 {
+                    out.push(',');
+                }
+                write_js_json(item, sort_keys, out);
+            }
+            out.push(']');
+        }
+        Value::Object(map) => {
+            out.push('{');
+            if sort_keys {
+                let mut keys: Vec<&String> = map.keys().collect();
+                keys.sort();
+                for (idx, key) in keys.into_iter().enumerate() {
+                    if idx > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&serde_json::to_string(key).unwrap());
+                    out.push(':');
+                    write_js_json(&map[key], true, out);
+                }
+            } else {
+                for (idx, (key, val)) in map.iter().enumerate() {
+                    if idx > 0 {
+                        out.push(',');
+                    }
+                    out.push_str(&serde_json::to_string(key).unwrap());
+                    out.push(':');
+                    write_js_json(val, false, out);
+                }
+            }
+            out.push('}');
+        }
+    }
+}
+
 pub fn content_digest(value: &Value) -> String {
-    sha256_hex(serde_json::to_string(value).unwrap().as_bytes())
+    let mut buf = String::new();
+    write_js_json(value, false, &mut buf);
+    sha256_hex(buf.as_bytes())
+}
+
+pub fn sha256_json(value: &Value) -> String {
+    let mut buf = String::new();
+    write_js_json(value, true, &mut buf);
+    sha256_hex(buf.as_bytes())
 }
 
 pub fn base64url_encode(input: &[u8]) -> String {
@@ -824,19 +988,18 @@ pub fn json_f64(value: f64) -> Value {
     serde_json::Number::from_f64(value).map_or(Value::Null, Value::Number)
 }
 
-pub fn format_utc_iso8601(now: SystemTime) -> String {
-    let dur = now.duration_since(UNIX_EPOCH).unwrap_or_default();
-    let total_secs = dur.as_secs();
-    let millis = dur.subsec_millis();
-    let days = (total_secs / 86_400) as i64;
-    let secs_of_day = total_secs % 86_400;
+pub fn format_utc_iso8601_ms(ms: i64) -> String {
+    let total_secs = ms.div_euclid(1_000);
+    let millis = ms.rem_euclid(1_000) as u32;
+    let days = total_secs.div_euclid(86_400);
+    let secs_of_day = total_secs.rem_euclid(86_400) as u64;
     let hour = secs_of_day / 3_600;
     let minute = (secs_of_day % 3_600) / 60;
     let second = secs_of_day % 60;
 
     // Howard Hinnant's civil_from_days algorithm (exact Gregorian proleptic calendar).
     let z = days + 719_468;
-    let era = z / 146_097;
+    let era = z.div_euclid(146_097);
     let doe = (z - era * 146_097) as u64;
     let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
     let y = (yoe as i64) + era * 400;
@@ -847,6 +1010,73 @@ pub fn format_utc_iso8601(now: SystemTime) -> String {
     let year = y + i64::from(month <= 2);
 
     format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}.{millis:03}Z")
+}
+
+pub fn format_utc_iso8601(now: SystemTime) -> String {
+    let dur = now.duration_since(UNIX_EPOCH).unwrap_or_default();
+    let ms = (dur.as_secs() as i64) * 1_000 + i64::from(dur.subsec_millis());
+    format_utc_iso8601_ms(ms)
+}
+
+pub fn parse_strict_iso_utc_ms(raw: &str) -> Option<i64> {
+    let bytes = raw.as_bytes();
+    if bytes.len() < 20 || bytes.last() != Some(&b'Z') {
+        return None;
+    }
+    if bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'T'
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+    {
+        return None;
+    }
+    let parse_u64 = |slice: &[u8]| -> Option<u64> {
+        if slice.is_empty() || !slice.iter().all(u8::is_ascii_digit) {
+            return None;
+        }
+        Some(std::str::from_utf8(slice).unwrap().parse::<u64>().unwrap())
+    };
+    let year = parse_u64(&bytes[0..4])? as i64;
+    let month = parse_u64(&bytes[5..7])?;
+    let day = parse_u64(&bytes[8..10])?;
+    let hour = parse_u64(&bytes[11..13])?;
+    let minute = parse_u64(&bytes[14..16])?;
+    let second = parse_u64(&bytes[17..19])?;
+    let millis: u64 = if bytes.len() == 20 {
+        0
+    } else if bytes[19] == b'.' && (22..=24).contains(&bytes.len()) {
+        let frac = &bytes[20..bytes.len() - 1];
+        let val = parse_u64(frac)?;
+        match frac.len() {
+            1 => val * 100,
+            2 => val * 10,
+            _ => val,
+        }
+    } else {
+        return None;
+    };
+    if !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 59
+    {
+        return None;
+    }
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = (y - era * 400) as u64;
+    let doy = (153 * (if month > 2 { month - 3 } else { month + 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + (doe as i64) - 719_468;
+    let secs = days * 86_400 + (hour * 3_600 + minute * 60 + second) as i64;
+    let ms = secs * 1_000 + (millis as i64);
+    let formatted = format_utc_iso8601_ms(ms);
+    if formatted.get(0..19) != raw.get(0..19) {
+        return None;
+    }
+    Some(ms)
 }
 
 pub fn render_command_help(manifest: &Map<String, Value>) -> String {
@@ -1569,6 +1799,76 @@ mod tests {
             strip_windows_verbatim_prefix(dir.join(".tiangong-lca-cli-state"))
         );
         let _ = resolve_cli_state_directory(&empty_env, &dir);
+
+        let detailed =
+            AppError::input_with_details("IDENTITY_SEARCH_INSUFFICIENT", "msg", json!({"a": 1}));
+        assert_eq!(detailed.details.as_deref(), Some(&json!({"a": 1})));
+        let stable_a = sha256_json(&json!({"b": [2, {"z": 1, "a": 2}], "a": 1}));
+        let stable_b = sha256_json(&json!({"a": 1, "b": [2, {"a": 2, "z": 1}]}));
+        assert_eq!(stable_a, stable_b);
+        assert_eq!(
+            content_digest(&json!({"year": 2025.0, "micro": 0.000001})),
+            content_digest(&json!({"year": 2025, "micro": 0.000001}))
+        );
+        assert_eq!(format_ecma_f64(0.0), "0");
+        assert_eq!(format_ecma_f64(-0.0), "0");
+        assert_eq!(format_ecma_f64(-2025.0), "-2025");
+        assert_eq!(format_ecma_f64(1e20), "100000000000000000000");
+        assert_eq!(format_ecma_f64(12.5), "12.5");
+        assert_eq!(format_ecma_f64(0.000001), "0.000001");
+        assert_eq!(format_ecma_f64(1e-7), "1e-7");
+        assert_eq!(format_ecma_f64(1.23e-7), "1.23e-7");
+        assert_eq!(format_ecma_f64(1e21), "1e+21");
+        assert_eq!(format_ecma_f64(1.23e21), "1.23e+21");
+        assert_eq!(
+            format_ecma_f64("1000000000000000.2".parse().unwrap()),
+            "1000000000000000.2"
+        );
+        assert_eq!(
+            format_ecma_f64("1000000000000000.25".parse().unwrap()),
+            "1000000000000000.2"
+        );
+        assert_eq!(
+            format_ecma_f64("1000000000000000.35".parse().unwrap()),
+            "1000000000000000.4"
+        );
+        assert_eq!(
+            content_digest(&json!([null, true, false, "hi", {"x": 1, "y": 2}])),
+            sha256_hex(br#"[null,true,false,"hi",{"x":1,"y":2}]"#)
+        );
+        assert_eq!(parse_strict_iso_utc_ms("1970-01-01T00:00:00Z"), Some(0));
+        assert_eq!(
+            parse_strict_iso_utc_ms("2026-03-15T12:34:56.5Z"),
+            Some(parse_strict_iso_utc_ms("2026-03-15T12:34:56.50Z").unwrap())
+        );
+        assert_eq!(
+            parse_strict_iso_utc_ms("2026-03-15T12:34:56.500Z"),
+            parse_strict_iso_utc_ms("2026-03-15T12:34:56.5Z")
+        );
+        assert_eq!(
+            format_utc_iso8601_ms(parse_strict_iso_utc_ms("2024-02-29T23:59:59.007Z").unwrap()),
+            "2024-02-29T23:59:59.007Z"
+        );
+        assert_eq!(parse_strict_iso_utc_ms("short"), None);
+        assert_eq!(parse_strict_iso_utc_ms("2026/01/01T00:00:00Z"), None);
+        assert_eq!(parse_strict_iso_utc_ms("2026-01-01T00:00:00.1234Z"), None);
+        assert_eq!(parse_strict_iso_utc_ms("2026-01-01T00:00:00.aZ"), None);
+        assert_eq!(parse_strict_iso_utc_ms("2026-13-01T00:00:00Z"), None);
+        assert_eq!(parse_strict_iso_utc_ms("2026-02-30T00:00:00Z"), None);
+        for bad in [
+            "xxxx-01-01T00:00:00Z",
+            "2026-xx-01T00:00:00Z",
+            "2026-01-xxT00:00:00Z",
+            "2026-01-01Txx:00:00Z",
+            "2026-01-01T00:xx:00Z",
+            "2026-01-01T00:00:xxZ",
+            "2026-01-01T00:00:00.xxxZ",
+            "2026-01-01T24:00:00Z",
+            "2026-01-01T00:60:00Z",
+            "2026-01-01T00:00:60Z",
+        ] {
+            assert_eq!(parse_strict_iso_utc_ms(bad), None);
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -23,6 +23,7 @@ pub struct DatasetCommandContext<'a> {
     pub emit_json_stdout: bool,
     pub stdin: &'a mut dyn Read,
     pub model_runner: &'a dyn crate::model_calc::ModelEngineRunner,
+    pub tidas_runner: &'a dyn crate::tidas_exec::TidasRunner,
 }
 
 fn dataset_wrapper(dataset_type: &str) -> &'static str {
@@ -613,7 +614,7 @@ pub fn run_dataset_group_help(args: &[String], package_root: Option<&Path>) -> C
     }
 }
 
-fn require_content<'a>(
+pub(crate) fn require_content<'a>(
     dataset_type: &str,
     value: Option<&'a Value>,
 ) -> Result<&'a Value, AppError> {
@@ -623,7 +624,7 @@ fn require_content<'a>(
         .map(|_| value.unwrap())
 }
 
-fn json_deep_equal(left: &Value, right: &Value) -> bool {
+pub(crate) fn json_deep_equal(left: &Value, right: &Value) -> bool {
     match (left, right) {
         (Value::Null, Value::Null) => true,
         (Value::Bool(a), Value::Bool(b)) => a == b,
@@ -1357,7 +1358,7 @@ fn run_local_model_graph(
     }))
 }
 
-fn artifact_summary(data: &Value) -> Value {
+pub(crate) fn artifact_summary(data: &Value) -> Value {
     let mut summary = data.as_object().cloned().unwrap_or_default();
     for name in ["content", "document", "bundle", "projection", "graphs"] {
         if let Some(val) = summary.shift_remove(name) {
@@ -1567,6 +1568,55 @@ pub fn run_dataset_command(args: &[String], ctx: &mut DatasetCommandContext<'_>)
                     input_path,
                 } => (*value, artifact, input_path),
             }
+        } else if act == "contract" {
+            let art = crate::validation::apply_dataset_contract_action(
+                dataset_type,
+                &parsed,
+                ctx.cwd,
+                ctx.env,
+                ctx.package_root,
+                ctx.tidas_runner,
+                &mut local,
+            )?;
+            (local, art, None)
+        } else if act == "admit" {
+            let input_raw = require_text(parsed.singles.get("input"), "--input")?;
+            let art = crate::validation::apply_dataset_process_admit_action(
+                &parsed,
+                ctx.cwd,
+                ctx.env,
+                ctx.tidas_runner,
+                &mut local,
+            )?;
+            (local, art, Some(input_raw))
+        } else if act == "validate" {
+            let input_path = require_text(parsed.singles.get("input"), "--input")?;
+            let req_val = read_command_input_from(ctx.cwd, &input_path, ctx.stdin)?;
+            let art = crate::validation::apply_dataset_validate_action(
+                dataset_type,
+                &parsed,
+                &req_val,
+                ctx.cwd,
+                ctx.env,
+                ctx.stdin,
+                ctx.tidas_runner,
+                &mut local,
+            )?;
+            (local, art, Some(input_path))
+        } else if act == "triage" {
+            let input_path = require_text(parsed.singles.get("input"), "--input")?;
+            let req_val = read_command_input_from(ctx.cwd, &input_path, ctx.stdin)?;
+            let req_obj = req_val.as_object().unwrap();
+            let art = crate::validation::apply_dataset_triage_action(
+                dataset_type,
+                req_obj,
+                parsed.flags.contains("apply"),
+                ctx.cwd,
+                ctx.env,
+                ctx.tidas_runner,
+                &mut local,
+            )?;
+            (local, art, Some(input_path))
         } else if act == "list-references" {
             let has_input = parsed.singles.contains_key("input");
             let has_remote =
@@ -1654,6 +1704,48 @@ pub fn run_dataset_command(args: &[String], ctx: &mut DatasetCommandContext<'_>)
             (local, art, Some(input_path))
         } else if matches!(
             act,
+            "compare" | "identity-preflight" | "identity-verdict" | "check-elementary-directions"
+        ) {
+            let input_path = require_text(parsed.singles.get("input"), "--input")?;
+            let req_val = read_command_input_from(ctx.cwd, &input_path, ctx.stdin)?;
+            let req_obj = req_val.as_object().unwrap();
+            let now_iso = format_utc_iso8601(SystemTime::now());
+            let art = match act {
+                "compare" => crate::source_compare::apply_source_compare_action(
+                    req_obj,
+                    &input_path,
+                    &mut local,
+                )?,
+                "identity-preflight" => crate::identity::apply_identity_preflight_action(
+                    dataset_type,
+                    req_obj,
+                    &input_path,
+                    &now_iso,
+                    &mut local,
+                )?,
+                "identity-verdict" => crate::identity::apply_identity_verdict_action(
+                    dataset_type,
+                    req_obj,
+                    &input_path,
+                    &now_iso,
+                    ctx.is_windows,
+                    &mut local,
+                )?,
+                _ => {
+                    let report =
+                        crate::elementary_directions::run_elementary_flow_direction_operation(
+                            req_obj,
+                        )?;
+                    local.data = report.clone();
+                    crate::elementary_directions::apply_elementary_direction_check_result(
+                        &mut local,
+                    );
+                    report
+                }
+            };
+            (local, art, Some(input_path))
+        } else if matches!(
+            act,
             "diff" | "patch" | "translations extract" | "translations apply" | "graph"
         ) {
             let input_path = require_text(parsed.singles.get("input"), "--input")?;
@@ -1710,7 +1802,15 @@ pub fn run_dataset_command(args: &[String], ctx: &mut DatasetCommandContext<'_>)
             ));
         };
 
-        if let Some(out_file) = parsed.singles.get("output") {
+        if let Some(out_file) = parsed.singles.get("output")
+            && (matches!(
+                value.status.as_str(),
+                "completed" | "unknown" | "accepted" | "partial"
+            ) || matches!(
+                act,
+                "admit" | "check-elementary-directions" | "compare" | "identity-preflight"
+            ))
+        {
             match write_command_output_checked(
                 ctx.cwd,
                 out_file,
@@ -1738,6 +1838,45 @@ pub fn run_dataset_command(args: &[String], ctx: &mut DatasetCommandContext<'_>)
                         "methods": value.data["methods"],
                         "amount": value.data["amount"],
                     });
+                } else if act == "compare" {
+                    value.data = crate::source_compare::comparison_summary(&value.data);
+                    value
+                        .completeness
+                        .as_object_mut()
+                        .unwrap()
+                        .insert("stdoutProjection".to_string(), json!("artifact_summary"));
+                } else if act == "identity-preflight" {
+                    value.data = crate::identity::identity_preflight_summary(&value.data);
+                    value
+                        .completeness
+                        .as_object_mut()
+                        .unwrap()
+                        .insert("stdoutProjection".to_string(), json!("artifact_summary"));
+                } else if act == "identity-verdict" {
+                    value.data = crate::identity::identity_verdict_summary(&value.data);
+                    value
+                        .completeness
+                        .as_object_mut()
+                        .unwrap()
+                        .insert("stdoutProjection".to_string(), json!("artifact_summary"));
+                } else if act == "triage" {
+                    let full_str = serde_json::to_string(&value.data).unwrap();
+                    value.data = crate::validation::triage_command_summary(&value.data);
+                    let proj_str = serde_json::to_string(&value.data).unwrap();
+                    let comp = value.completeness.as_object_mut().unwrap();
+                    comp.insert("stdoutProjection".to_string(), json!("triage_summary"));
+                    comp.insert("truncated".to_string(), json!(full_str != proj_str));
+                } else if act == "check-elementary-directions" {
+                    let full_str = serde_json::to_string(&value.data).unwrap();
+                    value.data =
+                        crate::elementary_directions::elementary_direction_summary(&value.data);
+                    let proj_str = serde_json::to_string(&value.data).unwrap();
+                    let comp = value.completeness.as_object_mut().unwrap();
+                    comp.insert(
+                        "stdoutProjection".to_string(),
+                        json!("elementary_direction_summary"),
+                    );
+                    comp.insert("truncated".to_string(), json!(full_str != proj_str));
                 } else if matches!(
                     act,
                     "diff" | "patch" | "translations extract" | "translations apply" | "graph"
@@ -1751,18 +1890,59 @@ pub fn run_dataset_command(args: &[String], ctx: &mut DatasetCommandContext<'_>)
                 }
             }
         }
+        if act == "validate" {
+            let full_val = value.data["validation"].clone();
+            let full_str = serde_json::to_string(&full_val).unwrap();
+            let proj_val = crate::validation::validation_summary(&full_val);
+            let proj_str = serde_json::to_string(&proj_val).unwrap();
+            let truncated = full_str != proj_str;
+            value.data["validation"] = proj_val;
+            value
+                .completeness
+                .as_object_mut()
+                .unwrap()
+                .insert("truncated".to_string(), json!(truncated));
+            if truncated && !parsed.singles.contains_key("output") {
+                value.next_actions.push(NextAction {
+                    description: "Use --output to save the complete validation findings."
+                        .to_string(),
+                    command: String::new(),
+                });
+            }
+        }
         let template = if value.status == "partial" {
             "partial-result"
+        } else if value.status == "failed" {
+            "command-failed"
         } else if matches!(
             act,
-            "diff" | "patch" | "translations extract" | "translations apply" | "graph"
+            "validate" | "admit" | "triage" | "check-elementary-directions"
+        ) {
+            "validation-result"
+        } else if matches!(
+            act,
+            "diff"
+                | "patch"
+                | "translations extract"
+                | "translations apply"
+                | "graph"
+                | "identity-verdict"
         ) {
             "operation-completed"
+        } else if act == "identity-preflight" && value.outcome == "identity_preflight_manual_review"
+        {
+            "decision-required"
         } else {
             "query-result"
         };
         attach_reply_template(&mut value, template, ctx.package_root);
-        let code = if value.status == "completed" { 0 } else { 1 };
+        let code = if matches!(value.status.as_str(), "failed" | "partial" | "unknown")
+            || (act == "validate" && value.data["validation"]["status"].as_str() != Some("passed"))
+        {
+            1
+        } else {
+            0
+        };
         Ok(render_result(&value, json_flag, code))
     })();
 
@@ -1791,6 +1971,7 @@ pub fn run_dataset_command(args: &[String], ctx: &mut DatasetCommandContext<'_>)
                 service_code: None,
                 timed_out: None,
             });
+            crate::identity::apply_identity_failure_disclosure(&mut value, &err);
             if let Some(act) = action.filter(|a| !a.starts_with('-'))
                 && DATASET_TYPES.contains(&dataset_type)
             {
@@ -1850,6 +2031,7 @@ mod tests {
         let env = BTreeMap::new();
         let mut cursor = std::io::Cursor::new(stdin_bytes);
         let runner = SystemModelEngineRunner;
+        let tidas_runner = crate::tidas_exec::SystemTidasRunner;
         let mut ctx = DatasetCommandContext {
             cwd: dir,
             env: &env,
@@ -1859,6 +2041,7 @@ mod tests {
             emit_json_stdout: args.contains(&"--json"),
             stdin: &mut cursor,
             model_runner: &runner,
+            tidas_runner: &tidas_runner,
         };
         run_dataset_command(&s(args), &mut ctx)
     }
@@ -2737,6 +2920,498 @@ mod tests {
         );
         assert_eq!(lr_res.exit_code, 0);
         assert!(lr_out.exists());
+
+        // Cover B4 Part 2 dataset dispatch arms, output projections, and reply templates.
+        struct AnalysisStubRunner {
+            response: Value,
+        }
+        impl crate::tidas_exec::TidasRunner for AnalysisStubRunner {
+            fn run(
+                &self,
+                _exe: &str,
+                _args: &[String],
+                _cwd: &Path,
+                _env: &BTreeMap<String, String>,
+            ) -> Result<crate::tidas_exec::TidasProcessOutput, AppError> {
+                Err(AppError::cli("UNUSED", "unused", 1))
+            }
+            fn run_with_stdin(
+                &self,
+                _exe: &str,
+                _args: &[String],
+                _cwd: &Path,
+                _env: &BTreeMap<String, String>,
+                _stdin: &[u8],
+            ) -> Result<crate::tidas_exec::TidasProcessOutput, AppError> {
+                Ok(crate::tidas_exec::TidasProcessOutput {
+                    status: Some(0),
+                    signal: None,
+                    stdout: json!({
+                        "schema_version": crate::tidas_exec::OPERATION_REPORT_SCHEMA,
+                        "command": "validate",
+                        "status": "succeeded",
+                        "exit_class": "success",
+                        "completeness": "complete",
+                        "invocation": {
+                            "schema_version": crate::tidas_exec::INVOCATION_CONTEXT_SCHEMA,
+                            "input_policy": "explicit-path-or-dash",
+                            "report_destination": "stdout",
+                            "diagnostic_destination": "stderr"
+                        },
+                        "summary": { "analysis": self.response },
+                        "diagnostics": [],
+                        "artifacts": [],
+                        "next_actions": []
+                    })
+                    .to_string(),
+                    stderr: String::new(),
+                })
+            }
+        }
+        let run_with_tidas = |args: &[&str], stdin_bytes: &[u8], resp: Value| -> CliResult {
+            let env = BTreeMap::new();
+            let mut cursor = std::io::Cursor::new(stdin_bytes);
+            let mrunner = SystemModelEngineRunner;
+            let trunner = AnalysisStubRunner { response: resp };
+            assert!(
+                crate::tidas_exec::TidasRunner::run(&trunner, "tidas", &[], &dir, &env).is_err()
+            );
+            let mut ctx = DatasetCommandContext {
+                cwd: &dir,
+                env: &env,
+                offline: false,
+                is_windows: false,
+                package_root: Some(&dir),
+                emit_json_stdout: args.contains(&"--json"),
+                stdin: &mut cursor,
+                model_runner: &mrunner,
+                tidas_runner: &trunner,
+            };
+            run_dataset_command(&s(args), &mut ctx)
+        };
+
+        // 1. contract + error
+        assert_eq!(
+            run_with_tidas(
+                &["contact", "contract", "--include", "schema", "--json"],
+                &[],
+                json!({
+                    "protocol": crate::tidas_exec::DOCUMENT_ANALYSIS_PROTOCOL,
+                    "operation": "contract_pack",
+                    "result": { "category": "contacts", "schemaText": "{}", "methodologyText": null }
+                }),
+            )
+            .exit_code,
+            0
+        );
+        assert_eq!(
+            run_ds(
+                &dir,
+                &["contact", "contract", "--include", "bad", "--json"],
+                &[]
+            )
+            .exit_code,
+            2
+        );
+
+        // 2. validate (failed -> truncated nextAction & exit 1; passed -> exit 0 + --output)
+        let val_issues = json!([
+            {"code":"e","path":["a"],"message":"m1"},
+            {"code":"e","path":["b"],"message":"m2"},
+            {"code":"e","path":["c"],"message":"m3"},
+            {"code":"e","path":["d"],"message":"m4"},
+            {"code":"e","path":["e"],"message":"m5"},
+            {"code":"e","path":["f"],"message":"m6"}
+        ]);
+        let v_fail = run_with_tidas(
+            &[
+                "contact", "validate", "--input", "-", "--checks", "schema", "--json",
+            ],
+            br#"{"contactDataSet":{}}"#,
+            json!({
+                "protocol": crate::tidas_exec::DOCUMENT_ANALYSIS_PROTOCOL,
+                "operation": "validate_document_bundle",
+                "results": [{ "schema": { "ok": false, "issues": val_issues } }]
+            }),
+        );
+        assert_eq!(v_fail.exit_code, 1);
+        assert!(
+            v_fail
+                .stdout
+                .contains("Use --output to save the complete validation findings.")
+        );
+        let v_out = dir.join("val-out.json");
+        let v_ok = run_with_tidas(
+            &[
+                "contact",
+                "validate",
+                "--input",
+                "-",
+                "--checks",
+                "schema",
+                "--output",
+                v_out.to_str().unwrap(),
+                "--json",
+            ],
+            br#"{"contactDataSet":{}}"#,
+            json!({
+                "protocol": crate::tidas_exec::DOCUMENT_ANALYSIS_PROTOCOL,
+                "operation": "validate_document_bundle",
+                "results": [{ "schema": { "ok": true, "issues": [] } }]
+            }),
+        );
+        assert_eq!(v_ok.exit_code, 0);
+        assert_eq!(
+            run_ds(&dir, &["contact", "validate", "--json"], &[]).exit_code,
+            2
+        );
+        assert_eq!(
+            run_ds(
+                &dir,
+                &["contact", "validate", "--input", "missing.json", "--json"],
+                &[]
+            )
+            .exit_code,
+            2
+        );
+        assert_eq!(
+            run_ds(
+                &dir,
+                &["contact", "validate", "--input", "-", "--json"],
+                b"{}"
+            )
+            .exit_code,
+            2
+        );
+
+        // 3. admit (valid + error)
+        let admit_in = dir.join("admit-one.json");
+        fs::write(&admit_in, r#"{"flowDataSet":{}}"#).unwrap();
+        let admit_out = dir.join("admit-out.json");
+        let a_res = run_with_tidas(
+            &[
+                "process",
+                "admit",
+                "--input",
+                admit_in.to_str().unwrap(),
+                "--output",
+                admit_out.to_str().unwrap(),
+                "--json",
+            ],
+            &[],
+            json!({
+                "protocol": crate::tidas_exec::DOCUMENT_ANALYSIS_PROTOCOL,
+                "operation": "validate_document_bundle",
+                "results": []
+            }),
+        );
+        assert_eq!(a_res.exit_code, 1);
+        assert!(admit_out.exists());
+        assert_eq!(
+            run_ds(&dir, &["process", "admit", "--json"], &[]).exit_code,
+            2
+        );
+        assert_eq!(
+            run_ds(
+                &dir,
+                &["process", "admit", "--input", "missing.json", "--json"],
+                &[]
+            )
+            .exit_code,
+            2
+        );
+
+        // 4. triage + --output + errors
+        let triage_out = dir.join("triage-out.json");
+        let triage_req = json!({
+            "normalized": {
+                "subject": { "kind": "flow", "id": "11111111-1111-4111-8111-111111111111", "version": "01.00.000" },
+                "flow": {
+                    "subject": { "kind": "flow", "id": "11111111-1111-4111-8111-111111111111", "version": "01.00.000" },
+                    "type": "Product",
+                    "unit": "kg"
+                }
+            }
+        });
+        let tr_res = run_with_tidas(
+            &[
+                "flow",
+                "triage",
+                "--input",
+                "-",
+                "--output",
+                triage_out.to_str().unwrap(),
+                "--json",
+            ],
+            triage_req.to_string().as_bytes(),
+            json!({
+                "protocol": crate::tidas_exec::DOCUMENT_ANALYSIS_PROTOCOL,
+                "operation": "inventory_triage",
+                "mode": "normalized",
+                "result": {
+                    "contract": "inventory_triage.v1",
+                    "subject": { "kind": "flow", "id": "11111111-1111-4111-8111-111111111111", "version": "01.00.000" },
+                    "state": "pass",
+                    "findings": []
+                }
+            }),
+        );
+        assert_eq!(tr_res.exit_code, 0);
+        assert!(tr_res.stdout.contains("\"triage_summary\""));
+        assert_eq!(
+            run_ds(&dir, &["flow", "triage", "--json"], &[]).exit_code,
+            2
+        );
+        assert_eq!(
+            run_ds(
+                &dir,
+                &["flow", "triage", "--input", "missing.json", "--json"],
+                &[]
+            )
+            .exit_code,
+            2
+        );
+        assert_eq!(
+            run_ds(&dir, &["flow", "triage", "--input", "-", "--json"], b"{}").exit_code,
+            2
+        );
+
+        // 5. compare + identity-preflight + identity-verdict + check-elementary-directions + --output
+        let src_a = json!({
+            "sourceDataSet": {
+                "sourceInformation": {
+                    "dataSetInformation": {
+                        "common:UUID": "11111111-1111-4111-8111-111111111111",
+                        "common:shortName": [{ "@xml:lang": "en", "#text": "ISO 14040" }]
+                    }
+                },
+                "administrativeInformation": {
+                    "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" }
+                }
+            }
+        });
+        let cmp_out = dir.join("cmp-out.json");
+        assert_eq!(
+            run_ds(
+                &dir,
+                &[
+                    "source",
+                    "compare",
+                    "--input",
+                    "-",
+                    "--output",
+                    cmp_out.to_str().unwrap(),
+                    "--json",
+                ],
+                json!({ "proposed": src_a, "candidates": [src_a] })
+                    .to_string()
+                    .as_bytes(),
+            )
+            .exit_code,
+            0
+        );
+        assert_eq!(
+            run_ds(&dir, &["source", "compare", "--json"], &[]).exit_code,
+            2
+        );
+        assert_eq!(
+            run_ds(
+                &dir,
+                &["source", "compare", "--input", "missing.json", "--json"],
+                &[]
+            )
+            .exit_code,
+            2
+        );
+        assert_eq!(
+            run_ds(
+                &dir,
+                &["source", "compare", "--input", "-", "--json"],
+                b"{}"
+            )
+            .exit_code,
+            2
+        );
+
+        let flow_target = json!({
+            "flowDataSet": {
+                "flowInformation": {
+                    "dataSetInformation": {
+                        "common:UUID": "11111111-1111-4111-8111-111111111111",
+                        "name": { "baseName": [{ "@xml:lang": "en", "#text": "Steel" }] }
+                    }
+                },
+                "modellingAndValidation": { "LCIMethod": { "typeOfDataSet": "Product flow" } },
+                "administrativeInformation": {
+                    "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" }
+                }
+            }
+        });
+        let flow_cand = json!({
+            "flowDataSet": {
+                "flowInformation": {
+                    "dataSetInformation": {
+                        "common:UUID": "22222222-2222-4222-8222-222222222222",
+                        "name": { "baseName": [{ "@xml:lang": "en", "#text": "Steel" }] }
+                    }
+                },
+                "modellingAndValidation": { "LCIMethod": { "typeOfDataSet": "Product flow" } },
+                "administrativeInformation": {
+                    "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" }
+                }
+            }
+        });
+        let pf_out = dir.join("pf-out.json");
+        let pf_req = json!({
+            "target": flow_target,
+            "expectedActor": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "expectedEnvironment": "https://lca.tiangong.earth",
+            "candidates": [{
+                "id": "22222222-2222-4222-8222-222222222222",
+                "version": "01.00.000",
+                "stateCode": 100,
+                "summary": "s",
+                "content": flow_cand
+            }],
+            "searchCoverage": {
+                "scope": "combined",
+                "queries": ["steel"],
+                "returned": 1,
+                "total": 1,
+                "truncated": false,
+                "candidateBudget": 10,
+                "sufficientForAdmission": true,
+                "unsearchedNote": "note"
+            },
+            "freshnessWindowSeconds": 3600
+        });
+        let pf_res = run_ds(
+            &dir,
+            &[
+                "flow",
+                "identity-preflight",
+                "--input",
+                "-",
+                "--output",
+                pf_out.to_str().unwrap(),
+                "--json",
+            ],
+            pf_req.to_string().as_bytes(),
+        );
+        assert_eq!(pf_res.exit_code, 0);
+        let saved_pf: Value = serde_json::from_str(&fs::read_to_string(&pf_out).unwrap()).unwrap();
+        let vd_out = dir.join("vd-out.json");
+        let vd_req = json!({
+            "preflight": saved_pf,
+            "decision": "distinct",
+            "reviewer": {
+                "kind": "human",
+                "reviewerId": "rev-1",
+                "reviewedAt": saved_pf["issuedAt"]
+            },
+            "candidateDispositions": [{
+                "id": "22222222-2222-4222-8222-222222222222",
+                "version": "01.00.000",
+                "disposition": "distinct",
+                "reason": "different"
+            }],
+            "partialSearchAcknowledgment": "bounded"
+        });
+        let vd_res = run_ds(
+            &dir,
+            &[
+                "flow",
+                "identity-verdict",
+                "--input",
+                "-",
+                "--output",
+                vd_out.to_str().unwrap(),
+                "--json",
+            ],
+            vd_req.to_string().as_bytes(),
+        );
+        assert_eq!(vd_res.exit_code, 0);
+        assert_eq!(
+            run_ds(
+                &dir,
+                &["flow", "identity-preflight", "--input", "-", "--json"],
+                b"{}"
+            )
+            .exit_code,
+            2
+        );
+        assert_eq!(
+            run_ds(
+                &dir,
+                &["flow", "identity-verdict", "--input", "-", "--json"],
+                b"{}"
+            )
+            .exit_code,
+            2
+        );
+
+        let ed_out = dir.join("ed-out.json");
+        let ed_req = json!({
+            "candidates": [{
+                "processDataSet": {
+                    "processInformation": {
+                        "dataSetInformation": { "common:UUID": "55555555-5555-4555-8555-555555555555" },
+                        "quantitativeReference": { "@type": "Reference flow(s)", "referenceToReferenceFlow": "0" }
+                    },
+                    "administrativeInformation": { "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" } },
+                    "exchanges": {
+                        "exchange": [{
+                            "@dataSetInternalID": "0",
+                            "exchangeDirection": "Output",
+                            "meanAmount": "1",
+                            "referenceToFlowDataSet": {
+                                "@type": "flow data set",
+                                "@refObjectId": "11111111-1111-4111-8111-111111111111",
+                                "@version": "01.00.000"
+                            }
+                        }]
+                    }
+                }
+            }],
+            "flowDocuments": [flow_target],
+            "scope": {
+                "scopeKind": "public_release",
+                "projectRef": "p",
+                "manifestId": "m",
+                "scanComplete": true,
+                "entries": []
+            }
+        });
+        let ed_res = run_ds(
+            &dir,
+            &[
+                "process",
+                "check-elementary-directions",
+                "--input",
+                "-",
+                "--output",
+                ed_out.to_str().unwrap(),
+                "--json",
+            ],
+            ed_req.to_string().as_bytes(),
+        );
+        assert_eq!(ed_res.exit_code, 1);
+        assert!(ed_res.stdout.contains("\"elementary_direction_summary\""));
+        assert_eq!(
+            run_ds(
+                &dir,
+                &[
+                    "process",
+                    "check-elementary-directions",
+                    "--input",
+                    "-",
+                    "--json"
+                ],
+                b"{}",
+            )
+            .exit_code,
+            2
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

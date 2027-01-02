@@ -162,6 +162,7 @@ fn input_err_cat(code: &str, msg: impl Into<String>, cat: CommandErrorCategory) 
         category: Some(cat),
         exit_code: None,
         is_input: true,
+        details: None,
     }
 }
 
@@ -3872,6 +3873,7 @@ mod tests {
         // Prepare via dataset command (requires --output) + error cases.
         let prep_out = dir.join("prepared-input.json");
         let mut cursor = std::io::Cursor::new(Vec::<u8>::new());
+        let tidas_runner = crate::tidas_exec::SystemTidasRunner;
         let mut dctx = crate::dataset_local::DatasetCommandContext {
             cwd: &dir,
             env: &env,
@@ -3881,6 +3883,7 @@ mod tests {
             emit_json_stdout: true,
             stdin: &mut cursor,
             model_runner: &MockRunner::new(vec![]),
+            tidas_runner: &tidas_runner,
         };
         let p_no_out = crate::dataset_local::run_dataset_command(
             &s(&[
@@ -3978,6 +3981,7 @@ mod tests {
             emit_json_stdout: true,
             stdin: &mut cursor,
             model_runner: &pf_ready,
+            tidas_runner: &tidas_runner,
         };
         let pf_res = crate::dataset_local::run_dataset_command(
             &s(&[
@@ -4193,6 +4197,7 @@ mod tests {
                 emit_json_stdout: true,
                 stdin: &mut c_err,
                 model_runner: &r,
+                tidas_runner: &tidas_runner,
             };
             assert_eq!(
                 crate::dataset_local::run_dataset_command(

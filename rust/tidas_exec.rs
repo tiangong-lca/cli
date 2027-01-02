@@ -1,8 +1,9 @@
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::time::SystemTime;
 
 use crate::CliResult;
@@ -13,6 +14,7 @@ use crate::envelope::{
 pub const OPERATION_REPORT_SCHEMA: &str = "tidas.operation-report.v1";
 pub const INVOCATION_CONTEXT_SCHEMA: &str = "tidas.invocation-context.v1";
 pub const IMPORT_REPORT_SCHEMA: &str = "tidas.import-execution-report.v1";
+pub const DOCUMENT_ANALYSIS_PROTOCOL: &str = "document-analysis.v1";
 
 const SOURCE_FORMATS: &[&str] = &[
     "ecospold1",
@@ -38,6 +40,15 @@ pub trait TidasRunner {
         args: &[String],
         cwd: &Path,
         env: &BTreeMap<String, String>,
+    ) -> Result<TidasProcessOutput, AppError>;
+
+    fn run_with_stdin(
+        &self,
+        executable: &str,
+        args: &[String],
+        cwd: &Path,
+        env: &BTreeMap<String, String>,
+        stdin_bytes: &[u8],
     ) -> Result<TidasProcessOutput, AppError>;
 }
 
@@ -67,6 +78,93 @@ impl TidasRunner for SystemTidasRunner {
             stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
         })
     }
+
+    fn run_with_stdin(
+        &self,
+        executable: &str,
+        args: &[String],
+        cwd: &Path,
+        env: &BTreeMap<String, String>,
+        stdin_bytes: &[u8],
+    ) -> Result<TidasProcessOutput, AppError> {
+        let mut cmd = Command::new(executable);
+        cmd.args(args)
+            .current_dir(cwd)
+            .env_clear()
+            .envs(env)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let mut child = cmd.spawn().map_err(|err| {
+            AppError::cli(
+                "TIDAS_ANALYSIS_EXEC_FAILED",
+                format!("Could not execute the Rust tidas binary: {err}"),
+                69,
+            )
+        })?;
+        let mut handle = child.stdin.take().unwrap();
+        let output = std::thread::scope(|scope| {
+            scope.spawn(move || {
+                let _ = handle.write_all(stdin_bytes);
+            });
+            child.wait_with_output()
+        })
+        .unwrap();
+        Ok(TidasProcessOutput {
+            status: output.status.code(),
+            signal: None,
+            stdout: String::from_utf8_lossy(&output.stdout).into_owned(),
+            stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+        })
+    }
+}
+
+pub fn run_document_analysis(
+    request: &Value,
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+    runner: &dyn TidasRunner,
+    tidas_bin: Option<&str>,
+) -> Result<Value, AppError> {
+    let executable = resolve_tidas_binary(tidas_bin, env, cwd)?;
+    let args = vec![
+        "validate".to_string(),
+        "-".to_string(),
+        "--protocol".to_string(),
+        DOCUMENT_ANALYSIS_PROTOCOL.to_string(),
+        "--format".to_string(),
+        "json".to_string(),
+        "--progress".to_string(),
+        "never".to_string(),
+    ];
+    let payload = serde_json::to_vec(request).unwrap();
+    let run = runner.run_with_stdin(&executable, &args, cwd, env, &payload)?;
+    let report = parse_operation_report(&read_process_report(&run, None)?, "validate")?;
+    let _ = assert_exit_contract(&run, &report)?;
+    if report["status"].as_str() != Some("succeeded") {
+        let diag = report["diagnostics"]
+            .as_array()
+            .and_then(|arr| arr.first())
+            .and_then(|d| d.get("message"))
+            .and_then(Value::as_str)
+            .unwrap_or("tidas document-analysis.v1 request failed.");
+        return Err(AppError::cli("TIDAS_ANALYSIS_FAILED", diag.to_string(), 70));
+    }
+    let analysis = report["summary"]
+        .get("analysis")
+        .filter(|val| {
+            val.get("protocol").and_then(Value::as_str) == Some(DOCUMENT_ANALYSIS_PROTOCOL)
+        })
+        .ok_or_else(|| {
+            AppError::cli(
+                "TIDAS_ANALYSIS_CONTRACT_INCOMPATIBLE",
+                format!(
+                    "Incompatible tidas validate analysis payload; expected {DOCUMENT_ANALYSIS_PROTOCOL}."
+                ),
+                69,
+            )
+        })?;
+    Ok(analysis.clone())
 }
 
 #[derive(Debug, Clone)]
@@ -782,6 +880,18 @@ mod tests {
             self.seen.borrow_mut().push(args.to_vec());
             self.outputs.borrow_mut().remove(0)
         }
+
+        fn run_with_stdin(
+            &self,
+            _executable: &str,
+            args: &[String],
+            _cwd: &Path,
+            _env: &BTreeMap<String, String>,
+            _stdin_bytes: &[u8],
+        ) -> Result<TidasProcessOutput, AppError> {
+            self.seen.borrow_mut().push(args.to_vec());
+            self.outputs.borrow_mut().remove(0)
+        }
     }
 
     fn valid_version_json(ver: &str) -> String {
@@ -1270,6 +1380,190 @@ mod tests {
         );
         assert_eq!(ok_val["command"]["stderr"], json!(""));
         assert_eq!(ok_val["operation_report"]["command"], json!("import"));
+
+        // SystemTidasRunner::run_with_stdin + run_document_analysis coverage.
+        assert_eq!(
+            sys.run_with_stdin("/nonexistent/tidas-bin-xyz", &[], &dir, &env, b"{}")
+                .unwrap_err()
+                .code,
+            "TIDAS_ANALYSIS_EXEC_FAILED"
+        );
+        let ran_stdin = sys
+            .run_with_stdin(
+                self_exe.to_str().unwrap(),
+                &["--version".to_string()],
+                &dir,
+                &env,
+                b"{}",
+            )
+            .unwrap();
+        assert!(ran_stdin.status.is_some());
+
+        let valid_validate_report =
+            |status: &str, exit_class: &str, summary: Value, diags: Value| {
+                json!({
+                    "schema_version": OPERATION_REPORT_SCHEMA,
+                    "command": "validate",
+                    "status": status,
+                    "exit_class": exit_class,
+                    "completeness": "complete",
+                    "invocation": {
+                        "schema_version": INVOCATION_CONTEXT_SCHEMA,
+                        "input_policy": "explicit-path-or-dash",
+                        "report_destination": "stdout",
+                        "diagnostic_destination": "stderr"
+                    },
+                    "summary": summary,
+                    "diagnostics": diags,
+                    "artifacts": [],
+                    "next_actions": []
+                })
+                .to_string()
+            };
+        assert_eq!(
+            run_document_analysis(
+                &json!({"operation": "validate_schema"}),
+                &dir,
+                &env,
+                &MockRunner::new(vec![]),
+                Some(dir.join("missing-tidas").to_str().unwrap()),
+            )
+            .unwrap_err()
+            .code,
+            "DATASET_IMPORT_LCA_TIDAS_NOT_FOUND"
+        );
+        assert_eq!(
+            run_document_analysis(
+                &json!({"operation": "validate_schema"}),
+                &dir,
+                &env,
+                &MockRunner::new(vec![Err(AppError::cli(
+                    "TIDAS_ANALYSIS_EXEC_FAILED",
+                    "e",
+                    69
+                ))]),
+                None,
+            )
+            .unwrap_err()
+            .code,
+            "TIDAS_ANALYSIS_EXEC_FAILED"
+        );
+        assert_eq!(
+            run_document_analysis(
+                &json!({"operation": "validate_schema"}),
+                &dir,
+                &env,
+                &MockRunner::new(vec![Ok(out(Some(0), None, String::new()))]),
+                None,
+            )
+            .unwrap_err()
+            .code,
+            "DATASET_IMPORT_LCA_TIDAS_REPORT_MISSING"
+        );
+        assert_eq!(
+            run_document_analysis(
+                &json!({"operation": "validate_schema"}),
+                &dir,
+                &env,
+                &MockRunner::new(vec![Ok(out(Some(0), None, "{".to_string()))]),
+                None,
+            )
+            .unwrap_err()
+            .code,
+            "DATASET_IMPORT_LCA_TIDAS_REPORT_INVALID"
+        );
+        assert_eq!(
+            run_document_analysis(
+                &json!({"operation": "validate_schema"}),
+                &dir,
+                &env,
+                &MockRunner::new(vec![Ok(out(
+                    Some(1),
+                    None,
+                    valid_validate_report("succeeded", "success", json!({}), json!([])),
+                ))]),
+                None,
+            )
+            .unwrap_err()
+            .code,
+            "DATASET_IMPORT_LCA_TIDAS_EXIT_MISMATCH"
+        );
+        assert_eq!(
+            run_document_analysis(
+                &json!({"operation": "validate_schema"}),
+                &dir,
+                &env,
+                &MockRunner::new(vec![Ok(out(
+                    Some(2),
+                    None,
+                    valid_validate_report(
+                        "failed",
+                        "data-issues",
+                        json!({}),
+                        json!([{"message": "bad req"}]),
+                    ),
+                ))]),
+                None,
+            )
+            .unwrap_err()
+            .code,
+            "TIDAS_ANALYSIS_FAILED"
+        );
+        assert_eq!(
+            run_document_analysis(
+                &json!({"operation": "validate_schema"}),
+                &dir,
+                &env,
+                &MockRunner::new(vec![Ok(out(
+                    Some(2),
+                    None,
+                    valid_validate_report("failed", "data-issues", json!({}), json!([])),
+                ))]),
+                None,
+            )
+            .unwrap_err()
+            .code,
+            "TIDAS_ANALYSIS_FAILED"
+        );
+        assert_eq!(
+            run_document_analysis(
+                &json!({"operation": "validate_schema"}),
+                &dir,
+                &env,
+                &MockRunner::new(vec![Ok(out(
+                    Some(0),
+                    None,
+                    valid_validate_report(
+                        "succeeded",
+                        "success",
+                        json!({"analysis": {"protocol": "other"}}),
+                        json!([])
+                    ),
+                ))]),
+                None,
+            )
+            .unwrap_err()
+            .code,
+            "TIDAS_ANALYSIS_CONTRACT_INCOMPATIBLE"
+        );
+        let ok_analysis = run_document_analysis(
+            &json!({"operation": "validate_schema"}),
+            &dir,
+            &env,
+            &MockRunner::new(vec![Ok(out(
+                Some(0),
+                None,
+                valid_validate_report(
+                    "succeeded",
+                    "success",
+                    json!({"analysis": {"protocol": DOCUMENT_ANALYSIS_PROTOCOL, "ok": true}}),
+                    json!([]),
+                ),
+            ))]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(ok_analysis["ok"], json!(true));
 
         let _ = fs::remove_dir_all(&dir);
     }
