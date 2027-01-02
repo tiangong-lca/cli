@@ -1029,6 +1029,19 @@ fn try_remove_stale_lock(lock_path: &Path, current_host: Option<&str>) -> bool {
     }
 }
 
+#[cfg(windows)]
+fn is_retryable_lock_error(kind: std::io::ErrorKind) -> bool {
+    matches!(
+        kind,
+        std::io::ErrorKind::AlreadyExists | std::io::ErrorKind::PermissionDenied
+    )
+}
+
+#[cfg(not(windows))]
+fn is_retryable_lock_error(kind: std::io::ErrorKind) -> bool {
+    kind == std::io::ErrorKind::AlreadyExists
+}
+
 pub fn with_state_file_lock<T>(
     state_path: &Path,
     reason: &str,
@@ -1075,7 +1088,7 @@ pub fn with_state_file_lock<T>(
                 remove_owned_lock_file(&lock_path, &own_token);
                 return result;
             }
-            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            Err(err) if is_retryable_lock_error(err.kind()) => {
                 if try_remove_stale_lock(&lock_path, owner_host.as_deref()) {
                     continue;
                 }
