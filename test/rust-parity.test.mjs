@@ -15,6 +15,11 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { loadTidasProcessesFromDir, upsertLibraryProcesses } from '../src/lib/library/store.js';
+import {
+  businessEdit,
+  businessFixture,
+  businessIdentity,
+} from './helpers/cli-business-fixtures.js';
 import { allocationFixture } from './helpers/process-allocation-fixture.js';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -3337,13 +3342,1178 @@ fetch(redirectUri + '?code=parity-auth-code&state=' + encodeURIComponent(state))
   },
 );
 
+parityTest(
+  'Rust CLI matches TS CLI on Track B6-A dataset writes, source upload-attachments, batch-apply, and admin embedding-run (loopback-mocked)',
+  async () => {
+    assert.ok(existsSync(rustBin), `Missing compiled Rust binary at ${rustBin}`);
+    const crypto = await import('node:crypto');
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'cli-rust-parity-b6a-'));
+    const uid = '11111111-1111-4111-8111-111111111111';
+    const clientId = '22222222-2222-4222-8222-222222222222';
+    const flowId = '31111111-1111-4111-8111-111111111111';
+    const flowId2 = '32222222-2222-4222-8222-222222222222';
+    const srcId = '33333333-3333-4333-8333-333333333333';
+    const batchId1 = '61111111-1111-4111-8111-111111111111';
+    const batchId2 = '62222222-2222-4222-8222-222222222222';
+
+    const mkJwt = (sub, cid) => {
+      const h = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+      const p = Buffer.from(JSON.stringify({ sub, client_id: cid, exp: 4102444800 })).toString(
+        'base64url',
+      );
+      return `${h}.${p}.sig123456`;
+    };
+    const accessToken = mkJwt(uid, clientId);
+
+    // Per-runner stateful mock store keyed by header or reset between TS and Rust runs.
+    let db = new Map();
+    let storage = new Map();
+    let writeMode = 'ok';
+    let uploadFailName = null;
+    let embeddingStatus = 200;
+    let writeCalls = 0;
+
+    const resetMock = (initialEntries = []) => {
+      db = new Map();
+      storage = new Map();
+      writeMode = 'ok';
+      uploadFailName = null;
+      embeddingStatus = 200;
+      writeCalls = 0;
+      for (const row of initialEntries) {
+        db.set(`${row.table}:${row.id}:${row.version}`, structuredClone(row));
+      }
+    };
+
+    const server = http.createServer(async (req, res) => {
+      const url = new URL(req.url, 'http://127.0.0.1');
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const rawBuf = Buffer.concat(chunks);
+      const rawBody = rawBuf.toString('utf8');
+      const sendJson = (status, body, extraHeaders = {}) => {
+        res.writeHead(status, { 'content-type': 'application/json', ...extraHeaders });
+        res.end(JSON.stringify(body));
+      };
+
+      if (url.pathname === '/auth/v1/user') {
+        return sendJson(200, { id: uid, role: 'authenticated', email: 'alice@example.com' });
+      }
+      if (
+        url.pathname === '/functions/v1/app_dataset_create' ||
+        url.pathname === '/functions/v1/app_dataset_save_draft'
+      ) {
+        writeCalls += 1;
+        const body = JSON.parse(rawBody);
+        const table = body.table;
+        const id = body.id;
+        const rootDoc = body.jsonOrdered ? Object.values(body.jsonOrdered)[0] : null;
+        const ver =
+          body.version ??
+          rootDoc?.administrativeInformation?.publicationAndOwnership?.['common:dataSetVersion'];
+        if (writeMode === 'reject') {
+          return sendJson(403, { code: 'FORBIDDEN', message: 'Denied by policy' });
+        }
+        if (writeMode === 'http500') {
+          return sendJson(500, { message: 'backend exploded' });
+        }
+        const key = `${table}:${id}:${ver}`;
+        const contentToStore =
+          writeMode === 'mismatch' ? { ...body.jsonOrdered, _tampered: true } : body.jsonOrdered;
+        db.set(key, {
+          table,
+          id,
+          version: ver,
+          user_id: uid,
+          state_code: 0,
+          modified_at: '2026-06-01T00:00:00.000Z',
+          json: contentToStore,
+        });
+        return sendJson(200, { ok: true, id, version: ver });
+      }
+      if (url.pathname === '/functions/v1/app_dataset_delete') {
+        writeCalls += 1;
+        const body = JSON.parse(rawBody);
+        const key = `${body.table}:${body.id}:${body.version}`;
+        db.delete(key);
+        return sendJson(200, { ok: true, id: body.id, version: body.version });
+      }
+      if (url.pathname === '/functions/v1/save_lifecycle_model_bundle') {
+        writeCalls += 1;
+        const body = JSON.parse(rawBody);
+        const ver =
+          body.version ??
+          body.parent?.jsonOrdered?.lifeCycleModelDataSet?.administrativeInformation
+            ?.publicationAndOwnership?.['common:dataSetVersion'];
+        const key = `lifecyclemodels:${body.modelId}:${ver}`;
+        db.set(key, {
+          table: 'lifecyclemodels',
+          id: body.modelId,
+          version: ver,
+          user_id: uid,
+          state_code: 0,
+          modified_at: '2026-06-01T00:00:00.000Z',
+          json: body.parent.jsonOrdered,
+          json_tg: body.parent.jsonTg,
+        });
+        return sendJson(200, { ok: true, modelId: body.modelId, version: ver });
+      }
+      if (url.pathname === '/functions/v1/embedding_ft') {
+        const body = JSON.parse(rawBody);
+        if (embeddingStatus !== 200) {
+          return sendJson(embeddingStatus, { error: 'embedding_unavailable' });
+        }
+        return sendJson(200, { ok: true, accepted: body.jobs?.length ?? 0 });
+      }
+      if (url.pathname.startsWith('/storage/v1/object/sign/')) {
+        const rel = url.pathname.slice('/storage/v1/object/sign/'.length);
+        return sendJson(200, { signedURL: `/object/download/${rel}?token=abc` });
+      }
+      if (url.pathname.startsWith('/storage/v1/object/download/')) {
+        const rel = url.pathname.slice('/storage/v1/object/download/'.length);
+        const data = storage.get(rel);
+        if (!data) return sendJson(404, { error: 'not_found' });
+        res.writeHead(200, { 'content-type': 'application/octet-stream' });
+        return res.end(data);
+      }
+      if (url.pathname.startsWith('/storage/v1/object/') && req.method === 'POST') {
+        const rel = url.pathname.slice('/storage/v1/object/'.length);
+        if (uploadFailName && rel.endsWith(uploadFailName)) {
+          return sendJson(500, { error: 'upload_failed' });
+        }
+        storage.set(rel, rawBuf);
+        return sendJson(200, { Key: rel });
+      }
+      if (url.pathname.startsWith('/rest/v1/')) {
+        const table = url.pathname.slice('/rest/v1/'.length);
+        const idEq = url.searchParams.get('id')?.replace(/^eq\./, '') ?? null;
+        const verEq = url.searchParams.get('version')?.replace(/^eq\./, '') ?? null;
+        const rows = [];
+        for (const row of db.values()) {
+          if (row.table !== table) continue;
+          if (idEq && row.id !== idEq) continue;
+          if (verEq && row.version !== verEq) continue;
+          rows.push(row);
+        }
+        const total = rows.length;
+        const range = total === 0 ? '*/0' : `0-${total - 1}/${total}`;
+        return sendJson(200, rows, { 'content-range': range });
+      }
+      return sendJson(404, { error: 'unhandled', path: url.pathname });
+    });
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const { port } = server.address();
+    const origin = `http://127.0.0.1:${port}`;
+
+    try {
+      const tidasBin = process.env.TIDAS_BIN || createMockTidasAnalysisBin(dir);
+      const makeRunnerEnv = (tag) => {
+        const home = path.join(dir, `home-${tag}`);
+        mkdirSync(home, { recursive: true });
+        return {
+          HOME: home,
+          USERPROFILE: home,
+          XDG_STATE_HOME: path.join(home, '.local', 'state'),
+          TIDAS_BIN: tidasBin,
+          TIANGONG_LCA_API_BASE_URL: `${origin}/functions/v1`,
+          TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY: 'pk-b6a-test',
+          TIANGONG_LCA_ACCESS_TOKEN: accessToken,
+        };
+      };
+
+      const normalizeB6 = (obj, homeDir) => {
+        const clone = JSON.parse(
+          JSON.stringify(obj)
+            .replaceAll(homeDir, '<home>')
+            .replaceAll(homeDir.replaceAll('\\', '\\\\'), '<home>'),
+        );
+        if (clone.context?.observation?.time) clone.context.observation.time = '<ts>';
+        if (clone.data?.journal) {
+          clone.data.journal = clone.data.journal.replace(/[0-9a-f]{64}/g, '<hash>');
+        }
+        if (clone.data?.checkpointPath) {
+          clone.data.checkpointPath = '<checkpoint>';
+        }
+        if (clone.data?.batch?.checkpointPath) {
+          clone.data.batch.checkpointPath = '<checkpoint>';
+        }
+        if (clone.context?.effectiveInput?.checkpointPath) {
+          clone.context.effectiveInput.checkpointPath = '<checkpoint>';
+        }
+        if (Array.isArray(clone.data?.attachments)) {
+          for (const a of clone.data.attachments) {
+            if (typeof a.storageKey === 'string') {
+              a.storageKey = a.storageKey.replace(/[0-9a-f-]{36}/gi, '<uuid>');
+            }
+            if (typeof a.uri === 'string') {
+              a.uri = a.uri.replace(/[0-9a-f-]{36}/gi, '<uuid>');
+            }
+          }
+        }
+        if (clone.data?.content?.sourceDataSet?.sourceInformation?.dataSetInformation) {
+          const dsi = clone.data.content.sourceDataSet.sourceInformation.dataSetInformation;
+          const refs = dsi.referenceToDigitalFile;
+          if (Array.isArray(refs)) {
+            for (const r of refs) {
+              if (typeof r['@uri'] === 'string') {
+                r['@uri'] = r['@uri'].replace(/[0-9a-f-]{36}/gi, '<uuid>');
+              }
+            }
+          } else if (refs && typeof refs['@uri'] === 'string') {
+            refs['@uri'] = refs['@uri'].replace(/[0-9a-f-]{36}/gi, '<uuid>');
+          }
+        }
+        return clone;
+      };
+
+      const baseFlowFixture = businessFixture('flow');
+      const fpRefObj =
+        baseFlowFixture.flowDataSet.flowProperties.flowProperty.referenceToFlowPropertyDataSet;
+      const fpFixture = businessFixture('flowproperty');
+      fpFixture.flowPropertyDataSet.flowPropertiesInformation.dataSetInformation['common:UUID'] =
+        fpRefObj['@refObjectId'];
+      fpFixture.flowPropertyDataSet.administrativeInformation.publicationAndOwnership[
+        'common:dataSetVersion'
+      ] = fpRefObj['@version'];
+      const ugFixture = businessFixture('unitgroup');
+      const ugRefObj =
+        fpFixture.flowPropertyDataSet.flowPropertiesInformation.quantitativeReference
+          .referenceToReferenceUnitGroup;
+      ugFixture.unitGroupDataSet.unitGroupInformation.dataSetInformation['common:UUID'] =
+        ugRefObj['@refObjectId'];
+      ugFixture.unitGroupDataSet.administrativeInformation.publicationAndOwnership[
+        'common:dataSetVersion'
+      ] = ugRefObj['@version'];
+
+      const makeFlowDoc = (id, name, version = '01.00.000') => {
+        const doc = structuredClone(baseFlowFixture);
+        doc.flowDataSet.flowInformation.dataSetInformation['common:UUID'] = id;
+        doc.flowDataSet.flowInformation.dataSetInformation.name.baseName = {
+          '@xml:lang': 'en',
+          '#text': name,
+        };
+        doc.flowDataSet.administrativeInformation.publicationAndOwnership['common:dataSetVersion'] =
+          version;
+        return doc;
+      };
+      const mkRefRow = (table, id, version = '00.00.001', json = {}) => ({
+        table,
+        id,
+        version,
+        user_id: uid,
+        state_code: 100,
+        modified_at: '2026-01-01T00:00:00.000Z',
+        json,
+      });
+      const baseRefRows = [
+        mkRefRow('sources', '22222222-2222-2222-2222-222222222222', '00.00.001', {
+          sourceDataSet: {},
+        }),
+        mkRefRow('sources', '33333333-3333-3333-3333-333333333333', '00.00.001', {
+          sourceDataSet: {},
+        }),
+        mkRefRow('sources', '22222222-2222-4222-8222-222222222222', '00.00.001', {
+          sourceDataSet: {},
+        }),
+        mkRefRow('contacts', '44444444-4444-4444-4444-444444444444', '00.00.001', {
+          contactDataSet: {},
+        }),
+        mkRefRow('contacts', '44444444-4444-4444-8444-444444444444', '00.00.001', {
+          contactDataSet: {},
+        }),
+        mkRefRow('flowproperties', '55555555-5555-5555-5555-555555555555', '00.00.001', fpFixture),
+        mkRefRow('processes', '66666666-6666-4666-8666-666666666666', '00.00.001', {
+          processDataSet: {},
+        }),
+        mkRefRow('unitgroups', ugRefObj['@refObjectId'], ugRefObj['@version'], ugFixture),
+      ];
+      const flowDocV1 = makeFlowDoc(flowId, 'Copper wire');
+      const flowDocV2 = makeFlowDoc(flowId, 'Copper wire updated');
+
+      const tsEnv = makeRunnerEnv('ts');
+      const rsEnv = makeRunnerEnv('rs');
+
+      // 1. Admin help + dry-run + live + HTTP error + offline
+      for (const args of [
+        ['admin', '--help'],
+        ['admin', 'embedding-run', '--help'],
+        ['dataset', 'batch-apply', '--help'],
+        ['dataset', 'batch-apply', '--help', '--json'],
+      ]) {
+        assertParity(args, dir, tsEnv);
+      }
+      const embIn = path.join(dir, 'emb.json');
+      writeFileSync(embIn, JSON.stringify({ jobs: [{ id: 'j1' }, { id: 'j2' }] }));
+      for (const extra of [['--dry-run', '--json'], ['--dry-run'], ['--json']]) {
+        const tsRes = await runProcessAsync(
+          process.execPath,
+          [tsBin, 'admin', 'embedding-run', '--input', embIn, ...extra],
+          dir,
+          tsEnv,
+        );
+        const rsRes = await runProcessAsync(
+          rustBin,
+          ['admin', 'embedding-run', '--input', embIn, ...extra],
+          dir,
+          rsEnv,
+        );
+        assert.equal(rsRes.status, tsRes.status, `admin ${extra.join(' ')}: ${rsRes.stderr}`);
+        assert.equal(rsRes.stdout, tsRes.stdout, `admin stdout ${extra.join(' ')}`);
+        assert.equal(rsRes.stderr, tsRes.stderr, `admin stderr ${extra.join(' ')}`);
+      }
+      embeddingStatus = 500;
+      const tsEmbErr = await runProcessAsync(
+        process.execPath,
+        [tsBin, 'admin', 'embedding-run', '--input', embIn, '--json'],
+        dir,
+        tsEnv,
+      );
+      const rsEmbErr = await runProcessAsync(
+        rustBin,
+        ['admin', 'embedding-run', '--input', embIn, '--json'],
+        dir,
+        rsEnv,
+      );
+      assert.equal(rsEmbErr.status, tsEmbErr.status);
+      assert.deepEqual(JSON.parse(rsEmbErr.stdout), JSON.parse(tsEmbErr.stdout));
+      embeddingStatus = 200;
+      const rsEmbOff = await runProcessAsync(
+        rustBin,
+        ['--offline', 'admin', 'embedding-run', '--input', embIn, '--json'],
+        dir,
+        rsEnv,
+      );
+      assert.equal(rsEmbOff.status, 69);
+      assert.equal(JSON.parse(rsEmbOff.stdout).error.code, 'CLI_OFFLINE_NETWORK_BLOCKED');
+
+      // 2. dataset flow create: --dry-run, live create, idempotent replay, REQUEST_CONFLICT,
+      //    SAVE_CONFLICT, save, delete, ServiceRejectedError, unknown no-replay + target lock
+      const createReqPath = path.join(dir, 'create-flow.json');
+      writeFileSync(
+        createReqPath,
+        JSON.stringify({
+          id: flowId,
+          version: '01.00.000',
+          content: flowDocV1,
+          requestId: 'req-flow-create-1',
+          expectedActor: uid,
+          expectedEnvironment: origin,
+        }),
+      );
+      const runPaired = async (args, setupFn, label) => {
+        if (setupFn) setupFn();
+        const tsRes = await runProcessAsync(process.execPath, [tsBin, ...args], dir, tsEnv);
+        const tsCalls = writeCalls;
+        if (setupFn) setupFn();
+        const rsRes = await runProcessAsync(rustBin, args, dir, rsEnv);
+        const rsCalls = writeCalls;
+        assert.equal(
+          rsRes.status,
+          tsRes.status,
+          `${label} status mismatch:\nTS: ${tsRes.stdout}\n${tsRes.stderr}\nRS: ${rsRes.stdout}\n${rsRes.stderr}`,
+        );
+        assert.equal(rsCalls, tsCalls, `${label} remote writeCalls mismatch`);
+        const tsObj = normalizeB6(JSON.parse(tsRes.stdout), tsEnv.HOME);
+        const rsObj = normalizeB6(JSON.parse(rsRes.stdout), rsEnv.HOME);
+        assert.deepEqual(rsObj, tsObj, `${label} JSON mismatch`);
+        return { tsObj, rsObj, calls: rsCalls };
+      };
+
+      const dryRes = await runPaired(
+        ['dataset', 'flow', 'create', '--input', createReqPath, '--dry-run', '--json'],
+        () => resetMock(baseRefRows),
+        'dataset flow create --dry-run',
+      );
+      assert.equal(dryRes.rsObj.outcome, 'preview_completed');
+      const liveCreateRes = await runPaired(
+        ['dataset', 'flow', 'create', '--input', createReqPath, '--json'],
+        () => resetMock(baseRefRows),
+        'dataset flow create live',
+      );
+      assert.equal(liveCreateRes.rsObj.outcome, 'dataset_written');
+      assert.equal(liveCreateRes.calls, 1);
+      // Idempotent replay: zero remote writes!
+      const replayRes = await runPaired(
+        ['dataset', 'flow', 'create', '--input', createReqPath, '--json'],
+        () => {
+          writeCalls = 0;
+        },
+        'dataset flow create idempotent replay',
+      );
+      assert.equal(replayRes.calls, 0);
+      assert.equal(replayRes.rsObj.outcome, 'original_result_returned');
+
+      // REQUEST_CONFLICT: same requestId, different content
+      const conflictReqPath = path.join(dir, 'create-flow-conflict.json');
+      writeFileSync(
+        conflictReqPath,
+        JSON.stringify({
+          id: flowId,
+          version: '01.00.000',
+          content: flowDocV2,
+          requestId: 'req-flow-create-1',
+          expectedActor: uid,
+          expectedEnvironment: origin,
+        }),
+      );
+      await runPaired(
+        ['dataset', 'flow', 'create', '--input', conflictReqPath, '--json'],
+        () => {
+          writeCalls = 0;
+        },
+        'dataset flow create REQUEST_CONFLICT',
+      );
+
+      // save with wrong CAS -> SAVE_CONFLICT; save with matching CAS -> dataset_written; delete -> dataset_deleted
+      const saveBadCasPath = path.join(dir, 'save-bad-cas.json');
+      writeFileSync(
+        saveBadCasPath,
+        JSON.stringify({
+          id: flowId,
+          version: '01.00.000',
+          content: flowDocV2,
+          expectedContent: makeFlowDoc(flowId, 'Stale'),
+          requestId: 'req-flow-save-bad',
+          expectedActor: uid,
+          expectedEnvironment: origin,
+        }),
+      );
+      await runPaired(
+        ['dataset', 'flow', 'save', '--input', saveBadCasPath, '--json'],
+        () =>
+          resetMock([
+            ...baseRefRows,
+            {
+              table: 'flows',
+              id: flowId,
+              version: '01.00.000',
+              user_id: uid,
+              state_code: 0,
+              modified_at: '2026-06-01T00:00:00.000Z',
+              json: flowDocV1,
+            },
+          ]),
+        'dataset flow save SAVE_CONFLICT',
+      );
+      const saveOkPath = path.join(dir, 'save-ok.json');
+      writeFileSync(
+        saveOkPath,
+        JSON.stringify({
+          id: flowId,
+          version: '01.00.000',
+          content: flowDocV2,
+          expectedContent: flowDocV1,
+          requestId: 'req-flow-save-ok',
+          expectedActor: uid,
+          expectedEnvironment: origin,
+        }),
+      );
+      await runPaired(
+        ['dataset', 'flow', 'save', '--input', saveOkPath, '--json'],
+        () =>
+          resetMock([
+            ...baseRefRows,
+            {
+              table: 'flows',
+              id: flowId,
+              version: '01.00.000',
+              user_id: uid,
+              state_code: 0,
+              modified_at: '2026-06-01T00:00:00.000Z',
+              json: flowDocV1,
+            },
+          ]),
+        'dataset flow save ok',
+      );
+      const deleteOkPath = path.join(dir, 'delete-ok.json');
+      writeFileSync(
+        deleteOkPath,
+        JSON.stringify({
+          id: flowId,
+          version: '01.00.000',
+          expectedContent: flowDocV2,
+          requestId: 'req-flow-delete-ok',
+          expectedActor: uid,
+          expectedEnvironment: origin,
+        }),
+      );
+      await runPaired(
+        ['dataset', 'flow', 'delete', '--input', deleteOkPath, '--json'],
+        () =>
+          resetMock([
+            ...baseRefRows,
+            {
+              table: 'flows',
+              id: flowId,
+              version: '01.00.000',
+              user_id: uid,
+              state_code: 0,
+              modified_at: '2026-06-01T00:00:00.000Z',
+              json: flowDocV2,
+            },
+          ]),
+        'dataset flow delete ok',
+      );
+
+      // ServiceRejectedError (403) persisted & returned without replay; HTTP 500 -> unknown + no-replay
+      const rejReqPath = path.join(dir, 'create-rejected.json');
+      writeFileSync(
+        rejReqPath,
+        JSON.stringify({
+          id: flowId2,
+          version: '01.00.000',
+          content: makeFlowDoc(flowId2, 'Rejected flow'),
+          requestId: 'req-flow-rejected',
+          expectedActor: uid,
+          expectedEnvironment: origin,
+        }),
+      );
+      await runPaired(
+        ['dataset', 'flow', 'create', '--input', rejReqPath, '--json'],
+        () => {
+          resetMock(baseRefRows);
+          writeMode = 'reject';
+        },
+        'dataset flow create service rejected',
+      );
+      const rejReplay = await runPaired(
+        ['dataset', 'flow', 'create', '--input', rejReqPath, '--json'],
+        () => {
+          writeCalls = 0;
+        },
+        'dataset flow create rejected no-replay',
+      );
+      assert.equal(rejReplay.calls, 0);
+
+      const unkReqPath = path.join(dir, 'create-unknown.json');
+      writeFileSync(
+        unkReqPath,
+        JSON.stringify({
+          id: flowId2,
+          version: '02.00.000',
+          content: (() => {
+            const d = makeFlowDoc(flowId2, 'Unknown flow');
+            d.flowDataSet.administrativeInformation.publicationAndOwnership[
+              'common:dataSetVersion'
+            ] = '02.00.000';
+            return d;
+          })(),
+          requestId: 'req-flow-unknown-1',
+          expectedActor: uid,
+          expectedEnvironment: origin,
+        }),
+      );
+      await runPaired(
+        ['dataset', 'flow', 'create', '--input', unkReqPath, '--json'],
+        () => {
+          resetMock(baseRefRows);
+          writeMode = 'http500';
+        },
+        'dataset flow create HTTP 500 -> unknown',
+      );
+      // Retrying same requestId or new requestId on same target MUST NOT replay
+      const unkRetry = await runPaired(
+        ['dataset', 'flow', 'create', '--input', unkReqPath, '--json'],
+        () => {
+          writeCalls = 0;
+          writeMode = 'ok';
+        },
+        'dataset flow create unknown retry blocked',
+      );
+      assert.equal(unkRetry.calls, 0);
+      assert.equal(unkRetry.rsObj.status, 'unknown');
+      assert.equal(unkRetry.rsObj.data.recovery.replayAllowed, false);
+
+      const unkNewReqPath = path.join(dir, 'create-unknown-newreq.json');
+      const unkBody = JSON.parse(readFileSync(unkReqPath, 'utf8'));
+      unkBody.requestId = 'req-flow-unknown-2';
+      writeFileSync(unkNewReqPath, JSON.stringify(unkBody));
+      const unkNewRes = await runPaired(
+        ['dataset', 'flow', 'create', '--input', unkNewReqPath, '--json'],
+        () => {
+          writeCalls = 0;
+          writeMode = 'ok';
+        },
+        'dataset flow create new requestId on unresolved target blocked',
+      );
+      assert.equal(unkNewRes.calls, 0);
+      assert.equal(unkNewRes.rsObj.error.code, 'WRITE_OUTCOME_UNKNOWN');
+
+      // Model create + save (preserving previousGraph submodels) + lciamethod read-only + model delete unsupported
+      const modelDocV1 = businessFixture('model');
+      const modelIdent = businessIdentity('model', modelDocV1);
+      const modelDocV2 = businessEdit('model', modelDocV1, 'Model B6A updated');
+      const modelCreatePath = path.join(dir, 'model-create.json');
+      writeFileSync(
+        modelCreatePath,
+        JSON.stringify({
+          id: modelIdent.id,
+          version: modelIdent.version,
+          content: modelDocV1,
+          requestId: 'req-model-create-1',
+          expectedActor: uid,
+          expectedEnvironment: origin,
+        }),
+      );
+      const modelCreateRes = await runPaired(
+        ['dataset', 'model', 'create', '--input', modelCreatePath, '--json'],
+        () => resetMock(baseRefRows),
+        'dataset model create live',
+      );
+      assert.equal(modelCreateRes.rsObj.outcome, 'dataset_written');
+      const modelSavePath = path.join(dir, 'model-save.json');
+      writeFileSync(
+        modelSavePath,
+        JSON.stringify({
+          id: modelIdent.id,
+          version: modelIdent.version,
+          content: modelDocV2,
+          expectedContent: modelDocV1,
+          requestId: 'req-model-save-1',
+          expectedActor: uid,
+          expectedEnvironment: origin,
+        }),
+      );
+      const modelSaveRes = await runPaired(
+        ['dataset', 'model', 'save', '--input', modelSavePath, '--json'],
+        () =>
+          resetMock([
+            ...baseRefRows,
+            {
+              table: 'lifecyclemodels',
+              id: modelIdent.id,
+              version: modelIdent.version,
+              user_id: uid,
+              state_code: 0,
+              modified_at: '2026-06-01T00:00:00.000Z',
+              json: modelDocV1,
+              json_tg: {
+                submodels: [
+                  {
+                    id: '88888888-8888-4888-8888-888888888888',
+                    version: '00.00.001',
+                    type: 'primary',
+                  },
+                ],
+              },
+            },
+          ]),
+        'dataset model save live with previousGraph',
+      );
+      assert.equal(modelSaveRes.rsObj.outcome, 'dataset_written');
+      assert.deepEqual(
+        db.get(`lifecyclemodels:${modelIdent.id}:${modelIdent.version}`)?.json_tg?.submodels,
+        [
+          {
+            id: '88888888-8888-4888-8888-888888888888',
+            version: '00.00.001',
+            type: 'primary',
+          },
+        ],
+      );
+      const modelDelPath = path.join(dir, 'model-del.json');
+      writeFileSync(
+        modelDelPath,
+        JSON.stringify({
+          id: modelIdent.id,
+          version: modelIdent.version,
+          expectedContent: modelDocV1,
+          requestId: 'req-model-del-1',
+          expectedActor: uid,
+          expectedEnvironment: origin,
+        }),
+      );
+      await runPaired(
+        ['dataset', 'model', 'delete', '--input', modelDelPath, '--json'],
+        () => resetMock(),
+        'dataset model delete unsupported',
+      );
+
+      // 3. dataset source upload-attachments (--dry-run, live commit with SHA-256 readback, partial failure)
+      const attFile1 = path.join(dir, 'report.pdf');
+      const attFile2 = path.join(dir, 'appendix.pdf');
+      const attBytes1 = Buffer.from('%PDF-1.4 sample report');
+      const attBytes2 = Buffer.from('%PDF-1.4 appendix');
+      writeFileSync(attFile1, attBytes1);
+      writeFileSync(attFile2, attBytes2);
+      const sha1 = crypto.createHash('sha256').update(attBytes1).digest('hex');
+      const sha2 = crypto.createHash('sha256').update(attBytes2).digest('hex');
+      const srcUploadReqPath = path.join(dir, 'upload-att.json');
+      writeFileSync(
+        srcUploadReqPath,
+        JSON.stringify({
+          content: {
+            sourceDataSet: {
+              sourceInformation: {
+                dataSetInformation: {
+                  'common:UUID': srcId,
+                  'common:shortName': [{ '@xml:lang': 'en', '#text': 'Source Upload' }],
+                  referenceToDigitalFile: [{ '@uri': 'report.pdf' }, { '@uri': 'appendix.pdf' }],
+                },
+              },
+              administrativeInformation: {
+                publicationAndOwnership: { 'common:dataSetVersion': '01.00.000' },
+              },
+            },
+          },
+          bucket: 'external_docs',
+          attachments: [
+            { name: 'report.pdf', path: 'report.pdf', size: attBytes1.length, sha256: sha1 },
+            { name: 'appendix.pdf', path: 'appendix.pdf', size: attBytes2.length, sha256: sha2 },
+          ],
+        }),
+      );
+      await runPaired(
+        [
+          'dataset',
+          'source',
+          'upload-attachments',
+          '--input',
+          srcUploadReqPath,
+          '--dry-run',
+          '--json',
+        ],
+        () => resetMock(),
+        'dataset source upload-attachments --dry-run',
+      );
+      await runPaired(
+        ['dataset', 'source', 'upload-attachments', '--input', srcUploadReqPath, '--json'],
+        () => resetMock(),
+        'dataset source upload-attachments commit',
+      );
+      await runPaired(
+        ['dataset', 'source', 'upload-attachments', '--input', srcUploadReqPath, '--json'],
+        () => {
+          resetMock();
+          uploadFailName = 'appendix.pdf';
+        },
+        'dataset source upload-attachments partial failure',
+      );
+
+      // 4. dataset batch-apply (--dry-run, live concurrent + same-resource serialization + checkpoint resume + unknown block)
+      const bFlow1V1 = makeFlowDoc(batchId1, 'Batch Flow 1');
+      const bFlow1V2 = makeFlowDoc(batchId1, 'Batch Flow 1 Saved');
+      const bFlow2V1 = makeFlowDoc(batchId2, 'Batch Flow 2');
+      const batchManifestPath = path.join(dir, 'batch-manifest.json');
+      writeFileSync(
+        batchManifestPath,
+        JSON.stringify({
+          operations: [
+            {
+              key: 'create-1',
+              type: 'flow',
+              operation: 'create',
+              id: batchId1,
+              version: '01.00.000',
+              content: bFlow1V1,
+              requestId: 'batch-req-1',
+              expectedActor: uid,
+              expectedEnvironment: origin,
+            },
+            {
+              key: 'save-1',
+              type: 'flow',
+              operation: 'save',
+              id: batchId1,
+              version: '01.00.000',
+              content: bFlow1V2,
+              expectedJsonOrdered: bFlow1V1,
+              requestId: 'batch-req-2',
+              expectedActor: uid,
+              expectedEnvironment: origin,
+            },
+            {
+              key: 'create-2',
+              type: 'flow',
+              operation: 'create',
+              id: batchId2,
+              version: '01.00.000',
+              content: bFlow2V1,
+              requestId: 'batch-req-3',
+              expectedActor: uid,
+              expectedEnvironment: origin,
+            },
+          ],
+        }),
+      );
+      const batchDryRes = await runPaired(
+        ['dataset', 'batch-apply', '--manifest', batchManifestPath, '--dry-run', '--json'],
+        () => resetMock(baseRefRows),
+        'dataset batch-apply --dry-run',
+      );
+      assert.equal(batchDryRes.rsObj.outcome, 'batch_preview_completed');
+
+      const tsCp = path.join(dir, 'cp-ts.json');
+      const rsCp = path.join(dir, 'cp-rs.json');
+      resetMock(baseRefRows);
+      const tsBatch = await runProcessAsync(
+        process.execPath,
+        [
+          tsBin,
+          'dataset',
+          'batch-apply',
+          '--manifest',
+          batchManifestPath,
+          '--concurrency',
+          '2',
+          '--checkpoint',
+          tsCp,
+          '--readback',
+          '--json',
+        ],
+        dir,
+        tsEnv,
+      );
+      const tsBatchCalls = writeCalls;
+      resetMock(baseRefRows);
+      const rsBatch = await runProcessAsync(
+        rustBin,
+        [
+          'dataset',
+          'batch-apply',
+          '--manifest',
+          batchManifestPath,
+          '--concurrency',
+          '2',
+          '--checkpoint',
+          rsCp,
+          '--readback',
+          '--json',
+        ],
+        dir,
+        rsEnv,
+      );
+      assert.equal(rsBatch.status, tsBatch.status, rsBatch.stdout + rsBatch.stderr);
+      assert.equal(rsBatch.status, 0, rsBatch.stdout + rsBatch.stderr);
+      assert.equal(writeCalls, 3);
+      assert.equal(tsBatchCalls, 3);
+      assert.deepEqual(
+        normalizeB6(JSON.parse(rsBatch.stdout), rsEnv.HOME),
+        normalizeB6(JSON.parse(tsBatch.stdout), tsEnv.HOME),
+      );
+      // Resume skips all 3 succeeded ops with 0 remote writes!
+      writeCalls = 0;
+      const tsResume = await runProcessAsync(
+        process.execPath,
+        [
+          tsBin,
+          'dataset',
+          'batch-apply',
+          '--manifest',
+          batchManifestPath,
+          '--checkpoint',
+          tsCp,
+          '--json',
+        ],
+        dir,
+        tsEnv,
+      );
+      const tsResumeCalls = writeCalls;
+      writeCalls = 0;
+      const rsResume = await runProcessAsync(
+        rustBin,
+        ['dataset', 'batch-apply', '--manifest', batchManifestPath, '--checkpoint', rsCp, '--json'],
+        dir,
+        rsEnv,
+      );
+      assert.equal(tsResumeCalls, 0);
+      assert.equal(writeCalls, 0);
+      assert.equal(rsResume.status, tsResume.status);
+      assert.deepEqual(
+        normalizeB6(JSON.parse(rsResume.stdout), rsEnv.HOME),
+        normalizeB6(JSON.parse(tsResume.stdout), tsEnv.HOME),
+      );
+
+      // Batch unknown checkpoint blocks replay & subsequent same-resource operations
+      const unkBatchManifest = path.join(dir, 'batch-unknown.json');
+      const unkBatchFlow = makeFlowDoc('63333333-3333-4333-8333-333333333333', 'Unk Batch Flow');
+      const unkBatchFlowV2 = makeFlowDoc(
+        '63333333-3333-4333-8333-333333333333',
+        'Unk Batch Flow 2',
+      );
+      writeFileSync(
+        unkBatchManifest,
+        JSON.stringify({
+          operations: [
+            {
+              operationId: 'unk-op-1',
+              type: 'flow',
+              operation: 'create',
+              id: '63333333-3333-4333-8333-333333333333',
+              version: '01.00.000',
+              content: unkBatchFlow,
+            },
+            {
+              operationId: 'unk-op-2',
+              type: 'flow',
+              operation: 'save',
+              id: '63333333-3333-4333-8333-333333333333',
+              version: '01.00.000',
+              content: unkBatchFlowV2,
+              expectedJsonOrdered: unkBatchFlow,
+            },
+          ],
+        }),
+      );
+      const tsUnkCp = path.join(dir, 'cp-unk-ts.jsonl');
+      const rsUnkCp = path.join(dir, 'cp-unk-rs.jsonl');
+      resetMock(baseRefRows);
+      writeMode = 'http500';
+      const tsUnkBatch1 = await runProcessAsync(
+        process.execPath,
+        [
+          tsBin,
+          'dataset',
+          'batch-apply',
+          '--manifest',
+          unkBatchManifest,
+          '--checkpoint',
+          tsUnkCp,
+          '--json',
+        ],
+        dir,
+        tsEnv,
+      );
+      resetMock(baseRefRows);
+      writeMode = 'http500';
+      const rsUnkBatch1 = await runProcessAsync(
+        rustBin,
+        [
+          'dataset',
+          'batch-apply',
+          '--manifest',
+          unkBatchManifest,
+          '--checkpoint',
+          rsUnkCp,
+          '--json',
+        ],
+        dir,
+        rsEnv,
+      );
+      assert.equal(rsUnkBatch1.status, tsUnkBatch1.status);
+      assert.deepEqual(
+        normalizeB6(JSON.parse(rsUnkBatch1.stdout), rsEnv.HOME),
+        normalizeB6(JSON.parse(tsUnkBatch1.stdout), tsEnv.HOME),
+      );
+      // Resume with writeMode='ok': MUST NOT replay unk-op-1 or unk-op-2 (0 remote writes!)
+      writeCalls = 0;
+      writeMode = 'ok';
+      const tsUnkBatch2 = await runProcessAsync(
+        process.execPath,
+        [
+          tsBin,
+          'dataset',
+          'batch-apply',
+          '--manifest',
+          unkBatchManifest,
+          '--checkpoint',
+          tsUnkCp,
+          '--json',
+        ],
+        dir,
+        tsEnv,
+      );
+      const tsUnkCalls = writeCalls;
+      writeCalls = 0;
+      const rsUnkBatch2 = await runProcessAsync(
+        rustBin,
+        [
+          'dataset',
+          'batch-apply',
+          '--manifest',
+          unkBatchManifest,
+          '--checkpoint',
+          rsUnkCp,
+          '--json',
+        ],
+        dir,
+        rsEnv,
+      );
+      assert.equal(tsUnkCalls, 0);
+      assert.equal(writeCalls, 0);
+      assert.equal(rsUnkBatch2.status, tsUnkBatch2.status);
+      assert.deepEqual(
+        normalizeB6(JSON.parse(rsUnkBatch2.stdout), rsEnv.HOME),
+        normalizeB6(JSON.parse(tsUnkBatch2.stdout), tsEnv.HOME),
+      );
+
+      // 5. Identity admission on flow create (--require-identity-verdict) + process flow-name mismatch
+      const idFlowId = '64444444-4444-4444-8444-444444444444';
+      const idFlowDoc = makeFlowDoc(idFlowId, 'Identity Verified Flow');
+      const candFlowId = '65555555-5555-4555-8555-555555555555';
+      const candFlowDoc = makeFlowDoc(candFlowId, 'Other flow');
+      const pfInPath = path.join(dir, 'id-pf-in.json');
+      writeFileSync(
+        pfInPath,
+        JSON.stringify({
+          target: idFlowDoc,
+          expectedActor: uid,
+          expectedEnvironment: origin,
+          candidates: [
+            {
+              id: candFlowId,
+              version: '01.00.000',
+              stateCode: 100,
+              summary: 'Other flow',
+              content: candFlowDoc,
+            },
+          ],
+          searchCoverage: {
+            scope: 'combined',
+            queries: ['Identity Verified Flow'],
+            returned: 1,
+            total: 1,
+            truncated: false,
+            candidateBudget: 10,
+            sufficientForAdmission: true,
+            unsearchedNote: 'Top 10 checked',
+          },
+          issuedAt: new Date(Date.now() - 30_000).toISOString(),
+          freshnessWindowSeconds: 3600,
+        }),
+      );
+      const pfOut = runProcess(
+        rustBin,
+        ['dataset', 'flow', 'identity-preflight', '--input', pfInPath, '--json'],
+        dir,
+        rsEnv,
+      );
+      assert.equal(pfOut.status, 0, pfOut.stdout + pfOut.stderr);
+      const preflight = JSON.parse(pfOut.stdout).data;
+      const candDigest = preflight.candidates[0].contentDigest;
+      const mkVerdict = (decision, extra = {}) => {
+        const vIn = path.join(dir, `id-vd-${decision}.json`);
+        writeFileSync(
+          vIn,
+          JSON.stringify({
+            preflight,
+            decision,
+            reviewer: {
+              kind: 'human',
+              reviewerId: 'rev-b6a',
+              reviewedAt: new Date(Date.now() - 5_000).toISOString(),
+            },
+            candidateDispositions: [
+              {
+                id: candFlowId,
+                version: '01.00.000',
+                disposition: decision,
+                reason: 'Reviewed',
+              },
+            ],
+            partialSearchAcknowledgment: 'Bounded search checked.',
+            ...extra,
+          }),
+        );
+        const vOut = runProcess(
+          rustBin,
+          ['dataset', 'flow', 'identity-verdict', '--input', vIn, '--json'],
+          dir,
+          rsEnv,
+        );
+        assert.equal(vOut.status, 0, vOut.stdout + vOut.stderr);
+        return JSON.parse(vOut.stdout).data;
+      };
+      const distinctVerdict = mkVerdict('distinct');
+      const reuseVerdict = mkVerdict('reuse', {
+        reusedTarget: {
+          id: candFlowId,
+          version: '01.00.000',
+          contentDigest: candDigest,
+        },
+      });
+      const idCreateDistinct = path.join(dir, 'create-id-distinct.json');
+      writeFileSync(
+        idCreateDistinct,
+        JSON.stringify({
+          id: idFlowId,
+          version: '01.00.000',
+          content: idFlowDoc,
+          requestId: 'req-id-distinct-1',
+          expectedActor: uid,
+          expectedEnvironment: origin,
+          identityPreflight: preflight,
+          identityVerdict: distinctVerdict,
+        }),
+      );
+      const idDistinctRes = await runPaired(
+        [
+          'dataset',
+          'flow',
+          'create',
+          '--input',
+          idCreateDistinct,
+          '--require-identity-verdict',
+          '--json',
+        ],
+        () => resetMock(baseRefRows),
+        'dataset flow create --require-identity-verdict distinct',
+      );
+      assert.equal(idDistinctRes.rsObj.outcome, 'dataset_written');
+
+      const idCreateReuse = path.join(dir, 'create-id-reuse.json');
+      writeFileSync(
+        idCreateReuse,
+        JSON.stringify({
+          id: idFlowId,
+          version: '01.00.000',
+          content: idFlowDoc,
+          requestId: 'req-id-reuse-1',
+          expectedActor: uid,
+          expectedEnvironment: origin,
+          identityPreflight: preflight,
+          identityVerdict: reuseVerdict,
+        }),
+      );
+      const idReuseRes = await runPaired(
+        [
+          'dataset',
+          'flow',
+          'create',
+          '--input',
+          idCreateReuse,
+          '--require-identity-verdict',
+          '--json',
+        ],
+        () => resetMock(baseRefRows),
+        'dataset flow create --require-identity-verdict reuse blocked',
+      );
+      assert.equal(idReuseRes.calls, 0);
+      assert.equal(idReuseRes.rsObj.error.code, 'IDENTITY_VERDICT_REUSE_REQUIRED');
+
+      // Verify --offline blocks write commands with exit 69 CLI_OFFLINE_NETWORK_BLOCKED
+      for (const offArgs of [
+        ['--offline', 'dataset', 'flow', 'create', '--input', createReqPath, '--json'],
+        [
+          '--offline',
+          'dataset',
+          'source',
+          'upload-attachments',
+          '--input',
+          srcUploadReqPath,
+          '--json',
+        ],
+        ['--offline', 'dataset', 'batch-apply', '--manifest', batchManifestPath, '--json'],
+      ]) {
+        const rsOff = await runProcessAsync(rustBin, offArgs, dir, rsEnv);
+        assert.equal(rsOff.status, 69, offArgs.join(' ') + ': ' + rsOff.stdout);
+        assert.equal(JSON.parse(rsOff.stdout).error.code, 'CLI_OFFLINE_NETWORK_BLOCKED');
+      }
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
 parityTest('Rust CLI fails explicitly on unimplemented commands without forwarding to Node', () => {
   assert.ok(existsSync(rustBin), `Missing compiled Rust binary at ${rustBin}`);
   const dir = mkdtempSync(path.join(os.tmpdir(), 'cli-rust-parity-unimpl-'));
   try {
     for (const args of [
       ['review', 'list', '--json'],
-      ['dataset', 'process', 'create', '--input', '-', '--json'],
+      ['dataset', 'model', 'build-resulting-process', '--input', '-', '--json'],
     ]) {
       const res = runProcess(rustBin, args, dir, { PATH: '' });
       assert.equal(res.status, 2);

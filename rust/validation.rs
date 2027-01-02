@@ -440,7 +440,7 @@ fn detect_dataset_kind(row: &Map<String, Value>) -> Option<&'static str> {
     .find(|&key| row.get(key).is_some_and(Value::is_object))
 }
 
-fn dataset_identity(
+pub fn dataset_identity(
     row: &Map<String, Value>,
     payload: &Map<String, Value>,
     kind: Option<&str>,
@@ -4226,6 +4226,457 @@ pub fn apply_dataset_validate_action_with_http(
         "truncated": false,
     });
     Ok(validation)
+}
+
+pub fn assert_flow_reference_property_write_admission(
+    payload: &Map<String, Value>,
+) -> Result<(), AppError> {
+    let issues = collect_flow_reference_property_issues(payload);
+    if !issues.is_empty() {
+        let issues_json: Vec<Value> = issues
+            .into_iter()
+            .map(|item| {
+                json!({
+                    "code": item.code,
+                    "path": item.path,
+                    "message": item.message,
+                })
+            })
+            .collect();
+        return Err(AppError::cli_with_details(
+            "FLOW_REFERENCE_PROPERTY_INVALID",
+            "Flow reference property validation blocked the dataset write.",
+            1,
+            json!({ "issues": issues_json }),
+        ));
+    }
+    Ok(())
+}
+
+pub fn assert_process_flow_name_write_admission(
+    canonical_val: &Value,
+    supplied_flows: &[Value],
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+    offline: bool,
+    runner: &dyn TidasRunner,
+    http_transport: &dyn crate::supabase_http::HttpTransport,
+) -> Result<Vec<Value>, AppError> {
+    let canonical_obj = canonical_val.as_object().unwrap();
+    let probe = run_document_analysis(
+        &json!({
+            "operation": "process_flow_references",
+            "document": canonical_val,
+            "flowDocuments": [],
+        }),
+        cwd,
+        env,
+        runner,
+        None,
+    )?;
+    let mut unresolved = Vec::new();
+    if let Some(cov) = probe["result"]["coverage"].as_array() {
+        for entry in cov {
+            if entry.get("status").and_then(Value::as_str) == Some("unresolved")
+                && let (Some(u), Some(v), Some(p)) = (
+                    entry.get("uuid").and_then(Value::as_str),
+                    entry.get("version").and_then(Value::as_str),
+                    entry.get("path").and_then(Value::as_str),
+                )
+            {
+                unresolved.push((u.to_string(), v.to_string(), p.to_string()));
+            }
+        }
+    }
+    let (remote_ev, failures) = crate::dataset_remote::read_exact_flow_name_evidence_remote(
+        &unresolved,
+        cwd,
+        env,
+        offline,
+        http_transport,
+        2,
+        200,
+    )?;
+    let mut readable_keys: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut observed_remote_docs = Vec::new();
+    for ev in &remote_ev {
+        if ev.document.is_object() {
+            readable_keys.insert((ev.uuid.clone(), ev.version.clone()));
+            observed_remote_docs.push(ev.document.clone());
+        }
+    }
+    let bound_supplied: Vec<Value> = supplied_flows
+        .iter()
+        .filter(|doc| {
+            let (i, v) = dataset_identity(
+                doc.as_object().unwrap(),
+                doc.as_object().unwrap(),
+                Some("flow"),
+            );
+            readable_keys.contains(&(i.unwrap(), v.unwrap()))
+        })
+        .cloned()
+        .collect();
+    let bound_flows = distinct_reference_documents(
+        &[observed_remote_docs.as_slice(), bound_supplied.as_slice()].concat(),
+    );
+    if !failures.is_empty() {
+        let first = &failures[0];
+        let fail_keys: BTreeSet<(String, String)> = failures
+            .iter()
+            .map(|f| (f.uuid.clone(), f.version.clone()))
+            .collect();
+        let raw_rep = run_document_analysis(
+            &json!({
+                "operation": "process_flow_references",
+                "document": canonical_val,
+                "flowDocuments": bound_flows,
+            }),
+            cwd,
+            env,
+            runner,
+            None,
+        )?["result"]
+            .clone();
+        let (_, _, mut fn_json) =
+            finalize_flow_reference_names(canonical_obj, &raw_rep, &bound_flows);
+        let issues = fn_json["issues"].as_array_mut().unwrap();
+        for issue in issues {
+            let u = issue
+                .get("params")
+                .and_then(|p| p.get("uuid"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let v = issue
+                .get("params")
+                .and_then(|p| p.get("version"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if fail_keys.contains(&(u.to_string(), v.to_string())) {
+                issue["code"] = json!("flow_reference_evidence_lookup_failed");
+                issue["message"] = json!("The exact Flow name evidence request failed.");
+            }
+        }
+        let failure_rows: Vec<Value> = failures
+            .iter()
+            .map(|f| {
+                let mut m = Map::new();
+                m.insert("uuid".to_string(), json!(f.uuid));
+                m.insert("version".to_string(), json!(f.version));
+                m.insert("stage".to_string(), json!("exact_flow_name_read"));
+                m.insert("attempts".to_string(), json!(f.attempts));
+                m.insert(
+                    "occurrences".to_string(),
+                    Value::Array(f.occurrences.clone()),
+                );
+                if let Some(hs) = f.http_status {
+                    m.insert("httpStatus".to_string(), json!(hs));
+                }
+                if let Some(ref sc) = f.service_code {
+                    m.insert("serviceCode".to_string(), json!(sc));
+                }
+                Value::Object(m)
+            })
+            .collect();
+        let val_payload = json!({
+            "status": "failed",
+            "lookup_failures": failure_rows,
+            "flow_reference_names": fn_json,
+        });
+        return Err(AppError::cli_with_details(
+            "PROCESS_FLOW_NAME_EVIDENCE_LOOKUP_FAILED",
+            format!(
+                "Could not read the selected Flow {}@{} for exchange name verification.",
+                first.uuid, first.version
+            ),
+            1,
+            json!({ "validation": val_payload }),
+        ));
+    }
+    let raw_rep = run_document_analysis(
+        &json!({
+            "operation": "process_flow_references",
+            "document": canonical_val,
+            "flowDocuments": bound_flows,
+        }),
+        cwd,
+        env,
+        runner,
+        None,
+    )?["result"]
+        .clone();
+    let (fn_status, _, fn_json) =
+        finalize_flow_reference_names(canonical_obj, &raw_rep, &bound_flows);
+    if fn_status != "passed" {
+        let first_path = fn_json["issues"]
+            .get(0)
+            .and_then(|i| i.get("path"))
+            .and_then(Value::as_str)
+            .unwrap_or("processDataSet.exchanges.exchange");
+        return Err(AppError::cli_with_details(
+            "PROCESS_FLOW_NAME_ADMISSION_BLOCKED",
+            format!(
+                "Process exchange Flow name check {fn_status} at {first_path}. Supply a readable exact Flow version or correct the description."
+            ),
+            1,
+            json!({ "validation": { "flow_reference_names": fn_json } }),
+        ));
+    }
+    Ok(distinct_reference_documents(&observed_remote_docs))
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn assert_process_allocation_write_admission(
+    canonical_val: &Value,
+    extra_data: Option<&Map<String, Value>>,
+    current_flow_docs: &[Value],
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+    runner: &dyn TidasRunner,
+) -> Result<(), AppError> {
+    let canonical_obj = canonical_val.as_object().unwrap();
+    let sem_ctx = extra_data
+        .map(semantic_context_from_input)
+        .unwrap_or_else(|| semantic_context_from_input(canonical_obj));
+    fn to_list(v: &Value) -> Vec<&Value> {
+        match v {
+            Value::Array(arr) => arr.iter().collect(),
+            other => vec![other],
+        }
+    }
+    let exchanges: Vec<&Map<String, Value>> = canonical_obj
+        .get("processDataSet")
+        .and_then(|v| v.get("exchanges"))
+        .and_then(|v| v.get("exchange"))
+        .map(to_list)
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(Value::as_object)
+        .collect();
+    let mut selected_ids = BTreeSet::new();
+    for ex in &exchanges {
+        for alloc in ex
+            .get("allocations")
+            .and_then(|v| v.get("allocation"))
+            .map(to_list)
+            .unwrap_or_default()
+        {
+            if let Some(id_val) = alloc.get("@internalReferenceToCoProduct") {
+                if let Some(s) = id_val.as_str() {
+                    selected_ids.insert(s.to_string());
+                } else if let Some(n) = id_val.as_i64() {
+                    selected_ids.insert(n.to_string());
+                }
+            }
+        }
+    }
+    let mut refs: BTreeMap<(String, String), ()> = BTreeMap::new();
+    for ex in &exchanges {
+        let eid = match ex.get("@dataSetInternalID") {
+            Some(Value::String(s)) => s.clone(),
+            Some(Value::Number(n)) => n.to_string(),
+            _ => continue,
+        };
+        if selected_ids.contains(&eid)
+            && let Some(r) = ex.get("referenceToFlowDataSet").and_then(Value::as_object)
+            && let (Some(uuid), Some(ver)) = (
+                r.get("@refObjectId").and_then(Value::as_str),
+                r.get("@version").and_then(Value::as_str),
+            )
+        {
+            refs.insert((uuid.to_string(), ver.to_string()), ());
+        }
+    }
+    let mut by_key: BTreeMap<(String, String), &Value> = BTreeMap::new();
+    for doc in current_flow_docs {
+        let (id, ver) = dataset_identity(
+            doc.as_object().unwrap(),
+            doc.as_object().unwrap(),
+            Some("flow"),
+        );
+        by_key.insert((id.unwrap(), ver.unwrap()), doc);
+    }
+    let mut documents = Vec::new();
+    for (uuid, ver) in refs.keys() {
+        let Some(doc) = by_key.get(&(uuid.clone(), ver.clone())) else {
+            return Err(AppError::cli(
+                "PROCESS_ALLOCATION_WRITE_EVIDENCE_UNRESOLVED",
+                format!(
+                    "Exact Flow {uuid}@{ver} is unavailable or ambiguous under the current actor."
+                ),
+                1,
+            ));
+        };
+        let supplied: Vec<&Value> = sem_ctx
+            .flow_documents
+            .iter()
+            .filter(|cand| {
+                let (cid, cver) = dataset_identity(
+                    cand.as_object().unwrap(),
+                    cand.as_object().unwrap(),
+                    Some("flow"),
+                );
+                cid.as_deref() == Some(uuid.as_str()) && cver.as_deref() == Some(ver.as_str())
+            })
+            .collect();
+        if !supplied.is_empty()
+            && (supplied.len() != 1 || sha256_json(supplied[0]) != sha256_json(doc))
+        {
+            return Err(AppError::cli(
+                "PROCESS_ALLOCATION_WRITE_EVIDENCE_STALE",
+                format!(
+                    "Exact Flow {uuid}@{ver} changed after local semantic qualification. Refresh its explicit evidence and revalidate."
+                ),
+                1,
+            ));
+        }
+        documents.push((*doc).clone());
+    }
+    let ref_schema_ok = prevalidate_reference_documents(&documents, cwd, env, runner)?;
+    let (valid_flow_ev, flow_ctx_issues) = prepare_flow_evidence(&documents, &ref_schema_ok);
+    let raw_sem = run_document_analysis(
+        &json!({
+            "operation": "process_semantics",
+            "document": canonical_val,
+            "flowDocuments": valid_flow_ev,
+        }),
+        cwd,
+        env,
+        runner,
+        None,
+    )?["result"]
+        .clone();
+    let (sem_status, _, sem_json) = finalize_allocation_semantics(
+        canonical_obj,
+        &sem_ctx,
+        &raw_sem,
+        &valid_flow_ev,
+        &flow_ctx_issues,
+    );
+    if sem_status != "passed" {
+        return Err(AppError::cli_with_details(
+            "PROCESS_ALLOCATION_WRITE_SEMANTICS_BLOCKED",
+            "Process allocation admission requires complete current-user exact Flow evidence.",
+            1,
+            sem_json,
+        ));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn qualify_dataset_write(
+    dataset_type: &str,
+    canonical_val: &Value,
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+    offline: bool,
+    runner: &dyn TidasRunner,
+    http_transport: &dyn crate::supabase_http::HttpTransport,
+) -> Result<(Vec<crate::envelope::WarningRecord>, Vec<Value>), AppError> {
+    let canonical_obj = canonical_val.as_object().unwrap();
+    let mut flow_evidence = Vec::new();
+    let mut all_evidence = Vec::new();
+    if dataset_type == "process" {
+        let annual_ev = if annual_projection_required(canonical_obj) {
+            crate::dataset_remote::fetch_process_annual_evidence_remote(
+                &[],
+                &[],
+                &mut |docs| next_needed_annual_reference(canonical_obj, docs),
+                cwd,
+                env,
+                offline,
+                http_transport,
+            )?
+        } else {
+            Vec::new()
+        };
+        flow_evidence = assert_process_flow_name_write_admission(
+            canonical_val,
+            &[],
+            cwd,
+            env,
+            offline,
+            runner,
+            http_transport,
+        )?;
+        all_evidence = distinct_reference_documents(
+            &[annual_ev.as_slice(), flow_evidence.as_slice()].concat(),
+        );
+    }
+
+    let mut dummy_res = crate::envelope::CommandResult::new("dataset qualify");
+    let mut empty_stdin: &[u8] = &[];
+    let mut parsed = ParsedOptions::default();
+    parsed
+        .singles
+        .insert("checks".to_string(), "schema,business".to_string());
+    let temp_ref_file = if !all_evidence.is_empty() {
+        static QUALIFY_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seq = QUALIFY_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let p = std::env::temp_dir().join(format!(
+            "tiangong-qualify-refs-{}-{seq}.json",
+            std::process::id(),
+        ));
+        fs::write(
+            &p,
+            serde_json::to_string(&json!({ "documents": all_evidence })).unwrap(),
+        )
+        .unwrap();
+        parsed.singles.insert(
+            "reference-documents".to_string(),
+            p.to_string_lossy().into_owned(),
+        );
+        Some(p)
+    } else {
+        None
+    };
+    let val_res = apply_dataset_validate_action_with_http(
+        dataset_type,
+        &parsed,
+        canonical_val,
+        cwd,
+        env,
+        offline,
+        &mut empty_stdin,
+        runner,
+        http_transport,
+        &mut dummy_res,
+    );
+    if let Some(p) = temp_ref_file {
+        let _ = fs::remove_file(p);
+    }
+    let validation = val_res?;
+    if validation.get("status").and_then(Value::as_str) != Some("passed") {
+        return Err(AppError::input(
+            "VALIDATION_REQUIRED",
+            "Candidate content has failed or incomplete local checks. Run validate and resolve findings before writing.",
+        ));
+    }
+    let references = crate::dataset_remote::check_dataset_references(
+        canonical_val,
+        cwd,
+        env,
+        offline,
+        http_transport,
+    )?;
+    if references.get("status").and_then(Value::as_str) != Some("passed_remote_verification") {
+        return Err(AppError::input_with_details(
+            "REFERENCE_CHECK_FAILED",
+            "Candidate reference admission failed; no mutation was dispatched.",
+            json!({ "references": references["blockers"] }),
+        ));
+    }
+    let warnings = references["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| crate::envelope::WarningRecord {
+            code: w["code"].as_str().unwrap().to_string(),
+            message: w["message"].as_str().unwrap().to_string(),
+        })
+        .collect();
+    Ok((warnings, flow_evidence))
 }
 
 // =========================================================================
@@ -10087,11 +10538,659 @@ mod tests {
                 &online_env,
                 false,
                 &mut empty_in,
-                &QueueRunner::new(vec![no_cov, probe_passed.clone()]),
+                &QueueRunner::new(vec![no_cov.clone(), probe_passed.clone()]),
                 &ValHttp(std::cell::RefCell::new(
                     vec![auth_ok(), ok_json(json!([])),]
                 )),
                 &mut CommandResult::new("x"),
+            )
+            .is_err()
+        );
+
+        // Cover write-admission helpers: assert_flow_reference_property_write_admission,
+        // assert_process_flow_name_write_admission, assert_process_allocation_write_admission,
+        // and qualify_dataset_write.
+        let raw_http = |status: u16, body: &str| {
+            Ok(crate::supabase_http::RawHttpResponse {
+                status,
+                headers: BTreeMap::from([(
+                    "content-type".to_string(),
+                    "application/json".to_string(),
+                )]),
+                body: body.as_bytes().to_vec(),
+            })
+        };
+        let valid_flow_obj = json!({
+            "flowDataSet": {
+                "flowInformation": {
+                    "dataSetInformation": { "common:UUID": flow_uuid },
+                    "quantitativeReference": { "referenceToReferenceFlowProperty": "0" }
+                },
+                "flowProperties": {
+                    "flowProperty": [{
+                        "@dataSetInternalID": "0",
+                        "referenceToFlowPropertyDataSet": {
+                            "@type": "flow property data set",
+                            "@refObjectId": "93a60a56-a3c8-11da-a746-0800200b9a66",
+                            "@version": "01.00.000"
+                        },
+                        "meanValue": "1"
+                    }]
+                }
+            }
+        });
+        assert!(
+            assert_flow_reference_property_write_admission(valid_flow_obj.as_object().unwrap())
+                .is_ok()
+        );
+        let bad_flow_prop = json!({
+            "flowDataSet": {
+                "flowInformation": {
+                    "dataSetInformation": { "common:UUID": flow_uuid },
+                    "quantitativeReference": { "referenceToReferenceFlowProperty": "99" }
+                },
+                "flowProperties": { "flowProperty": [] }
+            }
+        });
+        assert_eq!(
+            assert_flow_reference_property_write_admission(bad_flow_prop.as_object().unwrap())
+                .unwrap_err()
+                .code,
+            "FLOW_REFERENCE_PROPERTY_INVALID"
+        );
+
+        // assert_process_flow_name_write_admission: pass, lookup failure, mismatch blocked, probe/remote errors
+        let flow_doc_ok = json!({
+            "flowDataSet": {
+                "flowInformation": {
+                    "dataSetInformation": {
+                        "common:UUID": flow_uuid,
+                        "name": { "baseName": [{ "@xml:lang": "en", "#text": "Steel" }] }
+                    }
+                },
+                "modellingAndValidation": { "LCIMethod": { "typeOfDataSet": "Product flow" } },
+                "administrativeInformation": {
+                    "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" }
+                }
+            }
+        });
+        let proc_simple = json!({
+            "processDataSet": {
+                "processInformation": {
+                    "dataSetInformation": { "common:UUID": "11111111-1111-4111-8111-111111111111" },
+                    "quantitativeReference": { "referenceToReferenceFlow": "0" }
+                },
+                "administrativeInformation": {
+                    "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" }
+                },
+                "exchanges": {
+                    "exchange": [
+                        {
+                            "@dataSetInternalID": "0",
+                            "referenceToFlowDataSet": {
+                                "@type": "flow data set",
+                                "@refObjectId": flow_uuid,
+                                "@version": "01.00.000"
+                            },
+                            "allocations": {
+                                "allocation": [
+                                    { "@internalReferenceToCoProduct": "0", "@allocatedFraction": "100" },
+                                    { "@internalReferenceToCoProduct": 0, "@allocatedFraction": "0" }
+                                ]
+                            }
+                        },
+                        { "@dataSetInternalID": 9 },
+                        {}
+                    ]
+                }
+            }
+        });
+        let fn_ok = assert_process_flow_name_write_admission(
+            &proc_simple,
+            std::slice::from_ref(&flow_doc_ok),
+            &dir,
+            &online_env,
+            false,
+            &QueueRunner::new(vec![probe_unres.clone(), probe_passed.clone()]),
+            &ValHttp(std::cell::RefCell::new(vec![
+                auth_ok(),
+                ok_json(
+                    json!([{"id": flow_uuid, "version": "01.00.000", "json_ordered": flow_doc_ok}]),
+                ),
+            ])),
+        )
+        .unwrap();
+        assert_eq!(fn_ok.len(), 1);
+        let probe_fail_issue = json!({
+            "protocol": DOCUMENT_ANALYSIS_PROTOCOL,
+            "operation": "process_flow_references",
+            "result": {
+                "complete": false,
+                "coverage": [],
+                "validationIssues": [{
+                    "code": "flow_reference_unresolved",
+                    "severity": "error",
+                    "path": "processDataSet.exchanges.exchange.0.referenceToFlowDataSet",
+                    "message": "Unresolved",
+                    "params": { "uuid": flow_uuid, "version": "01.00.000" }
+                }]
+            }
+        });
+        assert_eq!(
+            assert_process_flow_name_write_admission(
+                &proc_simple,
+                &[],
+                &dir,
+                &online_env,
+                false,
+                &QueueRunner::new(vec![probe_unres.clone(), probe_fail_issue.clone()]),
+                &ValHttp(std::cell::RefCell::new(vec![
+                    auth_ok(),
+                    raw_http(500, r#"{"code":"57014"}"#),
+                    raw_http(500, r#"{"code":"57014"}"#),
+                    raw_http(500, r#"{"code":"57014"}"#),
+                ])),
+            )
+            .unwrap_err()
+            .code,
+            "PROCESS_FLOW_NAME_EVIDENCE_LOOKUP_FAILED"
+        );
+        assert_eq!(
+            assert_process_flow_name_write_admission(
+                &proc_simple,
+                &[],
+                &dir,
+                &online_env,
+                false,
+                &QueueRunner::new(vec![probe_passed.clone(), probe_fail_issue.clone()]),
+                &ValHttp(std::cell::RefCell::new(vec![])),
+            )
+            .unwrap_err()
+            .code,
+            "PROCESS_FLOW_NAME_ADMISSION_BLOCKED"
+        );
+        assert!(
+            assert_process_flow_name_write_admission(
+                &proc_simple,
+                &[],
+                &dir,
+                &online_env,
+                false,
+                &err_runner(vec![Err(AppError::cli("PROBE_ERR", "x", 1))]),
+                &ValHttp(std::cell::RefCell::new(vec![])),
+            )
+            .is_err()
+        );
+        assert!(
+            assert_process_flow_name_write_admission(
+                &proc_simple,
+                &[],
+                &dir,
+                &online_env,
+                true,
+                &QueueRunner::new(vec![probe_unres.clone()]),
+                &ValHttp(std::cell::RefCell::new(vec![])),
+            )
+            .is_err()
+        );
+        assert!(
+            assert_process_flow_name_write_admission(
+                &proc_simple,
+                &[],
+                &dir,
+                &online_env,
+                false,
+                &err_runner(vec![
+                    Ok(wrap_analysis(probe_unres.clone())),
+                    Err(AppError::cli("FAIL_POST", "x", 1)),
+                ]),
+                &ValHttp(std::cell::RefCell::new(vec![
+                    auth_ok(),
+                    raw_http(500, r#"{"code":"57014"}"#),
+                    raw_http(500, r#"{"code":"57014"}"#),
+                    raw_http(500, r#"{"code":"57014"}"#),
+                ])),
+            )
+            .is_err()
+        );
+        assert!(
+            assert_process_flow_name_write_admission(
+                &proc_simple,
+                &[],
+                &dir,
+                &online_env,
+                false,
+                &err_runner(vec![
+                    Ok(wrap_analysis(probe_passed.clone())),
+                    Err(AppError::cli("OK_POST", "x", 1)),
+                ]),
+                &ValHttp(std::cell::RefCell::new(vec![])),
+            )
+            .is_err()
+        );
+
+        // assert_process_allocation_write_admission: unresolved, stale, pass, blocked, runner errors
+        assert_eq!(
+            assert_process_allocation_write_admission(
+                &proc_simple,
+                None,
+                &[],
+                &dir,
+                &online_env,
+                &QueueRunner::new(vec![]),
+            )
+            .unwrap_err()
+            .code,
+            "PROCESS_ALLOCATION_WRITE_EVIDENCE_UNRESOLVED"
+        );
+        let stale_extra = json!({
+            "semantic_context": {
+                "flow_documents": [{
+                    "flowDataSet": {
+                        "flowInformation": {
+                            "dataSetInformation": {
+                                "common:UUID": flow_uuid,
+                                "name": { "baseName": [{ "@xml:lang": "en", "#text": "Different" }] }
+                            }
+                        },
+                        "administrativeInformation": {
+                            "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" }
+                        }
+                    }
+                }]
+            }
+        });
+        assert_eq!(
+            assert_process_allocation_write_admission(
+                &proc_simple,
+                stale_extra.as_object(),
+                std::slice::from_ref(&flow_doc_ok),
+                &dir,
+                &online_env,
+                &QueueRunner::new(vec![]),
+            )
+            .unwrap_err()
+            .code,
+            "PROCESS_ALLOCATION_WRITE_EVIDENCE_STALE"
+        );
+        let sem_pass = json!({
+            "protocol": DOCUMENT_ANALYSIS_PROTOCOL,
+            "operation": "process_semantics",
+            "result": { "validationIssues": [], "complete": true, "valid": true }
+        });
+        let sem_fail = json!({
+            "protocol": DOCUMENT_ANALYSIS_PROTOCOL,
+            "operation": "process_semantics",
+            "result": {
+                "validationIssues": [{
+                    "code": "allocation_error",
+                    "severity": "error",
+                    "path": "processDataSet.exchanges",
+                    "message": "bad alloc"
+                }],
+                "complete": true
+            }
+        });
+        let schema_ok = json!({
+            "protocol": DOCUMENT_ANALYSIS_PROTOCOL,
+            "operation": "validate_schema",
+            "results": [{ "ok": true, "issues": [] }]
+        });
+        let bundle_ok = json!({
+            "protocol": DOCUMENT_ANALYSIS_PROTOCOL,
+            "operation": "validate_document_bundle",
+            "results": [{ "schema": { "ok": true, "issues": [] } }]
+        });
+        let fresh_extra = json!({ "semantic_context": { "flow_documents": [flow_doc_ok] } });
+        assert!(
+            assert_process_allocation_write_admission(
+                &proc_simple,
+                fresh_extra.as_object(),
+                std::slice::from_ref(&flow_doc_ok),
+                &dir,
+                &online_env,
+                &QueueRunner::new(vec![schema_ok.clone(), sem_pass.clone()]),
+            )
+            .is_ok()
+        );
+        assert_eq!(
+            assert_process_allocation_write_admission(
+                &proc_simple,
+                None,
+                std::slice::from_ref(&flow_doc_ok),
+                &dir,
+                &online_env,
+                &QueueRunner::new(vec![schema_ok.clone(), sem_fail]),
+            )
+            .unwrap_err()
+            .code,
+            "PROCESS_ALLOCATION_WRITE_SEMANTICS_BLOCKED"
+        );
+        assert!(
+            assert_process_allocation_write_admission(
+                &proc_simple,
+                None,
+                std::slice::from_ref(&flow_doc_ok),
+                &dir,
+                &online_env,
+                &err_runner(vec![Err(AppError::cli("PRE_ERR", "x", 1))]),
+            )
+            .is_err()
+        );
+        assert!(
+            assert_process_allocation_write_admission(
+                &proc_simple,
+                None,
+                std::slice::from_ref(&flow_doc_ok),
+                &dir,
+                &online_env,
+                &err_runner(vec![
+                    Ok(wrap_analysis(schema_ok.clone())),
+                    Err(AppError::cli("SEM_ERR", "x", 1)),
+                ]),
+            )
+            .is_err()
+        );
+        // Single-object exchange & allocation for to_list non-array arm
+        let single_ex_proc = json!({
+            "processDataSet": {
+                "exchanges": {
+                    "exchange": {
+                        "@dataSetInternalID": "0",
+                        "allocations": { "allocation": { "@internalReferenceToCoProduct": "99" } }
+                    }
+                }
+            }
+        });
+        assert!(
+            assert_process_allocation_write_admission(
+                &single_ex_proc,
+                None,
+                &[],
+                &dir,
+                &online_env,
+                &QueueRunner::new(vec![sem_pass.clone()]),
+            )
+            .is_ok()
+        );
+
+        // qualify_dataset_write: contact pass, validation failed, reference check failed + warnings, process annual+flow evidence
+        let contact_ok = json!({
+            "contactDataSet": {
+                "contactInformation": {
+                    "dataSetInformation": {
+                        "common:UUID": "11111111-1111-4111-8111-111111111111",
+                        "common:shortName": [{ "@xml:lang": "en", "#text": "C" }],
+                        "common:name": [{ "@xml:lang": "en", "#text": "C" }]
+                    }
+                },
+                "administrativeInformation": {
+                    "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" }
+                }
+            }
+        });
+        let (warns, fev) = qualify_dataset_write(
+            "contact",
+            &contact_ok,
+            &dir,
+            &online_env,
+            false,
+            &QueueRunner::new(vec![bundle_ok.clone()]),
+            &ValHttp(std::cell::RefCell::new(vec![
+                auth_ok(),
+                ok_json(json!([])),
+                ok_json(json!([])),
+            ])),
+        )
+        .unwrap();
+        assert!(warns.is_empty() && fev.is_empty());
+        let bundle_fail = json!({
+            "protocol": DOCUMENT_ANALYSIS_PROTOCOL,
+            "operation": "validate_document_bundle",
+            "results": [{
+                "schema": {
+                    "ok": false,
+                    "issues": [{ "path": ["contactDataSet"], "code": "custom", "message": "bad" }]
+                }
+            }]
+        });
+        assert_eq!(
+            qualify_dataset_write(
+                "contact",
+                &contact_ok,
+                &dir,
+                &online_env,
+                false,
+                &QueueRunner::new(vec![bundle_fail]),
+                &ValHttp(std::cell::RefCell::new(vec![])),
+            )
+            .unwrap_err()
+            .code,
+            "VALIDATION_REQUIRED"
+        );
+        // Contact with reference to missing source -> REFERENCE_CHECK_FAILED; with draft ref -> warning
+        let contact_with_ref = json!({
+            "contactDataSet": {
+                "contactInformation": {
+                    "dataSetInformation": {
+                        "common:UUID": "11111111-1111-4111-8111-111111111111",
+                        "common:shortName": [{ "@xml:lang": "en", "#text": "C" }],
+                        "common:name": [{ "@xml:lang": "en", "#text": "C" }],
+                        "referenceToLogo": {
+                            "@type": "source data set",
+                            "@refObjectId": flow_uuid,
+                            "@version": "01.00.000"
+                        }
+                    }
+                },
+                "administrativeInformation": {
+                    "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" }
+                }
+            }
+        });
+        assert_eq!(
+            qualify_dataset_write(
+                "contact",
+                &contact_with_ref,
+                &dir,
+                &online_env,
+                false,
+                &QueueRunner::new(vec![bundle_ok.clone()]),
+                &ValHttp(std::cell::RefCell::new(vec![
+                    auth_ok(),
+                    ok_json(json!([])),
+                    ok_json(json!([])),
+                    ok_json(json!([])),
+                    ok_json(json!([])),
+                ])),
+            )
+            .unwrap_err()
+            .code,
+            "REFERENCE_CHECK_FAILED"
+        );
+        let (draft_warns, _) = qualify_dataset_write(
+            "contact",
+            &contact_with_ref,
+            &dir,
+            &online_env,
+            false,
+            &QueueRunner::new(vec![bundle_ok.clone()]),
+            &ValHttp(std::cell::RefCell::new(vec![
+                auth_ok(),
+                ok_json(json!([])),
+                ok_json(json!([])),
+                ok_json(json!([{
+                    "id": flow_uuid,
+                    "version": "01.00.000",
+                    "state_code": 100
+                }])),
+                ok_json(json!([
+                    {"id": flow_uuid, "version": "02.00.000", "state_code": 100},
+                    {"id": flow_uuid, "version": "01.00.000", "state_code": 100}
+                ])),
+            ])),
+        )
+        .unwrap();
+        assert!(!draft_warns.is_empty());
+        assert!(
+            qualify_dataset_write(
+                "contact",
+                &contact_with_ref,
+                &dir,
+                &online_env,
+                true,
+                &QueueRunner::new(vec![bundle_ok.clone()]),
+                &ValHttp(std::cell::RefCell::new(vec![])),
+            )
+            .is_err()
+        );
+        assert!(
+            qualify_dataset_write(
+                "contact",
+                &contact_ok,
+                &dir,
+                &online_env,
+                false,
+                &err_runner(vec![Err(AppError::cli("VAL_ERR", "x", 1))]),
+                &ValHttp(std::cell::RefCell::new(vec![])),
+            )
+            .is_err()
+        );
+        // Process qualify_dataset_write with annual_projection_required (both annual & non-annual)
+        assert!(
+            qualify_dataset_write(
+                "process",
+                &annual_proc,
+                &dir,
+                &online_env,
+                true,
+                &QueueRunner::new(vec![]),
+                &ValHttp(std::cell::RefCell::new(vec![])),
+            )
+            .is_err()
+        );
+        assert!(
+            qualify_dataset_write(
+                "process",
+                &proc_simple,
+                &dir,
+                &online_env,
+                false,
+                &QueueRunner::new(vec![
+                    probe_unres.clone(),
+                    probe_passed.clone(),
+                    bundle_ok.clone(),
+                    schema_ok.clone(),
+                    sem_pass.clone(),
+                ]),
+                &ValHttp(std::cell::RefCell::new(vec![
+                    auth_ok(),
+                    ok_json(json!([{"id": flow_uuid, "version": "01.00.000", "json_ordered": flow_doc_ok}])),
+                    auth_ok(),
+                    ok_json(json!([{"id": flow_uuid, "version": "01.00.000", "state_code": 100}])),
+                    ok_json(json!([{"id": flow_uuid, "version": "01.00.000", "state_code": 100}])),
+                ])),
+            )
+            .is_err() // minimal proc_simple fails business content rules -> VALIDATION_REQUIRED
+        );
+
+        // Cover remaining 8 write-admission edge lines:
+        // 1. no coverage array + non-object remote flow row
+        let _ = assert_process_flow_name_write_admission(
+            &proc_simple,
+            &[],
+            &dir,
+            &online_env,
+            false,
+            &QueueRunner::new(vec![no_cov.clone(), probe_passed.clone()]),
+            &ValHttp(std::cell::RefCell::new(vec![])),
+        )
+        .unwrap();
+        let _ = assert_process_flow_name_write_admission(
+            &proc_simple,
+            &[],
+            &dir,
+            &online_env,
+            false,
+            &QueueRunner::new(vec![probe_unres.clone(), probe_passed.clone()]),
+            &ValHttp(std::cell::RefCell::new(vec![
+                auth_ok(),
+                ok_json(json!([{"id": flow_uuid, "version": "01.00.000", "json_ordered": null}])),
+            ])),
+        )
+        .unwrap();
+        // 2. lookup failure with transport error (http_status=None, service_code=None) + unrelated issue not in fail_keys
+        let probe_other_issue = json!({
+            "protocol": DOCUMENT_ANALYSIS_PROTOCOL,
+            "operation": "process_flow_references",
+            "result": {
+                "complete": false,
+                "coverage": [],
+                "validationIssues": [{
+                    "code": "flow_reference_unresolved",
+                    "severity": "error",
+                    "path": "processDataSet.exchanges.exchange.1.referenceToFlowDataSet",
+                    "message": "Other",
+                    "params": { "uuid": "99999999-9999-4999-8999-999999999999", "version": "01.00.000" }
+                }]
+            }
+        });
+        assert_eq!(
+            assert_process_flow_name_write_admission(
+                &proc_simple,
+                &[],
+                &dir,
+                &online_env,
+                false,
+                &QueueRunner::new(vec![probe_unres.clone(), probe_other_issue]),
+                &ValHttp(std::cell::RefCell::new(vec![
+                    auth_ok(),
+                    Err(AppError::cli("NET", "boom", 1)),
+                ])),
+            )
+            .unwrap_err()
+            .code,
+            "PROCESS_FLOW_NAME_EVIDENCE_LOOKUP_FAILED"
+        );
+        // 3. allocation with boolean @internalReferenceToCoProduct + missing @internalReferenceToCoProduct
+        let weird_alloc_proc = json!({
+            "processDataSet": {
+                "exchanges": {
+                    "exchange": [{
+                        "@dataSetInternalID": "0",
+                        "allocations": {
+                            "allocation": [
+                                { "@internalReferenceToCoProduct": true },
+                                {}
+                            ]
+                        }
+                    }]
+                }
+            }
+        });
+        assert!(
+            assert_process_allocation_write_admission(
+                &weird_alloc_proc,
+                None,
+                &[],
+                &dir,
+                &online_env,
+                &QueueRunner::new(vec![sem_pass.clone()]),
+            )
+            .is_ok()
+        );
+        // 4. qualify_dataset_write on annual_proc online (exercises next_needed_annual_reference closure)
+        assert!(
+            qualify_dataset_write(
+                "process",
+                &annual_proc,
+                &dir,
+                &online_env,
+                false,
+                &QueueRunner::new(vec![]),
+                &ValHttp(std::cell::RefCell::new(
+                    vec![auth_ok(), ok_json(json!([])),]
+                )),
             )
             .is_err()
         );

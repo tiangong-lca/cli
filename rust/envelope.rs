@@ -26,6 +26,22 @@ pub enum CommandErrorCategory {
     Environment,
 }
 
+impl CommandErrorCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Input => "input",
+            Self::Conflict => "conflict",
+            Self::CapabilityUnsupported => "capability_unsupported",
+            Self::Authentication => "authentication",
+            Self::Authorization => "authorization",
+            Self::Precondition => "precondition",
+            Self::Service => "service",
+            Self::NotFoundOrNotVisible => "not_found_or_not_visible",
+            Self::Environment => "environment",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppError {
     pub code: String,
@@ -1891,6 +1907,26 @@ mod tests {
             "2026-01-01T00:00:60Z",
         ] {
             assert_eq!(parse_strict_iso_utc_ms(bad), None);
+        }
+
+        for (cat, expected) in [
+            (CommandErrorCategory::Input, "input"),
+            (CommandErrorCategory::Conflict, "conflict"),
+            (
+                CommandErrorCategory::CapabilityUnsupported,
+                "capability_unsupported",
+            ),
+            (CommandErrorCategory::Authentication, "authentication"),
+            (CommandErrorCategory::Authorization, "authorization"),
+            (CommandErrorCategory::Precondition, "precondition"),
+            (CommandErrorCategory::Service, "service"),
+            (
+                CommandErrorCategory::NotFoundOrNotVisible,
+                "not_found_or_not_visible",
+            ),
+            (CommandErrorCategory::Environment, "environment"),
+        ] {
+            assert_eq!(cat.as_str(), expected);
         }
 
         let _ = fs::remove_dir_all(&dir);

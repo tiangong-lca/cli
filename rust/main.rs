@@ -2,6 +2,7 @@ mod auth;
 mod classification;
 mod dataset_local;
 mod dataset_remote;
+mod dataset_write;
 mod doctor;
 mod elementary_directions;
 mod envelope;
@@ -1194,8 +1195,21 @@ fn execute_cli(
                     };
                     return dataset_local::run_dataset_command(&argv[1..], &mut ctx);
                 }
-                Some(sub) if matches!(sub, "batch-apply" | "maintenance") => {
-                    return not_implemented(&format!("dataset {sub}"), emit_json_stdout);
+                Some("batch-apply") => {
+                    let http_transport = supabase_http::UreqTransport;
+                    let tidas_runner = tidas_exec::SystemTidasRunner;
+                    return dataset_write::run_dataset_batch_apply_command(
+                        &argv[2..],
+                        cwd,
+                        env_map,
+                        offline,
+                        package_root.as_deref(),
+                        &http_transport,
+                        &tidas_runner,
+                    );
+                }
+                Some("maintenance") => {
+                    return not_implemented("dataset maintenance", emit_json_stdout);
                 }
                 Some(sub) => return unknown_command("dataset", Some(sub), emit_json_stdout),
             }
@@ -1241,9 +1255,19 @@ fn execute_cli(
             };
             return auth::run_auth_command(&argv[1..], &mut ctx);
         }
+        if first == "admin" {
+            let http_transport = supabase_http::UreqTransport;
+            return dataset_write::run_admin_command(
+                &argv[1..],
+                cwd,
+                env_map,
+                offline,
+                &http_transport,
+            );
+        }
         if matches!(
             first,
-            "report" | "review" | "runtime" | "pcr" | "study" | "release" | "admin"
+            "report" | "review" | "runtime" | "pcr" | "study" | "release"
         ) {
             return not_implemented(first, emit_json_stdout);
         }
@@ -1544,10 +1568,18 @@ mod tests {
         assert_eq!(doctor_help.exit_code, 0);
         let auth_help = execute_cli(&s(&["auth", "--help"]), &dir, &mut BTreeMap::new());
         assert_eq!(auth_help.exit_code, 0);
+        let batch_help = execute_cli(
+            &s(&["dataset", "batch-apply", "--help"]),
+            &dir,
+            &mut BTreeMap::new(),
+        );
+        assert_eq!(batch_help.exit_code, 0);
+        let admin_help = execute_cli(&s(&["admin", "--help"]), &dir, &mut BTreeMap::new());
+        assert_eq!(admin_help.exit_code, 0);
 
         for args in [
-            s(&["dataset", "process", "create"]),
-            s(&["dataset", "batch-apply"]),
+            s(&["dataset", "model", "build-resulting-process"]),
+            s(&["dataset", "maintenance", "plan"]),
             s(&["runtime", "describe"]),
             s(&["--", "report", "render"]),
         ] {

@@ -167,6 +167,7 @@ pub struct DatasetRecordRow {
     pub state_code: Option<i64>,
     pub owner: Option<String>,
     pub content: Option<Value>,
+    pub model_graph: Option<Value>,
     pub model_id: Option<String>,
     pub model_version: Option<String>,
 }
@@ -478,6 +479,11 @@ pub fn dataset_read_page(
         } else {
             None
         };
+        let model_graph = if query.include_content && dataset_type == "model" {
+            obj.get("json_tg").filter(|v| v.is_object()).cloned()
+        } else {
+            None
+        };
         let model_id = obj
             .get("model_id")
             .and_then(Value::as_str)
@@ -502,6 +508,7 @@ pub fn dataset_read_page(
                 .and_then(Value::as_str)
                 .map(ToString::to_string),
             content,
+            model_graph,
             model_id,
             model_version,
         });
@@ -6121,6 +6128,7 @@ mod tests {
                         }
                     }
                 })),
+                model_graph: None,
                 model_id: None,
                 model_version: None,
             },
@@ -6144,6 +6152,7 @@ mod tests {
                         "exchanges": { "exchange": [1] }
                     }
                 })),
+                model_graph: None,
                 model_id: None,
                 model_version: None,
             },
@@ -6155,6 +6164,7 @@ mod tests {
                 state_code: Some(100),
                 owner: Some(uid.to_string()),
                 content: Some(json!({ "processDataSet": {} })),
+                model_graph: None,
                 model_id: None,
                 model_version: None,
             },
@@ -7182,6 +7192,47 @@ mod tests {
             .code,
             "ANNUAL_REFERENCE_STALE"
         );
+
+        // Model row with json_tg object and non-object coverage.
+        let rt = require_supabase_rest_runtime(&env, &dir).unwrap();
+        let mut model_tok = tok.clone();
+        let model_page = dataset_read_page(
+            "model",
+            &DatasetQueryParams {
+                id: Some(fid),
+                version: Some("01.00.000"),
+                owner: None,
+                state: None,
+                include_content: true,
+                omit_exact_count: false,
+                limit: 2,
+                offset: 0,
+            },
+            &rt,
+            &MockHttp(RefCell::new(vec![ok_json(
+                json!([
+                    {
+                        "id": fid,
+                        "version": "01.00.000",
+                        "json": { "lifeCycleModelDataSet": {} },
+                        "json_tg": { "submodels": [] }
+                    },
+                    {
+                        "id": fid,
+                        "version": "01.00.000",
+                        "json": { "lifeCycleModelDataSet": {} },
+                        "json_tg": null
+                    }
+                ]),
+                &[("content-range", "0-1/2")],
+            )])),
+            &mut model_tok,
+            false,
+            false,
+        )
+        .unwrap();
+        assert!(model_page.records[0].model_graph.is_some());
+        assert!(model_page.records[1].model_graph.is_none());
 
         let _ = fs::remove_dir_all(&dir);
     }

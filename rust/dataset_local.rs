@@ -1898,6 +1898,41 @@ pub fn run_dataset_command(args: &[String], ctx: &mut DatasetCommandContext<'_>)
                 format!("{dataset_type} {act} completed; remote dataset content was not saved.");
             local.outcome = "content_processed".to_string();
             (local, art, Some(input_path))
+        } else if matches!(act, "create" | "save" | "delete") {
+            let input_path = require_text(parsed.singles.get("input"), "--input")?;
+            let req_val = read_command_input_from(ctx.cwd, &input_path, ctx.stdin)?;
+            let req_obj = req_val.as_object().unwrap();
+            let now_fn = || format_utc_iso8601(SystemTime::now());
+            let mut_res = crate::dataset_write::apply_dataset_write_action(
+                dataset_type,
+                act,
+                req_obj,
+                parsed.flags.contains("dry-run"),
+                parsed.flags.contains("require-identity-verdict"),
+                ctx.cwd,
+                ctx.env,
+                ctx.offline,
+                ctx.tidas_runner,
+                ctx.http_transport,
+                &now_fn,
+            )?;
+            let art = serde_json::to_value(&mut_res).unwrap();
+            (mut_res, art, Some(input_path))
+        } else if dataset_type == "source" && act == "upload-attachments" {
+            let input_path = require_text(parsed.singles.get("input"), "--input")?;
+            let req_val = read_command_input_from(ctx.cwd, &input_path, ctx.stdin)?;
+            let req_obj = req_val.as_object().unwrap();
+            let art = crate::dataset_write::apply_dataset_source_upload_attachments_action(
+                req_obj,
+                &input_path,
+                parsed.flags.contains("dry-run"),
+                ctx.cwd,
+                ctx.env,
+                ctx.offline,
+                ctx.http_transport,
+                &mut local,
+            )?;
+            (local, art, Some(input_path))
         } else {
             return Ok(crate::not_implemented(
                 &format!("dataset {dataset_type} {act}"),
@@ -2011,7 +2046,12 @@ pub fn run_dataset_command(args: &[String], ctx: &mut DatasetCommandContext<'_>)
                         .insert("stdoutProjection".to_string(), json!("artifact_summary"));
                 } else if matches!(
                     act,
-                    "diff" | "patch" | "translations extract" | "translations apply" | "graph"
+                    "diff"
+                        | "patch"
+                        | "translations extract"
+                        | "translations apply"
+                        | "graph"
+                        | "upload-attachments"
                 ) {
                     value.data = artifact_summary(&value.data);
                     value
@@ -2060,8 +2100,14 @@ pub fn run_dataset_command(args: &[String], ctx: &mut DatasetCommandContext<'_>)
                 });
             }
         }
-        let template = if value.status == "partial" {
+        let template = if value.status == "unknown" {
+            "outcome-unknown"
+        } else if value.status == "partial" {
             "partial-result"
+        } else if value.outcome == "preview_completed" {
+            "preview-result"
+        } else if matches!(act, "create" | "save" | "delete") && value.status == "completed" {
+            "operation-completed"
         } else if value.status == "failed" {
             "command-failed"
         } else if matches!(
@@ -2076,6 +2122,7 @@ pub fn run_dataset_command(args: &[String], ctx: &mut DatasetCommandContext<'_>)
                 | "translations extract"
                 | "translations apply"
                 | "graph"
+                | "upload-attachments"
                 | "identity-verdict"
         ) {
             "operation-completed"
@@ -3460,7 +3507,7 @@ mod tests {
         let pf_out = dir.join("pf-out.json");
         let pf_req = json!({
             "target": flow_target,
-            "expectedActor": "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa",
+            "expectedActor": "11111111-1111-4111-8111-111111111111",
             "expectedEnvironment": "https://lca.tiangong.earth",
             "candidates": [{
                 "id": "22222222-2222-4222-8222-222222222222",
@@ -4291,6 +4338,451 @@ mod tests {
                 .contains("PROCESS_FLOW_NAME_EVIDENCE_LOOKUP_FAILED"),
             "fn_fail_res={}",
             fn_fail_res.stdout
+        );
+
+        // Cover dataset_local write wiring (`create` dry-run/live/unknown, `upload-attachments`,
+        // and `PROCESS_FLOW_NAME_ADMISSION_BLOCKED` catch formatting).
+        struct WriteOkRunner;
+        impl crate::tidas_exec::TidasRunner for WriteOkRunner {
+            fn run(
+                &self,
+                _bin: &str,
+                _args: &[String],
+                _cwd: &Path,
+                _env: &BTreeMap<String, String>,
+            ) -> Result<crate::tidas_exec::TidasProcessOutput, AppError> {
+                Err(AppError::cli("UNUSED", "unused", 1))
+            }
+            fn run_with_stdin(
+                &self,
+                _bin: &str,
+                _args: &[String],
+                _cwd: &Path,
+                _env: &BTreeMap<String, String>,
+                stdin: &[u8],
+            ) -> Result<crate::tidas_exec::TidasProcessOutput, AppError> {
+                let req: Value = serde_json::from_slice(stdin).unwrap();
+                let op = req["operation"].as_str().unwrap_or("");
+                let analysis = if op == "process_flow_references" {
+                    json!({
+                        "protocol": "document-analysis.v1",
+                        "operation": "process_flow_references",
+                        "result": {
+                            "complete": false,
+                            "coverage": [],
+                            "validationIssues": [{
+                                "code": "flow_reference_name_mismatch",
+                                "severity": "error",
+                                "path": "processDataSet.exchanges.exchange.0.referenceToFlowDataSet",
+                                "message": "Mismatch"
+                            }]
+                        }
+                    })
+                } else {
+                    json!({
+                        "protocol": "document-analysis.v1",
+                        "operation": "validate_document_bundle",
+                        "results": [{ "schema": { "ok": true, "issues": [] } }]
+                    })
+                };
+                Ok(crate::tidas_exec::TidasProcessOutput {
+                    status: Some(0),
+                    signal: None,
+                    stdout: json!({
+                        "schema_version": "tidas.operation-report.v1",
+                        "command": "validate",
+                        "status": "succeeded",
+                        "exit_class": "success",
+                        "completeness": "complete",
+                        "invocation": {
+                            "schema_version": "tidas.invocation-context.v1",
+                            "input_policy": "explicit-path-or-dash",
+                            "report_destination": "stdout",
+                            "diagnostic_destination": "stderr"
+                        },
+                        "summary": { "analysis": analysis },
+                        "diagnostics": [],
+                        "artifacts": [],
+                        "next_actions": []
+                    })
+                    .to_string(),
+                    stderr: String::new(),
+                })
+            }
+        }
+        let cid = "11111111-1111-4111-8111-111111111111";
+        let contact_doc = json!({
+            "contactDataSet": {
+                "contactInformation": {
+                    "dataSetInformation": {
+                        "common:UUID": cid,
+                        "common:shortName": [{ "@xml:lang": "en", "#text": "C" }],
+                        "common:name": [{ "@xml:lang": "en", "#text": "Contact C" }]
+                    }
+                },
+                "administrativeInformation": {
+                    "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" }
+                }
+            }
+        });
+        let write_env = {
+            let mut e = fake_env.clone();
+            e.insert("HOME".to_string(), dir.to_string_lossy().into_owned());
+            e.insert(
+                "USERPROFILE".to_string(),
+                dir.to_string_lossy().into_owned(),
+            );
+            e
+        };
+        let create_req = json!({
+            "id": cid,
+            "version": "01.00.000",
+            "content": contact_doc,
+            "requestId": "req-dl-1",
+            "expectedActor": "11111111-1111-4111-8111-111111111111",
+            "expectedEnvironment": "http://127.0.0.1:54321"
+        })
+        .to_string();
+        let ok_json_r = |v: Value| {
+            Ok(crate::supabase_http::RawHttpResponse {
+                status: 200,
+                headers: BTreeMap::from([(
+                    "content-type".to_string(),
+                    "application/json".to_string(),
+                )]),
+                body: v.to_string().into_bytes(),
+            })
+        };
+        // 1. Dry-run preview-result
+        let dry_http = RemoteHttp(std::cell::RefCell::new(vec![
+            auth_ok(),
+            auth_ok(),
+            auth_ok(),
+            ok_json_r(json!([])),
+            ok_json_r(json!([])),
+            ok_json_r(json!([])),
+        ]));
+        let mut c1 = std::io::Cursor::new(create_req.as_bytes());
+        let mut ctx1 = DatasetCommandContext {
+            cwd: &dir,
+            env: &write_env,
+            offline: false,
+            is_windows: false,
+            package_root: None,
+            emit_json_stdout: true,
+            stdin: &mut c1,
+            tidas_runner: &WriteOkRunner,
+            model_runner: &SystemModelEngineRunner,
+            http_transport: &dry_http,
+        };
+        let r1 = run_dataset_command(
+            &s(&["contact", "create", "--input", "-", "--dry-run", "--json"]),
+            &mut ctx1,
+        );
+        assert_eq!(r1.exit_code, 0, "r1={}", r1.stdout);
+        // 2. Live create -> operation-completed
+        let live_http = RemoteHttp(std::cell::RefCell::new(vec![
+            auth_ok(),
+            auth_ok(),
+            auth_ok(),
+            ok_json_r(json!([])),
+            ok_json_r(json!([])),
+            ok_json_r(json!([])),
+            auth_ok(),
+            ok_json_r(json!({"ok": true, "id": cid, "version": "01.00.000"})),
+            ok_json_r(json!([{
+                "id": cid, "version": "01.00.000",
+                "user_id": "11111111-1111-4111-8111-111111111111",
+                "state_code": 0, "json": contact_doc
+            }])),
+        ]));
+        let mut c2 = std::io::Cursor::new(create_req.as_bytes());
+        let mut ctx2 = DatasetCommandContext {
+            cwd: &dir,
+            env: &write_env,
+            offline: false,
+            is_windows: false,
+            package_root: None,
+            emit_json_stdout: true,
+            stdin: &mut c2,
+            tidas_runner: &WriteOkRunner,
+            model_runner: &SystemModelEngineRunner,
+            http_transport: &live_http,
+        };
+        assert_eq!(
+            run_dataset_command(
+                &s(&["contact", "create", "--input", "-", "--json"]),
+                &mut ctx2
+            )
+            .exit_code,
+            0
+        );
+        // 3. Unknown outcome -> outcome-unknown
+        let unk_req = json!({
+            "id": cid,
+            "version": "02.00.000",
+            "content": {
+                "contactDataSet": {
+                    "contactInformation": {
+                        "dataSetInformation": {
+                            "common:UUID": cid,
+                            "common:shortName": [{ "@xml:lang": "en", "#text": "C2" }],
+                            "common:name": [{ "@xml:lang": "en", "#text": "Contact C2" }]
+                        }
+                    },
+                    "administrativeInformation": {
+                        "publicationAndOwnership": { "common:dataSetVersion": "02.00.000" }
+                    }
+                }
+            },
+            "requestId": "req-dl-unk",
+            "expectedActor": "11111111-1111-4111-8111-111111111111",
+            "expectedEnvironment": "http://127.0.0.1:54321"
+        })
+        .to_string();
+        let unk_http = RemoteHttp(std::cell::RefCell::new(vec![
+            auth_ok(),
+            auth_ok(),
+            auth_ok(),
+            ok_json_r(json!([])),
+            ok_json_r(json!([])),
+            ok_json_r(json!([])),
+            auth_ok(),
+            Ok(crate::supabase_http::RawHttpResponse {
+                status: 500,
+                headers: BTreeMap::new(),
+                body: b"boom".to_vec(),
+            }),
+            ok_json_r(json!([])),
+        ]));
+        let mut c3 = std::io::Cursor::new(unk_req.as_bytes());
+        let mut ctx3 = DatasetCommandContext {
+            cwd: &dir,
+            env: &write_env,
+            offline: false,
+            is_windows: false,
+            package_root: None,
+            emit_json_stdout: true,
+            stdin: &mut c3,
+            tidas_runner: &WriteOkRunner,
+            model_runner: &SystemModelEngineRunner,
+            http_transport: &unk_http,
+        };
+        assert_eq!(
+            run_dataset_command(
+                &s(&["contact", "create", "--input", "-", "--json"]),
+                &mut ctx3
+            )
+            .exit_code,
+            1
+        );
+        // 4. source upload-attachments --dry-run
+        let att_f = dir.join("doc.pdf");
+        fs::write(&att_f, b"pdf").unwrap();
+        let att_sha = crate::envelope::sha256_hex(b"pdf");
+        let up_req_file = dir.join("up-req.json");
+        fs::write(
+            &up_req_file,
+            json!({
+                "content": {
+                    "sourceDataSet": {
+                        "sourceInformation": {
+                            "dataSetInformation": {
+                                "common:UUID": cid,
+                                "referenceToDigitalFile": { "@uri": "doc.pdf" }
+                            }
+                        },
+                        "administrativeInformation": {
+                            "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" }
+                        }
+                    }
+                },
+                "bucket": "external_docs",
+                "attachments": [{ "name": "doc.pdf", "path": "doc.pdf", "size": 3, "sha256": att_sha }]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let empty_http = RemoteHttp(std::cell::RefCell::new(vec![]));
+        let mut c4 = std::io::Cursor::new(&[][..]);
+        let mut ctx4 = DatasetCommandContext {
+            cwd: &dir,
+            env: &write_env,
+            offline: false,
+            is_windows: false,
+            package_root: None,
+            emit_json_stdout: true,
+            stdin: &mut c4,
+            tidas_runner: &WriteOkRunner,
+            model_runner: &SystemModelEngineRunner,
+            http_transport: &empty_http,
+        };
+        assert_eq!(
+            run_dataset_command(
+                &s(&[
+                    "source",
+                    "upload-attachments",
+                    "--input",
+                    up_req_file.to_str().unwrap(),
+                    "--dry-run",
+                    "--json"
+                ]),
+                &mut ctx4
+            )
+            .exit_code,
+            0
+        );
+        // 5. PROCESS_FLOW_NAME_ADMISSION_BLOCKED catch path in dataset_local
+        let proc_bad_fn = json!({
+            "processDataSet": {
+                "processInformation": {
+                    "dataSetInformation": { "common:UUID": cid }
+                },
+                "administrativeInformation": {
+                    "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" }
+                }
+            }
+        });
+        let proc_bad_req = json!({
+            "id": cid,
+            "version": "01.00.000",
+            "content": proc_bad_fn,
+            "requestId": "req-dl-pfn",
+            "expectedActor": "11111111-1111-4111-8111-111111111111",
+            "expectedEnvironment": "http://127.0.0.1:54321"
+        })
+        .to_string();
+        let pfn_http = RemoteHttp(std::cell::RefCell::new(vec![auth_ok(), auth_ok()]));
+        let mut c5 = std::io::Cursor::new(proc_bad_req.as_bytes());
+        let mut ctx5 = DatasetCommandContext {
+            cwd: &dir,
+            env: &write_env,
+            offline: false,
+            is_windows: false,
+            package_root: None,
+            emit_json_stdout: true,
+            stdin: &mut c5,
+            tidas_runner: &WriteOkRunner,
+            model_runner: &SystemModelEngineRunner,
+            http_transport: &pfn_http,
+        };
+        let pfn_res = run_dataset_command(
+            &s(&["process", "create", "--input", "-", "--dry-run", "--json"]),
+            &mut ctx5,
+        );
+        assert_eq!(pfn_res.exit_code, 1);
+        assert!(
+            pfn_res
+                .stdout
+                .contains("PROCESS_FLOW_NAME_ADMISSION_BLOCKED")
+        );
+        // Cover missing/bad --input on create & upload-attachments, invalid upload-attachments error,
+        // and now_fn via flow create with identityPreflight.
+        for bad_args in [
+            vec!["contact", "create", "--json"],
+            vec!["contact", "create", "--input", "missing.json", "--json"],
+            vec!["source", "upload-attachments", "--json"],
+            vec![
+                "source",
+                "upload-attachments",
+                "--input",
+                "missing.json",
+                "--json",
+            ],
+        ] {
+            let mut c = std::io::Cursor::new(&[][..]);
+            let mut ctx = DatasetCommandContext {
+                cwd: &dir,
+                env: &write_env,
+                offline: false,
+                is_windows: false,
+                package_root: None,
+                emit_json_stdout: true,
+                stdin: &mut c,
+                tidas_runner: &WriteOkRunner,
+                model_runner: &SystemModelEngineRunner,
+                http_transport: &empty_http,
+            };
+            assert_eq!(run_dataset_command(&s(&bad_args), &mut ctx).exit_code, 2);
+        }
+        let mut c_up_bad = std::io::Cursor::new(br#"{"content":{"sourceDataSet":{}}}"#.as_slice());
+        let mut ctx_up_bad = DatasetCommandContext {
+            cwd: &dir,
+            env: &write_env,
+            offline: false,
+            is_windows: false,
+            package_root: None,
+            emit_json_stdout: true,
+            stdin: &mut c_up_bad,
+            tidas_runner: &WriteOkRunner,
+            model_runner: &SystemModelEngineRunner,
+            http_transport: &empty_http,
+        };
+        assert_eq!(
+            run_dataset_command(
+                &s(&["source", "upload-attachments", "--input", "-", "--json"]),
+                &mut ctx_up_bad
+            )
+            .exit_code,
+            2
+        );
+        // Trigger now_fn via flow create with identityPreflight (fails on identity verification, exercising now_fn).
+        let flow_pf_doc = json!({
+            "flowDataSet": {
+                "flowInformation": { "dataSetInformation": { "common:UUID": cid } },
+                "modellingAndValidation": { "LCIMethod": { "typeOfDataSet": "Product flow" } },
+                "administrativeInformation": { "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" } }
+            }
+        });
+        let pf_art = crate::identity::build_identity_preflight(
+            "flow",
+            json!({
+                "target": flow_pf_doc,
+                "expectedActor": "11111111-1111-4111-8111-111111111111",
+                "expectedEnvironment": "http://127.0.0.1:54321",
+                "candidates": [],
+                "searchCoverage": {
+                    "scope": "combined", "queries": ["q"], "returned": 0, "total": 0,
+                    "truncated": false, "candidateBudget": 10, "sufficientForAdmission": false, "unsearchedNote": "n"
+                },
+                "issuedAt": "2026-01-01T00:00:00.000Z",
+                "freshnessWindowSeconds": 60
+            })
+            .as_object()
+            .unwrap(),
+            "2026-01-01T00:00:00.000Z",
+        )
+        .unwrap();
+        let pf_create_req = json!({
+            "id": cid, "version": "01.00.000", "content": flow_pf_doc,
+            "requestId": "req-dl-pf", "expectedActor": "11111111-1111-4111-8111-111111111111",
+            "expectedEnvironment": "http://127.0.0.1:54321", "identityPreflight": pf_art
+        })
+        .to_string();
+        let pf_http = RemoteHttp(std::cell::RefCell::new(vec![auth_ok(), auth_ok()]));
+        let mut c_pf = std::io::Cursor::new(pf_create_req.as_bytes());
+        let mut ctx_pf = DatasetCommandContext {
+            cwd: &dir,
+            env: &write_env,
+            offline: false,
+            is_windows: false,
+            package_root: None,
+            emit_json_stdout: true,
+            stdin: &mut c_pf,
+            tidas_runner: &WriteOkRunner,
+            model_runner: &SystemModelEngineRunner,
+            http_transport: &pf_http,
+        };
+        assert_eq!(
+            run_dataset_command(
+                &s(&["flow", "create", "--input", "-", "--dry-run", "--json"]),
+                &mut ctx_pf
+            )
+            .exit_code,
+            1
+        );
+        assert!(
+            crate::tidas_exec::TidasRunner::run(&WriteOkRunner, "", &[], &dir, &write_env).is_err()
         );
 
         let _ = fs::remove_dir_all(&dir);

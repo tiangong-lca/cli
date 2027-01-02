@@ -877,10 +877,31 @@ fn parse_preflight_type_and_flow_type(
     Ok(("process".to_string(), None))
 }
 
-fn parse_preflight_core(raw: Option<&Value>, label: &str) -> Result<ParsedPreflight, AppError> {
+fn parse_preflight_core(
+    raw: Option<&Value>,
+    is_embedded_binding: bool,
+    label: &str,
+) -> Result<ParsedPreflight, AppError> {
     let obj = require_json_object(raw, label)?;
-    assert_allowed_keys(
-        obj,
+    let allowed: &[&str] = if is_embedded_binding {
+        &[
+            "schemaVersion",
+            "type",
+            "flowType",
+            "targetId",
+            "targetVersion",
+            "targetContentDigest",
+            "expectedActor",
+            "expectedEnvironment",
+            "issuedAt",
+            "expiresAt",
+            "decisionStatus",
+            "candidateSetDigest",
+            "candidates",
+            "searchCoverage",
+            "preflightDigest",
+        ]
+    } else {
         &[
             "schemaVersion",
             "type",
@@ -899,17 +920,18 @@ fn parse_preflight_core(raw: Option<&Value>, label: &str) -> Result<ParsedPrefli
             "preflightDigest",
             "checkedInputsOnly",
             "mutatesData",
-        ],
-        label,
-    )?;
+        ]
+    };
+    assert_allowed_keys(obj, allowed, label)?;
     if obj.get("schemaVersion").and_then(Value::as_str) != Some(IDENTITY_PREFLIGHT_SCHEMA_VERSION) {
         return Err(fail_identity(
             "IDENTITY_INPUT_INVALID",
             format!("{label}.schemaVersion must equal {IDENTITY_PREFLIGHT_SCHEMA_VERSION}."),
         ));
     }
-    if obj.get("checkedInputsOnly") != Some(&Value::Bool(true))
-        || obj.get("mutatesData") != Some(&Value::Bool(false))
+    if !is_embedded_binding
+        && (obj.get("checkedInputsOnly") != Some(&Value::Bool(true))
+            || obj.get("mutatesData") != Some(&Value::Bool(false)))
     {
         return Err(fail_identity(
             "IDENTITY_INPUT_INVALID",
@@ -1044,7 +1066,11 @@ fn parse_reviewer(raw: Option<&Value>, label: &str) -> Result<(Value, i64), AppE
     ))
 }
 
-fn parse_candidate_dispositions(raw: Option<&Value>, label: &str) -> Result<Vec<Value>, AppError> {
+fn parse_candidate_dispositions(
+    raw: Option<&Value>,
+    label: &str,
+    require_sorted: bool,
+) -> Result<Vec<Value>, AppError> {
     let Some(items) = raw.and_then(Value::as_array) else {
         return Err(fail_identity(
             "IDENTITY_INPUT_INVALID",
@@ -1108,7 +1134,18 @@ fn parse_candidate_dispositions(raw: Option<&Value>, label: &str) -> Result<Vec<
         }
         out.push(Value::Object(m));
     }
-    out.sort_by(cmp_id_ver);
+    if require_sorted {
+        for window in out.windows(2) {
+            if cmp_id_ver(&window[0], &window[1]) == std::cmp::Ordering::Greater {
+                return Err(fail_identity(
+                    "IDENTITY_INPUT_INVALID",
+                    format!("{label} must be canonically sorted by (id, version)."),
+                ));
+            }
+        }
+    } else {
+        out.sort_by(cmp_id_ver);
+    }
     Ok(out)
 }
 
@@ -1157,7 +1194,7 @@ pub fn build_identity_verdict(
     )?;
     let now_val = Value::String(now_iso.to_string());
     let (_, now_ms) = strict_iso_utc(Some(&now_val), "now")?;
-    let parsed = parse_preflight_core(request.get("preflight"), "preflight")?;
+    let parsed = parse_preflight_core(request.get("preflight"), false, "preflight")?;
     if parsed.binding["candidateSetDigest"].as_str()
         != Some(parsed.recomputed_candidate_set_digest.as_str())
     {
@@ -1242,66 +1279,14 @@ pub fn build_identity_verdict(
     let dispositions = parse_candidate_dispositions(
         request.get("candidateDispositions"),
         "candidateDispositions",
+        false,
     )?;
     let reused_target = match request.get("reusedTarget") {
         None | Some(Value::Null) => Value::Null,
         Some(raw_reused) => parse_reused_target(raw_reused, "reusedTarget")?,
     };
     let candidates = parsed.binding["candidates"].as_array().unwrap();
-    if candidates.len() != dispositions.len() {
-        return Err(fail_identity(
-            "IDENTITY_VERDICT_CANDIDATE_DRIFT",
-            "candidateDispositions must provide an exact 1-to-1 disposition for every preflight candidate.",
-        ));
-    }
-    for (cand, disp) in candidates.iter().zip(dispositions.iter()) {
-        if cand["id"] != disp["id"] || cand["version"] != disp["version"] {
-            return Err(fail_identity(
-                "IDENTITY_VERDICT_CANDIDATE_DRIFT",
-                "candidateDispositions identities do not match preflight candidates.",
-            ));
-        }
-    }
-    if decision == "distinct" {
-        if !reused_target.is_null() {
-            return Err(fail_identity(
-                "IDENTITY_INPUT_INVALID",
-                "reusedTarget must be omitted or null when decision is distinct.",
-            ));
-        }
-        if dispositions
-            .iter()
-            .any(|d| d["disposition"].as_str() == Some("reuse"))
-        {
-            return Err(fail_identity(
-                "IDENTITY_INPUT_INVALID",
-                "Cannot issue decision=distinct while a candidate disposition is reuse.",
-            ));
-        }
-    } else {
-        if reused_target.is_null() {
-            return Err(fail_identity(
-                "IDENTITY_INPUT_INVALID",
-                "reusedTarget is required when decision is reuse.",
-            ));
-        }
-        let Some(matched_idx) = candidates.iter().position(|c| {
-            c["id"] == reused_target["id"]
-                && c["version"] == reused_target["version"]
-                && c["contentDigest"] == reused_target["contentDigest"]
-        }) else {
-            return Err(fail_identity(
-                "IDENTITY_VERDICT_CANDIDATE_DRIFT",
-                "reusedTarget must match an exact candidate (id, version, contentDigest) from preflight.",
-            ));
-        };
-        if dispositions[matched_idx]["disposition"].as_str() != Some("reuse") {
-            return Err(fail_identity(
-                "IDENTITY_INPUT_INVALID",
-                "The candidate selected as reusedTarget must have disposition reuse.",
-            ));
-        }
-    }
+    assert_dispositions_match_candidates(candidates, &dispositions, decision, &reused_target)?;
     let partial_ack = require_json_text(
         request.get("partialSearchAcknowledgment"),
         "partialSearchAcknowledgment",
@@ -1558,6 +1543,648 @@ pub fn apply_identity_failure_disclosure(value: &mut CommandResult, err: &AppErr
             "checkedInputsOnly": true,
         });
     }
+}
+
+struct ParsedVerdict {
+    artifact: Map<String, Value>,
+    parsed_preflight: ParsedPreflight,
+    reviewed_ms: i64,
+    recomputed_verdict_digest: String,
+}
+
+pub struct ParsedIdentityAdmissionContext {
+    target_info: TargetInfo,
+    preflight: Option<ParsedPreflight>,
+    verdict: Option<ParsedVerdict>,
+    allow_preauthorized_agent_profile: bool,
+    require_identity_verdict: bool,
+}
+
+fn assert_preflight_integrity(parsed: &ParsedPreflight, label: &str) -> Result<(), AppError> {
+    if parsed.binding["candidateSetDigest"].as_str()
+        != Some(parsed.recomputed_candidate_set_digest.as_str())
+    {
+        return Err(fail_identity(
+            "IDENTITY_VERDICT_CANDIDATE_DRIFT",
+            format!("{label}.candidateSetDigest does not match its canonical candidate set."),
+        ));
+    }
+    if parsed.binding["decisionStatus"].as_str() != Some(parsed.recomputed_decision_status)
+        || parsed.binding["preflightDigest"].as_str()
+            != Some(parsed.recomputed_preflight_digest.as_str())
+    {
+        return Err(fail_identity(
+            "IDENTITY_PREFLIGHT_DIGEST_MISMATCH",
+            format!("{label}.preflightDigest or decisionStatus does not match its content."),
+        ));
+    }
+    Ok(())
+}
+
+fn assert_dispositions_match_candidates(
+    candidates: &[Value],
+    dispositions: &[Value],
+    decision: &str,
+    reused_target: &Value,
+) -> Result<(), AppError> {
+    if candidates.len() != dispositions.len() {
+        return Err(fail_identity(
+            "IDENTITY_VERDICT_CANDIDATE_DRIFT",
+            "candidateDispositions must provide an exact 1-to-1 disposition for every preflight candidate.",
+        ));
+    }
+    for (cand, disp) in candidates.iter().zip(dispositions.iter()) {
+        if cand["id"] != disp["id"] || cand["version"] != disp["version"] {
+            return Err(fail_identity(
+                "IDENTITY_VERDICT_CANDIDATE_DRIFT",
+                "candidateDispositions identities do not match preflight candidates.",
+            ));
+        }
+    }
+    if decision == "distinct" {
+        if !reused_target.is_null() {
+            return Err(fail_identity(
+                "IDENTITY_INPUT_INVALID",
+                "reusedTarget must be omitted or null when decision is distinct.",
+            ));
+        }
+        if dispositions
+            .iter()
+            .any(|d| d["disposition"].as_str() == Some("reuse"))
+        {
+            return Err(fail_identity(
+                "IDENTITY_INPUT_INVALID",
+                "Cannot issue decision=distinct while a candidate disposition is reuse.",
+            ));
+        }
+        return Ok(());
+    }
+    if reused_target.is_null() {
+        return Err(fail_identity(
+            "IDENTITY_INPUT_INVALID",
+            "reusedTarget is required when decision is reuse.",
+        ));
+    }
+    let Some(matched_idx) = candidates.iter().position(|c| {
+        c["id"] == reused_target["id"]
+            && c["version"] == reused_target["version"]
+            && c["contentDigest"] == reused_target["contentDigest"]
+    }) else {
+        return Err(fail_identity(
+            "IDENTITY_VERDICT_CANDIDATE_DRIFT",
+            "reusedTarget must match an exact candidate (id, version, contentDigest) from preflight.",
+        ));
+    };
+    if dispositions[matched_idx]["disposition"].as_str() != Some("reuse") {
+        return Err(fail_identity(
+            "IDENTITY_INPUT_INVALID",
+            "The candidate selected as reusedTarget must have disposition reuse.",
+        ));
+    }
+    Ok(())
+}
+
+fn parse_verdict_artifact(raw: Option<&Value>) -> Result<ParsedVerdict, AppError> {
+    let obj = require_json_object(raw, "identityVerdict")?;
+    assert_allowed_keys(
+        obj,
+        &[
+            "schemaVersion",
+            "type",
+            "flowType",
+            "preflight",
+            "decision",
+            "reusedTarget",
+            "reviewer",
+            "provenanceDisclosure",
+            "candidateDispositions",
+            "partialSearchAcknowledgment",
+            "verdictDigest",
+            "authorizesCreate",
+            "mutatesData",
+        ],
+        "identityVerdict",
+    )?;
+    if obj.get("schemaVersion").and_then(Value::as_str) != Some(IDENTITY_VERDICT_SCHEMA_VERSION) {
+        return Err(fail_identity(
+            "IDENTITY_INPUT_INVALID",
+            format!("identityVerdict.schemaVersion must equal {IDENTITY_VERDICT_SCHEMA_VERSION}."),
+        ));
+    }
+    let Some(authorizes_create) = obj.get("authorizesCreate").and_then(Value::as_bool) else {
+        return Err(fail_identity(
+            "IDENTITY_INPUT_INVALID",
+            "identityVerdict must carry mutatesData: false and boolean authorizesCreate.",
+        ));
+    };
+    if obj.get("mutatesData") != Some(&Value::Bool(false)) {
+        return Err(fail_identity(
+            "IDENTITY_INPUT_INVALID",
+            "identityVerdict must carry mutatesData: false and boolean authorizesCreate.",
+        ));
+    }
+    let (dt, ft) = parse_preflight_type_and_flow_type(
+        obj.get("type"),
+        obj.get("flowType"),
+        "identityVerdict",
+    )?;
+    let parsed_preflight =
+        parse_preflight_core(obj.get("preflight"), true, "identityVerdict.preflight")?;
+    let decision = match obj.get("decision").and_then(Value::as_str) {
+        Some(s @ ("distinct" | "reuse")) => s,
+        _ => {
+            return Err(fail_identity(
+                "IDENTITY_INPUT_INVALID",
+                "identityVerdict.decision must be distinct or reuse.",
+            ));
+        }
+    };
+    if authorizes_create != (decision == "distinct") {
+        return Err(fail_identity(
+            "IDENTITY_INPUT_INVALID",
+            "identityVerdict.authorizesCreate must equal (decision === \"distinct\").",
+        ));
+    }
+    let reused_target = match obj.get("reusedTarget") {
+        Some(Value::Null) => Value::Null,
+        Some(raw_reused) => parse_reused_target(raw_reused, "identityVerdict.reusedTarget")?,
+        None => {
+            return Err(fail_identity(
+                "IDENTITY_INPUT_INVALID",
+                "identityVerdict.reusedTarget must be an object.",
+            ));
+        }
+    };
+    let (reviewer, reviewed_ms) = parse_reviewer(obj.get("reviewer"), "identityVerdict.reviewer")?;
+    let expected_disclosure = if reviewer["kind"].as_str() == Some("human") {
+        "human_reviewed"
+    } else {
+        "preauthorized_agent_not_human"
+    };
+    if obj.get("provenanceDisclosure").and_then(Value::as_str) != Some(expected_disclosure) {
+        return Err(fail_identity(
+            "IDENTITY_INPUT_INVALID",
+            format!("identityVerdict.provenanceDisclosure must equal {expected_disclosure}."),
+        ));
+    }
+    let dispositions = parse_candidate_dispositions(
+        obj.get("candidateDispositions"),
+        "identityVerdict.candidateDispositions",
+        true,
+    )?;
+    let partial_ack = require_json_text(
+        obj.get("partialSearchAcknowledgment"),
+        "identityVerdict.partialSearchAcknowledgment",
+    )?;
+    let verdict_digest = exact_sha256(obj.get("verdictDigest"), "identityVerdict.verdictDigest")?;
+
+    let mut body = Map::new();
+    body.insert(
+        "schemaVersion".to_string(),
+        json!(IDENTITY_VERDICT_SCHEMA_VERSION),
+    );
+    body.insert("type".to_string(), json!(dt));
+    body.insert(
+        "flowType".to_string(),
+        match ft {
+            Some(ref s) => json!(s),
+            None => Value::Null,
+        },
+    );
+    body.insert(
+        "preflight".to_string(),
+        Value::Object(parsed_preflight.binding.clone()),
+    );
+    body.insert("decision".to_string(), json!(decision));
+    body.insert("reusedTarget".to_string(), reused_target);
+    body.insert("reviewer".to_string(), reviewer);
+    body.insert(
+        "provenanceDisclosure".to_string(),
+        json!(expected_disclosure),
+    );
+    body.insert(
+        "candidateDispositions".to_string(),
+        Value::Array(dispositions),
+    );
+    body.insert(
+        "partialSearchAcknowledgment".to_string(),
+        json!(partial_ack),
+    );
+    let recomputed_verdict_digest = content_digest(&Value::Object(body.clone()));
+    body.insert("verdictDigest".to_string(), json!(verdict_digest));
+    body.insert("authorizesCreate".to_string(), json!(authorizes_create));
+    body.insert("mutatesData".to_string(), json!(false));
+
+    Ok(ParsedVerdict {
+        artifact: body,
+        parsed_preflight,
+        reviewed_ms,
+        recomputed_verdict_digest,
+    })
+}
+
+pub fn parse_identity_admission_request(
+    dataset_type: &str,
+    action: &str,
+    content: &Value,
+    request: &Map<String, Value>,
+    require_identity_verdict: bool,
+) -> Result<Option<ParsedIdentityAdmissionContext>, AppError> {
+    let has_preflight = request.contains_key("identityPreflight");
+    let has_verdict = request.contains_key("identityVerdict");
+    let has_agent_flag = request.contains_key("allowPreauthorizedAgentProfile");
+    if action != "create" || !matches!(dataset_type, "flow" | "process") {
+        if require_identity_verdict {
+            return Err(fail_identity(
+                "CAPABILITY_UNSUPPORTED",
+                "Identity verdict admission is supported only for dataset flow create and dataset process create.",
+            ));
+        }
+        return Ok(None);
+    }
+    if !require_identity_verdict && !has_preflight && !has_verdict && !has_agent_flag {
+        return Ok(None);
+    }
+    let _ = exact_uuid(request.get("id"), "id")?;
+    let _ = exact_version(request.get("version"), "version")?;
+    let _ = exact_uuid(request.get("expectedActor"), "expectedActor")?;
+    let _ = strict_origin(request.get("expectedEnvironment"), "expectedEnvironment")?;
+
+    let allow_preauthorized_agent_profile = if has_agent_flag {
+        request
+            .get("allowPreauthorizedAgentProfile")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| {
+                fail_identity(
+                    "IDENTITY_INPUT_INVALID",
+                    "allowPreauthorizedAgentProfile must be a boolean.",
+                )
+            })?
+    } else {
+        false
+    };
+
+    let target_info = extract_identity_target_info(dataset_type, Some(content), "content")?;
+    let preflight = if has_preflight {
+        Some(parse_preflight_core(
+            request.get("identityPreflight"),
+            false,
+            "identityPreflight",
+        )?)
+    } else {
+        None
+    };
+    let verdict = if has_verdict {
+        Some(parse_verdict_artifact(request.get("identityVerdict"))?)
+    } else {
+        None
+    };
+    Ok(Some(ParsedIdentityAdmissionContext {
+        target_info,
+        preflight,
+        verdict,
+        allow_preauthorized_agent_profile,
+        require_identity_verdict,
+    }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn assert_preflight_matches_target(
+    preflight: &Map<String, Value>,
+    issued_ms: i64,
+    expires_ms: i64,
+    target_info: &TargetInfo,
+    id: &str,
+    version: &str,
+    actor_id: &str,
+    environment: &str,
+    now_ms: i64,
+) -> Result<(), AppError> {
+    let pf_flow = preflight.get("flowType").and_then(Value::as_str);
+    if preflight.get("type").and_then(Value::as_str) != Some(target_info.dataset_type.as_str())
+        || pf_flow != target_info.flow_type.as_deref()
+    {
+        return Err(fail_identity(
+            "IDENTITY_VERDICT_TYPE_DRIFT",
+            "Identity preflight dataset type or flowType does not match the target dataset.",
+        ));
+    }
+    if preflight.get("targetId").and_then(Value::as_str) != Some(id)
+        || preflight.get("targetVersion").and_then(Value::as_str) != Some(version)
+    {
+        return Err(fail_identity(
+            "IDENTITY_VERDICT_IDENTITY_DRIFT",
+            "Identity preflight target id or version does not match the create request.",
+        ));
+    }
+    if preflight.get("targetContentDigest").and_then(Value::as_str)
+        != Some(target_info.target_content_digest.as_str())
+    {
+        return Err(fail_identity(
+            "IDENTITY_VERDICT_TARGET_DRIFT",
+            "Target dataset content has drifted since identity preflight was captured.",
+        ));
+    }
+    if preflight.get("expectedActor").and_then(Value::as_str) != Some(actor_id)
+        || preflight.get("expectedEnvironment").and_then(Value::as_str) != Some(environment)
+    {
+        return Err(fail_identity(
+            "IDENTITY_VERDICT_CONTEXT_DRIFT",
+            "Current actor or environment does not match the identity preflight binding.",
+        ));
+    }
+    let coverage = &preflight["searchCoverage"];
+    if coverage["sufficientForAdmission"].as_bool() != Some(true) {
+        return Err(fail_identity_details(
+            "IDENTITY_SEARCH_INSUFFICIENT",
+            "Search coverage is insufficient for identity admission; broaden bounded search before creating a new dataset.",
+            json!({
+                "preflightDigest": preflight["preflightDigest"],
+                "searchCoverage": coverage,
+                "partialSearchDisclosed": true,
+                "globalAbsenceProven": false,
+                "checkedInputsOnly": true,
+            }),
+        ));
+    }
+    if now_ms < issued_ms || now_ms > expires_ms {
+        return Err(fail_identity(
+            "IDENTITY_VERDICT_EXPIRED",
+            "Identity preflight is outside its valid [issuedAt, expiresAt] freshness window.",
+        ));
+    }
+    Ok(())
+}
+
+pub fn assert_identity_admission_fresh(
+    parsed: &ParsedIdentityAdmissionContext,
+    now_iso: &str,
+) -> Result<(), AppError> {
+    let now_val = Value::String(now_iso.to_string());
+    let (_, now_ms) = strict_iso_utc(Some(&now_val), "now")?;
+    if let Some(ref verdict) = parsed.verdict {
+        if now_ms < verdict.parsed_preflight.issued_ms
+            || now_ms > verdict.parsed_preflight.expires_ms
+        {
+            return Err(fail_identity(
+                "IDENTITY_VERDICT_EXPIRED",
+                "Identity preflight is outside its valid [issuedAt, expiresAt] freshness window.",
+            ));
+        }
+        if verdict.reviewed_ms < verdict.parsed_preflight.issued_ms || verdict.reviewed_ms > now_ms
+        {
+            return Err(fail_identity(
+                "IDENTITY_VERDICT_EXPIRED",
+                "reviewer.reviewedAt must satisfy issuedAt <= reviewedAt <= now <= expiresAt.",
+            ));
+        }
+        return Ok(());
+    }
+    let pf = parsed.preflight.as_ref().unwrap();
+    if now_ms < pf.issued_ms || now_ms > pf.expires_ms {
+        return Err(fail_identity(
+            "IDENTITY_VERDICT_EXPIRED",
+            "Identity preflight is outside its valid [issuedAt, expiresAt] freshness window.",
+        ));
+    }
+    Ok(())
+}
+
+pub fn verify_identity_admission_for_create(
+    parsed: &ParsedIdentityAdmissionContext,
+    id: &str,
+    version: &str,
+    actor_id: &str,
+    environment: &str,
+    now_iso: &str,
+) -> Result<Value, AppError> {
+    let now_val = Value::String(now_iso.to_string());
+    let (_, now_ms) = strict_iso_utc(Some(&now_val), "now")?;
+    if let Some(ref pf) = parsed.preflight {
+        assert_preflight_integrity(pf, "identityPreflight")?;
+        assert_preflight_matches_target(
+            &pf.binding,
+            pf.issued_ms,
+            pf.expires_ms,
+            &parsed.target_info,
+            id,
+            version,
+            actor_id,
+            environment,
+            now_ms,
+        )?;
+    }
+
+    let Some(ref verdict) = parsed.verdict else {
+        let preflight_details = if let Some(ref pf) = parsed.preflight {
+            json!({
+                "preflightDigest": pf.binding["preflightDigest"],
+                "decisionStatus": pf.binding["decisionStatus"],
+                "candidateCount": pf.binding["candidates"].as_array().unwrap().len(),
+                "searchCoverage": pf.binding["searchCoverage"],
+                "partialSearchDisclosed": true,
+                "globalAbsenceProven": false,
+                "checkedInputsOnly": true,
+            })
+        } else {
+            json!({
+                "searchCoverage": null,
+                "partialSearchDisclosed": true,
+                "globalAbsenceProven": false,
+                "checkedInputsOnly": true,
+            })
+        };
+        if parsed.require_identity_verdict {
+            return Err(fail_identity_details(
+                "IDENTITY_VERDICT_REQUIRED",
+                "An explicit content-bound identityVerdict is required when --require-identity-verdict is enabled.",
+                preflight_details,
+            ));
+        }
+        let Some(ref pf) = parsed.preflight else {
+            return Err(fail_identity_details(
+                "IDENTITY_VERDICT_REQUIRED",
+                "allowPreauthorizedAgentProfile requires an explicit content-bound identityVerdict.",
+                preflight_details,
+            ));
+        };
+        if parsed.allow_preauthorized_agent_profile {
+            return Err(fail_identity_details(
+                "IDENTITY_VERDICT_REQUIRED",
+                "allowPreauthorizedAgentProfile requires an explicit content-bound identityVerdict.",
+                preflight_details,
+            ));
+        }
+        if pf.binding["decisionStatus"].as_str() == Some("manual_review") {
+            return Err(fail_identity_details(
+                "IDENTITY_VERDICT_REQUIRED",
+                "Unreviewed manual_review identity preflight blocks dataset creation; supply a content-bound identityVerdict.",
+                preflight_details,
+            ));
+        }
+        return Ok(json!({
+            "status": "admitted_clear_in_checked_scope",
+            "decision": "clear_in_checked_scope",
+            "type": parsed.target_info.dataset_type,
+            "flowType": parsed.target_info.flow_type,
+            "preflightDigest": pf.binding["preflightDigest"],
+            "verdictDigest": null,
+            "candidateSetDigest": pf.binding["candidateSetDigest"],
+            "candidateCount": 0,
+            "reviewerKind": null,
+            "reviewerId": null,
+            "provenanceDisclosure": "clear_in_checked_scope_no_verdict",
+            "searchCoverage": pf.binding["searchCoverage"],
+            "partialSearchDisclosed": true,
+            "globalAbsenceProven": false,
+            "checkedInputsOnly": true,
+        }));
+    };
+
+    if verdict.artifact["verdictDigest"].as_str()
+        != Some(verdict.recomputed_verdict_digest.as_str())
+    {
+        return Err(fail_identity(
+            "IDENTITY_VERDICT_DIGEST_MISMATCH",
+            "Identity verdict digest does not match its content.",
+        ));
+    }
+    assert_preflight_integrity(&verdict.parsed_preflight, "identityVerdict.preflight")?;
+    if verdict.artifact["type"] != verdict.parsed_preflight.binding["type"]
+        || verdict.artifact["flowType"] != verdict.parsed_preflight.binding["flowType"]
+    {
+        return Err(fail_identity(
+            "IDENTITY_VERDICT_TYPE_DRIFT",
+            "Identity verdict type or flowType does not match its embedded preflight.",
+        ));
+    }
+    assert_preflight_matches_target(
+        &verdict.parsed_preflight.binding,
+        verdict.parsed_preflight.issued_ms,
+        verdict.parsed_preflight.expires_ms,
+        &parsed.target_info,
+        id,
+        version,
+        actor_id,
+        environment,
+        now_ms,
+    )?;
+    if verdict.reviewed_ms < verdict.parsed_preflight.issued_ms || verdict.reviewed_ms > now_ms {
+        return Err(fail_identity(
+            "IDENTITY_VERDICT_EXPIRED",
+            "reviewer.reviewedAt must satisfy issuedAt <= reviewedAt <= now <= expiresAt.",
+        ));
+    }
+    let candidates = verdict.parsed_preflight.binding["candidates"]
+        .as_array()
+        .unwrap();
+    let dispositions = verdict.artifact["candidateDispositions"]
+        .as_array()
+        .unwrap();
+    let decision = verdict.artifact["decision"].as_str().unwrap();
+    assert_dispositions_match_candidates(
+        candidates,
+        dispositions,
+        decision,
+        &verdict.artifact["reusedTarget"],
+    )?;
+    if let Some(ref pf) = parsed.preflight
+        && (pf.binding["candidateSetDigest"]
+            != verdict.parsed_preflight.binding["candidateSetDigest"]
+            || pf.binding["preflightDigest"] != verdict.parsed_preflight.binding["preflightDigest"])
+    {
+        return Err(fail_identity(
+            "IDENTITY_VERDICT_CANDIDATE_DRIFT",
+            "Current identity preflight or candidate set no longer matches the reviewed verdict.",
+        ));
+    }
+    let reviewer = &verdict.artifact["reviewer"];
+    if reviewer["kind"].as_str() != Some("human")
+        && (parsed.target_info.dataset_type != "flow" || !parsed.allow_preauthorized_agent_profile)
+    {
+        return Err(fail_identity(
+            "IDENTITY_VERDICT_HUMAN_REQUIRED",
+            "Human reviewer provenance is required by default; preauthorized_agent requires explicit Product/Waste Flow opt-in.",
+        ));
+    }
+    if decision == "reuse" {
+        let reused = &verdict.artifact["reusedTarget"];
+        let rid = reused["id"].as_str().unwrap();
+        let rver = reused["version"].as_str().unwrap();
+        let rdig = reused["contentDigest"].as_str().unwrap();
+        return Err(fail_identity_details(
+            "IDENTITY_VERDICT_REUSE_REQUIRED",
+            format!(
+                "Identity verdict selected reuse of {rid}@{rver} (digest={rdig}); reuse the existing dataset identity instead of creating a new draft."
+            ),
+            json!({
+                "reusedTarget": reused,
+                "preflightDigest": verdict.parsed_preflight.binding["preflightDigest"],
+                "verdictDigest": verdict.artifact["verdictDigest"],
+                "candidateSetDigest": verdict.parsed_preflight.binding["candidateSetDigest"],
+                "reviewer": reviewer,
+                "provenanceDisclosure": verdict.artifact["provenanceDisclosure"],
+                "searchCoverage": verdict.parsed_preflight.binding["searchCoverage"],
+                "partialSearchDisclosed": true,
+                "globalAbsenceProven": false,
+                "checkedInputsOnly": true,
+                "partialSearchAcknowledgment": verdict.artifact["partialSearchAcknowledgment"],
+            }),
+        ));
+    }
+    let mut summary = Map::new();
+    summary.insert("status".to_string(), json!("admitted"));
+    summary.insert("decision".to_string(), json!("distinct"));
+    summary.insert("type".to_string(), json!(parsed.target_info.dataset_type));
+    summary.insert(
+        "flowType".to_string(),
+        match parsed.target_info.flow_type {
+            Some(ref ft) => json!(ft),
+            None => Value::Null,
+        },
+    );
+    summary.insert(
+        "preflightDigest".to_string(),
+        verdict.parsed_preflight.binding["preflightDigest"].clone(),
+    );
+    summary.insert(
+        "verdictDigest".to_string(),
+        verdict.artifact["verdictDigest"].clone(),
+    );
+    summary.insert(
+        "candidateSetDigest".to_string(),
+        verdict.parsed_preflight.binding["candidateSetDigest"].clone(),
+    );
+    summary.insert("candidateCount".to_string(), json!(candidates.len()));
+    summary.insert("reviewerKind".to_string(), reviewer["kind"].clone());
+    summary.insert("reviewerId".to_string(), reviewer["reviewerId"].clone());
+    summary.insert(
+        "provenanceDisclosure".to_string(),
+        verdict.artifact["provenanceDisclosure"].clone(),
+    );
+    if reviewer["kind"].as_str() == Some("preauthorized_agent") {
+        summary.insert("agentId".to_string(), reviewer["agentId"].clone());
+        summary.insert(
+            "authorizationRef".to_string(),
+            reviewer["authorizationRef"].clone(),
+        );
+        summary.insert(
+            "hostContractPin".to_string(),
+            reviewer["hostContractPin"].clone(),
+        );
+    }
+    summary.insert(
+        "searchCoverage".to_string(),
+        verdict.parsed_preflight.binding["searchCoverage"].clone(),
+    );
+    summary.insert("partialSearchDisclosed".to_string(), json!(true));
+    summary.insert("globalAbsenceProven".to_string(), json!(false));
+    summary.insert("checkedInputsOnly".to_string(), json!(true));
+    summary.insert(
+        "partialSearchAcknowledgment".to_string(),
+        verdict.artifact["partialSearchAcknowledgment"].clone(),
+    );
+    Ok(Value::Object(summary))
 }
 
 #[cfg(test)]
@@ -2090,44 +2717,65 @@ mod tests {
         let mut p = valid_preflight.clone();
         p["schemaVersion"] = json!("bad");
         assert_eq!(
-            parse_preflight_core(Some(&p), "p").err().unwrap().code,
+            parse_preflight_core(Some(&p), false, "p")
+                .err()
+                .unwrap()
+                .code,
             "IDENTITY_INPUT_INVALID"
         );
         let mut p = valid_preflight.clone();
         p["mutatesData"] = json!(true);
         assert_eq!(
-            parse_preflight_core(Some(&p), "p").err().unwrap().code,
+            parse_preflight_core(Some(&p), false, "p")
+                .err()
+                .unwrap()
+                .code,
             "IDENTITY_INPUT_INVALID"
         );
         let mut p = valid_preflight.clone();
         p["type"] = json!("source");
         assert_eq!(
-            parse_preflight_core(Some(&p), "p").err().unwrap().code,
+            parse_preflight_core(Some(&p), false, "p")
+                .err()
+                .unwrap()
+                .code,
             "IDENTITY_INPUT_INVALID"
         );
         let mut p = valid_preflight.clone();
         p["flowType"] = json!("Elementary flow");
         assert_eq!(
-            parse_preflight_core(Some(&p), "p").err().unwrap().code,
+            parse_preflight_core(Some(&p), false, "p")
+                .err()
+                .unwrap()
+                .code,
             "IDENTITY_ADMISSION_TYPE_EXCLUDED"
         );
         let mut p = valid_preflight.clone();
         p["flowType"] = json!("Other");
         assert_eq!(
-            parse_preflight_core(Some(&p), "p").err().unwrap().code,
+            parse_preflight_core(Some(&p), false, "p")
+                .err()
+                .unwrap()
+                .code,
             "IDENTITY_ADMISSION_TYPE_UNSUPPORTED"
         );
         let mut p = valid_preflight.clone();
         p["type"] = json!("process");
         p["flowType"] = json!("Product flow");
         assert_eq!(
-            parse_preflight_core(Some(&p), "p").err().unwrap().code,
+            parse_preflight_core(Some(&p), false, "p")
+                .err()
+                .unwrap()
+                .code,
             "IDENTITY_INPUT_INVALID"
         );
         let mut p = valid_preflight.clone();
         p["decisionStatus"] = json!("bad");
         assert_eq!(
-            parse_preflight_core(Some(&p), "p").err().unwrap().code,
+            parse_preflight_core(Some(&p), false, "p")
+                .err()
+                .unwrap()
+                .code,
             "IDENTITY_INPUT_INVALID"
         );
 
@@ -2420,10 +3068,10 @@ mod tests {
         }
 
         // Preflight core propagation sites.
-        assert!(parse_preflight_core(Some(&json!(1)), "p").is_err());
+        assert!(parse_preflight_core(Some(&json!(1)), false, "p").is_err());
         let mut p_extra = valid_preflight.clone();
         p_extra["extra"] = json!(1);
-        assert!(parse_preflight_core(Some(&p_extra), "p").is_err());
+        assert!(parse_preflight_core(Some(&p_extra), false, "p").is_err());
         for (k, val) in [
             ("targetId", json!("bad")),
             ("targetVersion", json!("bad")),
@@ -2439,11 +3087,11 @@ mod tests {
         ] {
             let mut p = valid_preflight.clone();
             p[k] = val;
-            assert!(parse_preflight_core(Some(&p), "p").is_err());
+            assert!(parse_preflight_core(Some(&p), false, "p").is_err());
         }
         let mut p_win = valid_preflight.clone();
         p_win["expiresAt"] = p_win["issuedAt"].clone();
-        assert!(parse_preflight_core(Some(&p_win), "p").is_err());
+        assert!(parse_preflight_core(Some(&p_win), false, "p").is_err());
 
         // Reviewer / dispositions / reusedTarget / verdict propagation sites.
         assert!(
@@ -2499,5 +3147,942 @@ mod tests {
         }
         assert_eq!(safe_int(Some(&json!(i64::MIN))), None);
         assert_eq!(safe_int(Some(&json!(i64::MAX))), None);
+
+        // Cover parse_identity_admission_request, parse_verdict_artifact,
+        // assert_identity_admission_fresh, and verify_identity_admission_for_create.
+        const ENV_ORIGIN: &str = ENV_URL;
+        let sample_flow = |id: &str, ver: &str, ft: &str, label: &str| {
+            let mut d = flow_doc(id, ver, ft);
+            d["flowDataSet"]["flowInformation"]["dataSetInformation"]["name"] =
+                json!({ "baseName": [{ "@xml:lang": "en", "#text": label }] });
+            d
+        };
+        let sample_process = |id: &str, ver: &str, _label: &str| process_doc(id, ver);
+        let tgt_flow = sample_flow(TARGET_ID, "01.00.000", "Product flow", "Copper");
+        let empty_req = Map::new();
+        assert!(
+            parse_identity_admission_request("contact", "create", &tgt_flow, &empty_req, false)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            parse_identity_admission_request("contact", "create", &tgt_flow, &empty_req, true)
+                .err()
+                .unwrap()
+                .code,
+            "CAPABILITY_UNSUPPORTED"
+        );
+        assert!(
+            parse_identity_admission_request("flow", "create", &tgt_flow, &empty_req, false)
+                .unwrap()
+                .is_none()
+        );
+        let base_create_req = |extra: Value| -> Map<String, Value> {
+            let mut m = json!({
+                "id": TARGET_ID,
+                "version": "01.00.000",
+                "expectedActor": ACTOR,
+                "expectedEnvironment": ENV_ORIGIN,
+            })
+            .as_object()
+            .unwrap()
+            .clone();
+            for (k, v) in extra.as_object().unwrap() {
+                m.insert(k.clone(), v.clone());
+            }
+            m
+        };
+        // Non-boolean allowPreauthorizedAgentProfile + missing id/version/actor/env errors
+        for bad_req in [
+            json!({ "allowPreauthorizedAgentProfile": "yes", "id": TARGET_ID, "version": "01.00.000", "expectedActor": ACTOR, "expectedEnvironment": ENV_ORIGIN }),
+            json!({ "allowPreauthorizedAgentProfile": true, "id": "bad", "version": "01.00.000", "expectedActor": ACTOR, "expectedEnvironment": ENV_ORIGIN }),
+            json!({ "allowPreauthorizedAgentProfile": true, "id": TARGET_ID, "version": "bad", "expectedActor": ACTOR, "expectedEnvironment": ENV_ORIGIN }),
+            json!({ "allowPreauthorizedAgentProfile": true, "id": TARGET_ID, "version": "01.00.000", "expectedActor": "bad", "expectedEnvironment": ENV_ORIGIN }),
+            json!({ "allowPreauthorizedAgentProfile": true, "id": TARGET_ID, "version": "01.00.000", "expectedActor": ACTOR, "expectedEnvironment": "bad" }),
+        ] {
+            assert!(
+                parse_identity_admission_request(
+                    "flow",
+                    "create",
+                    &tgt_flow,
+                    bad_req.as_object().unwrap(),
+                    false
+                )
+                .is_err()
+            );
+        }
+        // Build clean clear_in_checked_scope preflight + manual_review preflight + distinct/reuse/agent verdicts.
+        let clear_pf = build_identity_preflight(
+            "flow",
+            json!({
+                "target": tgt_flow,
+                "expectedActor": ACTOR,
+                "expectedEnvironment": ENV_ORIGIN,
+                "candidates": [],
+                "searchCoverage": coverage(0, json!(0), false, true),
+                "issuedAt": NOW,
+                "freshnessWindowSeconds": 600
+            })
+            .as_object()
+            .unwrap(),
+            NOW,
+        )
+        .unwrap();
+        let manual_pf = build_identity_preflight(
+            "flow",
+            json!({
+                "target": tgt_flow,
+                "expectedActor": ACTOR,
+                "expectedEnvironment": ENV_ORIGIN,
+                "candidates": [{
+                    "id": CAND_A,
+                    "version": "01.00.000",
+                    "stateCode": 100,
+                    "summary": "A",
+                    "content": sample_flow(CAND_A, "01.00.000", "Product flow", "Other")
+                }],
+                "searchCoverage": coverage(1, json!(1), false, true),
+                "issuedAt": NOW,
+                "freshnessWindowSeconds": 600
+            })
+            .as_object()
+            .unwrap(),
+            NOW,
+        )
+        .unwrap();
+        let cand_digest = manual_pf["candidates"][0]["contentDigest"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let distinct_verdict = build_identity_verdict(
+            "flow",
+            json!({
+                "preflight": manual_pf,
+                "decision": "distinct",
+                "reviewer": { "kind": "human", "reviewerId": "u1", "reviewedAt": NOW },
+                "candidateDispositions": [{ "id": CAND_A, "version": "01.00.000", "disposition": "distinct", "reason": "diff" }],
+                "partialSearchAcknowledgment": "ack"
+            })
+            .as_object()
+            .unwrap(),
+            NOW,
+        )
+        .unwrap();
+        let reuse_verdict = build_identity_verdict(
+            "flow",
+            json!({
+                "preflight": manual_pf,
+                "decision": "reuse",
+                "reusedTarget": { "id": CAND_A, "version": "01.00.000", "contentDigest": cand_digest },
+                "reviewer": { "kind": "human", "reviewerId": "u1", "reviewedAt": NOW },
+                "candidateDispositions": [{ "id": CAND_A, "version": "01.00.000", "disposition": "reuse", "reason": "same" }],
+                "partialSearchAcknowledgment": "ack"
+            })
+            .as_object()
+            .unwrap(),
+            NOW,
+        )
+        .unwrap();
+        let agent_verdict = build_identity_verdict(
+            "flow",
+            json!({
+                "preflight": manual_pf,
+                "decision": "distinct",
+                "allowPreauthorizedAgentProfile": true,
+                "reviewer": {
+                    "kind": "preauthorized_agent",
+                    "reviewerId": "agent-rev",
+                    "reviewedAt": NOW,
+                    "agentId": "a1",
+                    "authorizationRef": "auth1",
+                    "hostContractPin": "pin1"
+                },
+                "candidateDispositions": [{ "id": CAND_A, "version": "01.00.000", "disposition": "distinct", "reason": "diff" }],
+                "partialSearchAcknowledgment": "ack"
+            })
+            .as_object()
+            .unwrap(),
+            NOW,
+        )
+        .unwrap();
+
+        // 1. Clear preflight without verdict -> admitted_clear_in_checked_scope + freshness check
+        let ctx_clear = parse_identity_admission_request(
+            "flow",
+            "create",
+            &tgt_flow,
+            &base_create_req(json!({ "identityPreflight": clear_pf })),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        let adm_clear = verify_identity_admission_for_create(
+            &ctx_clear,
+            TARGET_ID,
+            "01.00.000",
+            ACTOR,
+            ENV_ORIGIN,
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(
+            adm_clear["status"],
+            json!("admitted_clear_in_checked_scope")
+        );
+        assert!(assert_identity_admission_fresh(&ctx_clear, NOW).is_ok());
+        assert_eq!(
+            assert_identity_admission_fresh(&ctx_clear, "2027-01-01T00:00:00.000Z")
+                .unwrap_err()
+                .code,
+            "IDENTITY_VERDICT_EXPIRED"
+        );
+        assert!(assert_identity_admission_fresh(&ctx_clear, "bad").is_err());
+
+        // 2. Verdict-less failures: require_identity_verdict, allowPreauthorizedAgentProfile (with & without preflight), manual_review
+        let ctx_req_no_pf = parse_identity_admission_request(
+            "flow",
+            "create",
+            &tgt_flow,
+            &base_create_req(json!({})),
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            verify_identity_admission_for_create(
+                &ctx_req_no_pf,
+                TARGET_ID,
+                "01.00.000",
+                ACTOR,
+                ENV_ORIGIN,
+                NOW
+            )
+            .unwrap_err()
+            .code,
+            "IDENTITY_VERDICT_REQUIRED"
+        );
+        let ctx_agent_no_pf = parse_identity_admission_request(
+            "flow",
+            "create",
+            &tgt_flow,
+            &base_create_req(json!({ "allowPreauthorizedAgentProfile": true })),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            verify_identity_admission_for_create(
+                &ctx_agent_no_pf,
+                TARGET_ID,
+                "01.00.000",
+                ACTOR,
+                ENV_ORIGIN,
+                NOW
+            )
+            .unwrap_err()
+            .code,
+            "IDENTITY_VERDICT_REQUIRED"
+        );
+        let ctx_agent_pf = parse_identity_admission_request(
+            "flow",
+            "create",
+            &tgt_flow,
+            &base_create_req(
+                json!({ "identityPreflight": clear_pf, "allowPreauthorizedAgentProfile": true }),
+            ),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            verify_identity_admission_for_create(
+                &ctx_agent_pf,
+                TARGET_ID,
+                "01.00.000",
+                ACTOR,
+                ENV_ORIGIN,
+                NOW
+            )
+            .unwrap_err()
+            .code,
+            "IDENTITY_VERDICT_REQUIRED"
+        );
+        let ctx_manual = parse_identity_admission_request(
+            "flow",
+            "create",
+            &tgt_flow,
+            &base_create_req(json!({ "identityPreflight": manual_pf })),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            verify_identity_admission_for_create(
+                &ctx_manual,
+                TARGET_ID,
+                "01.00.000",
+                ACTOR,
+                ENV_ORIGIN,
+                NOW
+            )
+            .unwrap_err()
+            .code,
+            "IDENTITY_VERDICT_REQUIRED"
+        );
+
+        // 3. Valid distinct verdict (human & agent), reuse verdict, freshness checks
+        let ctx_distinct = parse_identity_admission_request(
+            "flow",
+            "create",
+            &tgt_flow,
+            &base_create_req(
+                json!({ "identityPreflight": manual_pf, "identityVerdict": distinct_verdict }),
+            ),
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        let adm_d = verify_identity_admission_for_create(
+            &ctx_distinct,
+            TARGET_ID,
+            "01.00.000",
+            ACTOR,
+            ENV_ORIGIN,
+            NOW,
+        )
+        .unwrap();
+        assert_eq!(adm_d["status"], json!("admitted"));
+        assert!(assert_identity_admission_fresh(&ctx_distinct, NOW).is_ok());
+        assert_eq!(
+            assert_identity_admission_fresh(&ctx_distinct, "2027-01-01T00:00:00.000Z")
+                .unwrap_err()
+                .code,
+            "IDENTITY_VERDICT_EXPIRED"
+        );
+        assert_eq!(
+            assert_identity_admission_fresh(&ctx_distinct, "2026-04-01T11:00:00.000Z")
+                .unwrap_err()
+                .code,
+            "IDENTITY_VERDICT_EXPIRED"
+        );
+        let ctx_agent_ok = parse_identity_admission_request(
+            "flow",
+            "create",
+            &tgt_flow,
+            &base_create_req(
+                json!({ "identityVerdict": agent_verdict, "allowPreauthorizedAgentProfile": true }),
+            ),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            verify_identity_admission_for_create(
+                &ctx_agent_ok,
+                TARGET_ID,
+                "01.00.000",
+                ACTOR,
+                ENV_ORIGIN,
+                NOW
+            )
+            .is_ok()
+        );
+        let ctx_agent_denied = parse_identity_admission_request(
+            "flow",
+            "create",
+            &tgt_flow,
+            &base_create_req(json!({ "identityVerdict": agent_verdict })),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            verify_identity_admission_for_create(
+                &ctx_agent_denied,
+                TARGET_ID,
+                "01.00.000",
+                ACTOR,
+                ENV_ORIGIN,
+                NOW
+            )
+            .unwrap_err()
+            .code,
+            "IDENTITY_VERDICT_HUMAN_REQUIRED"
+        );
+        let ctx_reuse = parse_identity_admission_request(
+            "flow",
+            "create",
+            &tgt_flow,
+            &base_create_req(json!({ "identityVerdict": reuse_verdict })),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            verify_identity_admission_for_create(
+                &ctx_reuse,
+                TARGET_ID,
+                "01.00.000",
+                ACTOR,
+                ENV_ORIGIN,
+                NOW
+            )
+            .unwrap_err()
+            .code,
+            "IDENTITY_VERDICT_REUSE_REQUIRED"
+        );
+
+        // 4. Process distinct verdict (covers flowType: None path in summary)
+        let tgt_proc = sample_process(TARGET_ID, "01.00.000", "Proc");
+        let proc_pf = build_identity_preflight(
+            "process",
+            json!({
+                "target": tgt_proc,
+                "expectedActor": ACTOR,
+                "expectedEnvironment": ENV_ORIGIN,
+                "candidates": [],
+                "searchCoverage": coverage(0, json!(0), false, true),
+                "issuedAt": NOW,
+                "freshnessWindowSeconds": 600
+            })
+            .as_object()
+            .unwrap(),
+            NOW,
+        )
+        .unwrap();
+        let proc_vd = build_identity_verdict(
+            "process",
+            json!({
+                "preflight": proc_pf,
+                "decision": "distinct",
+                "reviewer": { "kind": "human", "reviewerId": "u1", "reviewedAt": NOW },
+                "candidateDispositions": [],
+                "partialSearchAcknowledgment": "ack"
+            })
+            .as_object()
+            .unwrap(),
+            NOW,
+        )
+        .unwrap();
+        let ctx_proc = parse_identity_admission_request(
+            "process",
+            "create",
+            &tgt_proc,
+            &base_create_req(json!({ "identityVerdict": proc_vd })),
+            true,
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            verify_identity_admission_for_create(
+                &ctx_proc,
+                TARGET_ID,
+                "01.00.000",
+                ACTOR,
+                ENV_ORIGIN,
+                NOW
+            )
+            .is_ok()
+        );
+
+        // 5. Drift, digest mismatch, insufficient search, expired, reviewedAt out of window,
+        //    and parse_verdict_artifact validation guards.
+        assert_eq!(
+            verify_identity_admission_for_create(
+                &ctx_distinct,
+                CAND_A,
+                "01.00.000",
+                ACTOR,
+                ENV_ORIGIN,
+                NOW
+            )
+            .unwrap_err()
+            .code,
+            "IDENTITY_VERDICT_IDENTITY_DRIFT"
+        );
+        assert_eq!(
+            verify_identity_admission_for_create(
+                &ctx_distinct,
+                TARGET_ID,
+                "01.00.000",
+                CAND_A,
+                ENV_ORIGIN,
+                NOW
+            )
+            .unwrap_err()
+            .code,
+            "IDENTITY_VERDICT_CONTEXT_DRIFT"
+        );
+        assert_eq!(
+            verify_identity_admission_for_create(
+                &ctx_distinct,
+                TARGET_ID,
+                "01.00.000",
+                ACTOR,
+                ENV_ORIGIN,
+                "2027-01-01T00:00:00.000Z"
+            )
+            .unwrap_err()
+            .code,
+            "IDENTITY_VERDICT_EXPIRED"
+        );
+        let ctx_target_drift = parse_identity_admission_request(
+            "flow",
+            "create",
+            &sample_flow(TARGET_ID, "01.00.000", "Product flow", "Changed"),
+            &base_create_req(json!({ "identityVerdict": distinct_verdict })),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            verify_identity_admission_for_create(
+                &ctx_target_drift,
+                TARGET_ID,
+                "01.00.000",
+                ACTOR,
+                ENV_ORIGIN,
+                NOW
+            )
+            .unwrap_err()
+            .code,
+            "IDENTITY_VERDICT_TARGET_DRIFT"
+        );
+        let ctx_type_drift = parse_identity_admission_request(
+            "process",
+            "create",
+            &tgt_proc,
+            &base_create_req(json!({ "identityVerdict": distinct_verdict })),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            verify_identity_admission_for_create(
+                &ctx_type_drift,
+                TARGET_ID,
+                "01.00.000",
+                ACTOR,
+                ENV_ORIGIN,
+                NOW
+            )
+            .unwrap_err()
+            .code,
+            "IDENTITY_VERDICT_TYPE_DRIFT"
+        );
+        let ctx_cand_drift = parse_identity_admission_request(
+            "flow",
+            "create",
+            &tgt_flow,
+            &base_create_req(
+                json!({ "identityPreflight": clear_pf, "identityVerdict": distinct_verdict }),
+            ),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            verify_identity_admission_for_create(
+                &ctx_cand_drift,
+                TARGET_ID,
+                "01.00.000",
+                ACTOR,
+                ENV_ORIGIN,
+                NOW
+            )
+            .unwrap_err()
+            .code,
+            "IDENTITY_VERDICT_CANDIDATE_DRIFT"
+        );
+        // Tampered verdictDigest, preflightDigest, candidateSetDigest, insufficient search, type mismatch, reviewedAt future
+        let mut bad_vd = distinct_verdict.clone();
+        bad_vd["verdictDigest"] = json!("0".repeat(64));
+        let ctx_bvd = parse_identity_admission_request(
+            "flow",
+            "create",
+            &tgt_flow,
+            &base_create_req(json!({ "identityVerdict": bad_vd })),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            verify_identity_admission_for_create(
+                &ctx_bvd,
+                TARGET_ID,
+                "01.00.000",
+                ACTOR,
+                ENV_ORIGIN,
+                NOW
+            )
+            .unwrap_err()
+            .code,
+            "IDENTITY_VERDICT_DIGEST_MISMATCH"
+        );
+        let mut bad_pf = clear_pf.clone();
+        bad_pf["preflightDigest"] = json!("0".repeat(64));
+        let ctx_bpf = parse_identity_admission_request(
+            "flow",
+            "create",
+            &tgt_flow,
+            &base_create_req(json!({ "identityPreflight": bad_pf })),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            verify_identity_admission_for_create(
+                &ctx_bpf,
+                TARGET_ID,
+                "01.00.000",
+                ACTOR,
+                ENV_ORIGIN,
+                NOW
+            )
+            .unwrap_err()
+            .code,
+            "IDENTITY_PREFLIGHT_DIGEST_MISMATCH"
+        );
+        let mut bad_pf_cs = clear_pf.clone();
+        bad_pf_cs["candidateSetDigest"] = json!("0".repeat(64));
+        let ctx_bcs = parse_identity_admission_request(
+            "flow",
+            "create",
+            &tgt_flow,
+            &base_create_req(json!({ "identityPreflight": bad_pf_cs })),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            verify_identity_admission_for_create(
+                &ctx_bcs,
+                TARGET_ID,
+                "01.00.000",
+                ACTOR,
+                ENV_ORIGIN,
+                NOW
+            )
+            .unwrap_err()
+            .code,
+            "IDENTITY_VERDICT_CANDIDATE_DRIFT"
+        );
+        let insuf_pf = build_identity_preflight(
+            "flow",
+            json!({
+                "target": tgt_flow,
+                "expectedActor": ACTOR,
+                "expectedEnvironment": ENV_ORIGIN,
+                "candidates": [],
+                "searchCoverage": coverage(0, json!(0), false, false),
+                "issuedAt": NOW,
+                "freshnessWindowSeconds": 600
+            })
+            .as_object()
+            .unwrap(),
+            NOW,
+        )
+        .unwrap();
+        let ctx_insuf = parse_identity_admission_request(
+            "flow",
+            "create",
+            &tgt_flow,
+            &base_create_req(json!({ "identityPreflight": insuf_pf })),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            verify_identity_admission_for_create(
+                &ctx_insuf,
+                TARGET_ID,
+                "01.00.000",
+                ACTOR,
+                ENV_ORIGIN,
+                NOW
+            )
+            .unwrap_err()
+            .code,
+            "IDENTITY_SEARCH_INSUFFICIENT"
+        );
+        // Embedded verdict type mismatch + reviewedAt > now
+        let mut embedded_clear = clear_pf.as_object().unwrap().clone();
+        embedded_clear.shift_remove("checkedInputsOnly");
+        embedded_clear.shift_remove("mutatesData");
+        let mut mtype_vd = proc_vd.clone();
+        mtype_vd["preflight"] = Value::Object(embedded_clear);
+        let mut mtype_body = mtype_vd.as_object().unwrap().clone();
+        mtype_body.shift_remove("verdictDigest");
+        mtype_body.shift_remove("authorizesCreate");
+        mtype_body.shift_remove("mutatesData");
+        mtype_vd["verdictDigest"] = json!(content_digest(&Value::Object(mtype_body)));
+        let ctx_mtype = parse_identity_admission_request(
+            "process",
+            "create",
+            &tgt_proc,
+            &base_create_req(json!({ "identityVerdict": mtype_vd })),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            verify_identity_admission_for_create(
+                &ctx_mtype,
+                TARGET_ID,
+                "01.00.000",
+                ACTOR,
+                ENV_ORIGIN,
+                NOW
+            )
+            .unwrap_err()
+            .code,
+            "IDENTITY_VERDICT_TYPE_DRIFT"
+        );
+        let fut_vd = build_identity_verdict(
+            "flow",
+            json!({
+                "preflight": manual_pf,
+                "decision": "distinct",
+                "reviewer": { "kind": "human", "reviewerId": "u1", "reviewedAt": "2026-04-01T12:05:00.000Z" },
+                "candidateDispositions": [{ "id": CAND_A, "version": "01.00.000", "disposition": "distinct", "reason": "diff" }],
+                "partialSearchAcknowledgment": "ack"
+            })
+            .as_object()
+            .unwrap(),
+            "2026-04-01T12:05:00.000Z",
+        )
+        .unwrap();
+        let ctx_fut = parse_identity_admission_request(
+            "flow",
+            "create",
+            &tgt_flow,
+            &base_create_req(json!({ "identityVerdict": fut_vd })),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            verify_identity_admission_for_create(
+                &ctx_fut,
+                TARGET_ID,
+                "01.00.000",
+                ACTOR,
+                ENV_ORIGIN,
+                NOW
+            )
+            .unwrap_err()
+            .code,
+            "IDENTITY_VERDICT_EXPIRED"
+        );
+        assert_eq!(
+            assert_identity_admission_fresh(&ctx_fut, NOW)
+                .unwrap_err()
+                .code,
+            "IDENTITY_VERDICT_EXPIRED"
+        );
+        // parse_verdict_artifact error branches + unsorted dispositions when require_sorted=true + embedded preflight check
+        for bad_v in [
+            json!(1),
+            {
+                let mut x = distinct_verdict.clone();
+                x["extra"] = json!(1);
+                x
+            },
+            {
+                let mut x = distinct_verdict.clone();
+                x["schemaVersion"] = json!("bad");
+                x
+            },
+            {
+                let mut x = distinct_verdict.clone();
+                x["authorizesCreate"] = json!("yes");
+                x
+            },
+            {
+                let mut x = distinct_verdict.clone();
+                x["mutatesData"] = json!(true);
+                x
+            },
+            {
+                let mut x = distinct_verdict.clone();
+                x["type"] = json!("contact");
+                x
+            },
+            {
+                let mut x = distinct_verdict.clone();
+                x["preflight"] = json!(1);
+                x
+            },
+            {
+                let mut x = distinct_verdict.clone();
+                x["decision"] = json!("other");
+                x
+            },
+            {
+                let mut x = distinct_verdict.clone();
+                x["authorizesCreate"] = json!(false);
+                x
+            },
+            {
+                let mut x = distinct_verdict.clone();
+                x.as_object_mut().unwrap().shift_remove("reusedTarget");
+                x
+            },
+            {
+                let mut x = distinct_verdict.clone();
+                x["reusedTarget"] = json!(1);
+                x
+            },
+            {
+                let mut x = distinct_verdict.clone();
+                x["reviewer"] = json!(1);
+                x
+            },
+            {
+                let mut x = distinct_verdict.clone();
+                x["provenanceDisclosure"] = json!("wrong");
+                x
+            },
+            {
+                let mut x = distinct_verdict.clone();
+                x["candidateDispositions"] = json!(1);
+                x
+            },
+            {
+                let mut x = distinct_verdict.clone();
+                x["partialSearchAcknowledgment"] = json!("");
+                x
+            },
+            {
+                let mut x = distinct_verdict.clone();
+                x["verdictDigest"] = json!("short");
+                x
+            },
+            {
+                let mut x = distinct_verdict.clone();
+                x["candidateDispositions"] = json!([
+                    { "id": CAND_B, "version": "01.00.000", "disposition": "distinct", "reason": "b" },
+                    { "id": CAND_A, "version": "01.00.000", "disposition": "distinct", "reason": "a" }
+                ]);
+                x
+            },
+            {
+                let mut x = distinct_verdict.clone();
+                x["preflight"]["mutatesData"] = json!(false);
+                x
+            },
+        ] {
+            assert!(parse_verdict_artifact(Some(&bad_v)).is_err());
+        }
+        assert!(parse_verdict_artifact(Some(&distinct_verdict)).is_ok());
+        assert!(
+            verify_identity_admission_for_create(
+                &ctx_distinct,
+                TARGET_ID,
+                "01.00.000",
+                ACTOR,
+                ENV_ORIGIN,
+                "bad-now"
+            )
+            .is_err()
+        );
+        // Cover parse_identity_admission_request error propagation on bad target/preflight/verdict,
+        // sorted 2-item dispositions with require_sorted=true, embedded preflight integrity mismatch,
+        // and dispositions mismatch inside verify_identity_admission_for_create.
+        assert!(
+            parse_identity_admission_request(
+                "flow",
+                "create",
+                &json!({}),
+                &base_create_req(json!({})),
+                true,
+            )
+            .is_err()
+        );
+        assert!(
+            parse_identity_admission_request(
+                "flow",
+                "create",
+                &tgt_flow,
+                &base_create_req(json!({ "identityPreflight": 1 })),
+                false,
+            )
+            .is_err()
+        );
+        assert!(
+            parse_identity_admission_request(
+                "flow",
+                "create",
+                &tgt_flow,
+                &base_create_req(json!({ "identityVerdict": 1 })),
+                false,
+            )
+            .is_err()
+        );
+        let two_sorted_disp = json!([
+            { "id": CAND_A, "version": "01.00.000", "disposition": "distinct", "reason": "a" },
+            { "id": CAND_B, "version": "01.00.000", "disposition": "distinct", "reason": "b" }
+        ]);
+        assert!(parse_candidate_dispositions(Some(&two_sorted_disp), "d", true).is_ok());
+        // Embedded preflight digest mismatch inside verdict (with valid outer verdictDigest)
+        let mut bad_emb_vd = distinct_verdict.clone();
+        bad_emb_vd["preflight"]["preflightDigest"] = json!("0".repeat(64));
+        let mut emb_body = bad_emb_vd.as_object().unwrap().clone();
+        emb_body.shift_remove("verdictDigest");
+        emb_body.shift_remove("authorizesCreate");
+        emb_body.shift_remove("mutatesData");
+        bad_emb_vd["verdictDigest"] = json!(content_digest(&Value::Object(emb_body)));
+        let ctx_bad_emb = parse_identity_admission_request(
+            "flow",
+            "create",
+            &tgt_flow,
+            &base_create_req(json!({ "identityVerdict": bad_emb_vd })),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            verify_identity_admission_for_create(
+                &ctx_bad_emb,
+                TARGET_ID,
+                "01.00.000",
+                ACTOR,
+                ENV_ORIGIN,
+                NOW
+            )
+            .unwrap_err()
+            .code,
+            "IDENTITY_PREFLIGHT_DIGEST_MISMATCH"
+        );
+        // Candidate dispositions count mismatch inside verdict (with valid outer verdictDigest)
+        let mut bad_disp_vd = distinct_verdict.clone();
+        bad_disp_vd["candidateDispositions"] = json!([]);
+        let mut disp_body = bad_disp_vd.as_object().unwrap().clone();
+        disp_body.shift_remove("verdictDigest");
+        disp_body.shift_remove("authorizesCreate");
+        disp_body.shift_remove("mutatesData");
+        bad_disp_vd["verdictDigest"] = json!(content_digest(&Value::Object(disp_body)));
+        let ctx_bad_disp = parse_identity_admission_request(
+            "flow",
+            "create",
+            &tgt_flow,
+            &base_create_req(json!({ "identityVerdict": bad_disp_vd })),
+            false,
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            verify_identity_admission_for_create(
+                &ctx_bad_disp,
+                TARGET_ID,
+                "01.00.000",
+                ACTOR,
+                ENV_ORIGIN,
+                NOW
+            )
+            .unwrap_err()
+            .code,
+            "IDENTITY_VERDICT_CANDIDATE_DRIFT"
+        );
     }
 }
