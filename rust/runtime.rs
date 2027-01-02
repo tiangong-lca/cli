@@ -937,6 +937,12 @@ fn parse_glibc_version_text(text: &str) -> Option<String> {
     None
 }
 
+#[cfg(target_os = "linux")]
+fn probe_glibc(cmd: &str) -> Option<String> {
+    let out = Command::new(cmd).arg("GNU_LIBC_VERSION").output().ok()?;
+    parse_glibc_version_text(&String::from_utf8_lossy(&out.stdout))
+}
+
 pub fn inspect_runtime_host() -> RuntimeHost {
     let platform = runtime_platform_label(std::env::consts::OS, std::env::consts::ARCH).unwrap();
     #[cfg(target_os = "linux")]
@@ -956,12 +962,7 @@ pub fn inspect_runtime_host() -> RuntimeHost {
         .map(|o| parse_windows_ver_output(&String::from_utf8_lossy(&o.stdout)))
         .unwrap();
     #[cfg(target_os = "linux")]
-    let glibc = Command::new("getconf")
-        .arg("GNU_LIBC_VERSION")
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| parse_glibc_version_text(&String::from_utf8_lossy(&o.stdout)));
+    let glibc = probe_glibc("getconf");
     #[cfg(not(target_os = "linux"))]
     let glibc: Option<String> = None;
     RuntimeHost {
@@ -1953,6 +1954,7 @@ fn validate_application_argv(argv: &[String]) -> Result<(), AppError> {
 
 // --- Host Context IPC protocol (`tiangong-lca.runtime-host.v1`) ---
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn base64_encode(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -1985,6 +1987,7 @@ fn host_context_err(reason: &str) -> AppError {
     )
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn validate_binding_frame(
     val: &Value,
     expected_kind: &str,
@@ -2024,6 +2027,7 @@ fn validate_binding_frame(
     Ok(nonce.unwrap().to_string())
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 pub struct RuntimeHostContextPayload<'a> {
     manifest_bytes: &'a [u8],
     manifest_sha256: &'a str,
@@ -2032,9 +2036,11 @@ pub struct RuntimeHostContextPayload<'a> {
     entry: &'a str,
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 trait ReadWrite: Read + Write {}
 impl<T: Read + Write> ReadWrite for T {}
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn read_ipc_line(reader: &mut dyn Read) -> Result<Option<Value>, AppError> {
     let mut buf = Vec::new();
     let mut byte = [0u8; 1];
@@ -2061,6 +2067,7 @@ fn read_ipc_line(reader: &mut dyn Read) -> Result<Option<Value>, AppError> {
         .map_err(|_| host_context_err("message must be an object"))
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 fn serve_runtime_host_context_stream(
     stream: &mut dyn ReadWrite,
     parent_pid: u32,
@@ -4121,6 +4128,17 @@ mod tests {
                 4,
             );
             assert!(r_ov.error.is_some());
+            let r_ov_err = sys.spawn_with_limit(
+                sh,
+                &s_args(&["-c", "printf 0123456789abcdef >&2"]),
+                &work,
+                &env,
+                None,
+                4,
+            );
+            assert!(r_ov_err.error.is_some());
+            #[cfg(target_os = "linux")]
+            assert!(probe_glibc("__nonexistent_getconf_cmd__").is_none());
             // Real Unix NODE_CHANNEL_FD handshake over UnixStream::pair()
             let ctx_payload = RuntimeHostContextPayload {
                 manifest_bytes: b"{}",
