@@ -4234,15 +4234,22 @@ fn run_maintenance_apply(
             parse_apply_progress(&plan, &progress_path)?
         };
         let execution_log_path = plan_dir.join("apply-execution-log.jsonl");
-        let parallel_exec = if parallel_mode {
-            parse_parallel_execution_log(&plan, &execution_log_path)?
-        } else {
+        let parallel_exec = if is_deriv {
             ParallelExecState {
                 by_action: BTreeMap::new(),
                 dispatched: BTreeSet::new(),
                 committed: BTreeSet::new(),
             }
+        } else {
+            parse_parallel_execution_log(&plan, &execution_log_path)?
         };
+        if !parallel_mode && !parallel_exec.dispatched.is_empty() {
+            return Err(AppError::cli(
+                "DATASET_MAINTENANCE_EXECUTION_MODE_CONFLICT",
+                "Existing parallel delete execution log contains dispatched attempts; resume with --max-parallel so recovery does not replay a consumed delete.",
+                1,
+            ));
+        }
         let resumed_successes = progress.successes.len();
         let (current_rows, _, current_comp) = fetch_account_rows(
             &ctx,
@@ -4554,7 +4561,7 @@ fn run_maintenance_apply(
                 "derivative_admission": Value::Object(adm),
             });
             write_immutable_json(&attempt_path, &report)?;
-            let _ = write_json_artifact(&commit_path, &report, false);
+            write_maint_json_artifact(&commit_path, &report)?;
             return Ok(report);
         }
 
@@ -4977,7 +4984,7 @@ fn run_maintenance_apply(
                 },
             });
             write_immutable_json(&attempt_path, &report)?;
-            let _ = write_json_artifact(&commit_path, &report, false);
+            write_maint_json_artifact(&commit_path, &report)?;
             return Ok(report);
         }
 
@@ -5091,7 +5098,7 @@ fn run_maintenance_apply(
             },
         });
         write_immutable_json(&attempt_path, &report)?;
-        let _ = write_json_artifact(&commit_path, &report, false);
+        write_maint_json_artifact(&commit_path, &report)?;
         Ok(report)
     })
 }
@@ -5555,7 +5562,7 @@ fn run_maintenance_verify(
                 }),
             );
         }
-        let _ = write_json_artifact(&report_path, &rep, false);
+        write_maint_json_artifact(&report_path, &rep)?;
         return Ok(rep);
     }
 
@@ -5832,11 +5839,31 @@ fn run_maintenance_verify(
             "report": report_path.to_string_lossy(),
         },
     });
-    let _ = write_json_artifact(&report_path, &report, false);
+    write_maint_json_artifact(&report_path, &report)?;
     Ok(report)
 }
 
 // --- 4. dataset maintenance clear-account ---
+
+fn write_maint_json_artifact(path: &Path, val: &Value) -> Result<(), AppError> {
+    write_json_artifact(path, val, false).map_err(|e| {
+        AppError::cli(
+            "DATASET_MAINTENANCE_ARTIFACT_WRITE_FAILED",
+            format!(
+                "Could not write maintenance artifact {}: {e}",
+                path.display()
+            ),
+            1,
+        )
+    })
+}
+
+fn write_json_artifacts(items: &[(&Path, &Value)]) -> Result<(), AppError> {
+    for (path, val) in items {
+        write_maint_json_artifact(path, val)?;
+    }
+    Ok(())
+}
 
 #[allow(clippy::too_many_arguments)]
 fn run_maintenance_clear_account(
@@ -6011,7 +6038,7 @@ fn run_maintenance_clear_account(
         None
     };
 
-    let _ = write_json_artifact(
+    write_maint_json_artifact(
         &art_snap,
         &json!({
             "schema_version": 1,
@@ -6030,8 +6057,7 @@ fn run_maintenance_clear_account(
             "row_count": snap_rows.len(),
             "rows": snap_rows,
         }),
-        false,
-    );
+    )?;
 
     let delete_url = format!("{}/functions/v1/app_dataset_delete", ctx.project_base_url);
     let mut table_reports = Vec::with_capacity(CLEAR_ACCOUNT_TABLES.len());
@@ -6280,23 +6306,18 @@ fn run_maintenance_clear_account(
     let mut dry_copy = report.as_object().unwrap().clone();
     dry_copy.insert("mode".to_string(), json!("dry-run"));
     dry_copy.insert("status".to_string(), json!("planned_account_clear"));
-    let _ = write_json_artifact(&art_dry, &Value::Object(dry_copy), false);
+    let dry_val = Value::Object(dry_copy);
     if let (Some(ap), Some(cp), Some(vp)) = (art_appr, art_comm, art_ver) {
-        let _ = write_json_artifact(
-            &ap,
-            &json!({
-                "schema_version": 1,
-                "approved_at_utc": now_str,
-                "operation": "clear-account",
-                "account": report["account"],
-                "confirmed_email": confirm,
-                "filters": report["filters"],
-                "candidate_count": tot_cand,
-                "snapshot_completeness": report["snapshot_completeness"],
-            }),
-            false,
-        );
-        let _ = write_json_artifact(&cp, &report, false);
+        let appr_val = json!({
+            "schema_version": 1,
+            "approved_at_utc": now_str,
+            "operation": "clear-account",
+            "account": report["account"],
+            "confirmed_email": confirm,
+            "filters": report["filters"],
+            "candidate_count": tot_cand,
+            "snapshot_completeness": report["snapshot_completeness"],
+        });
         let ver_tables: Vec<Value> = report["tables"]
             .as_array()
             .unwrap()
@@ -6312,19 +6333,23 @@ fn run_maintenance_clear_account(
                 })
             })
             .collect();
-        let _ = write_json_artifact(
-            &vp,
-            &json!({
-                "schema_version": 1,
-                "generated_at_utc": now_str,
-                "status": report["status"],
-                "initial_snapshot_completeness": report["snapshot_completeness"],
-                "readback_completeness": report["readback_completeness"],
-                "readback_error": report["readback_error"],
-                "tables": ver_tables,
-            }),
-            false,
-        );
+        let ver_val = json!({
+            "schema_version": 1,
+            "generated_at_utc": now_str,
+            "status": report["status"],
+            "initial_snapshot_completeness": report["snapshot_completeness"],
+            "readback_completeness": report["readback_completeness"],
+            "readback_error": report["readback_error"],
+            "tables": ver_tables,
+        });
+        write_json_artifacts(&[
+            (&art_dry, &dry_val),
+            (&ap, &appr_val),
+            (&cp, &report),
+            (&vp, &ver_val),
+        ])?;
+    } else {
+        write_json_artifacts(&[(&art_dry, &dry_val)])?;
     }
     Ok(report)
 }
@@ -12771,6 +12796,278 @@ mod tests {
             run_maintenance_verify(
                 f_dir.join("maintenance-plan.json").to_str().unwrap(),
                 None,
+                None,
+                None,
+                NOW_MS,
+                &dir,
+                &env,
+                false,
+                &http,
+                &tidas
+            )
+            .is_err()
+        );
+
+        // 6. P1 #4: sequential apply rejects resuming a plan whose apply-execution-log.jsonl already recorded a DISPATCHED parallel delete
+        *hmode.lock().unwrap() = "ok".to_string();
+        assert_eq!(
+            run_maintenance_apply(
+                pu1.join("maintenance-plan.json").to_str().unwrap(),
+                &pu1_sh,
+                EMAIL,
+                None,
+                None,
+                None,
+                None,
+                NOW_MS,
+                &dir,
+                &env,
+                false,
+                &http,
+                &tidas
+            )
+            .unwrap_err()
+            .code,
+            "DATASET_MAINTENANCE_EXECUTION_MODE_CONFLICT"
+        );
+        // Corrupt apply-execution-log.jsonl is also rejected in sequential mode
+        let (bad_seq_el_dir, _, bad_seq_el_sha) = mk_p(
+            "bad-seq-el",
+            "delete",
+            json!({
+                "schema_version": 1, "task_id": "tbsel", "operation": "delete", "account": {"user_id": UID, "email": EMAIL},
+                "actions": [{"action_id": "dp-1", "action": "delete", "table": "flows", "id": FLOW_ID, "version": "01.00.000", "expected_user_id": UID, "expected_state_code": 0, "reason_code": "R", "reason": "r", "evidence": []}]
+            }),
+        );
+        fs::write(
+            bad_seq_el_dir.join("apply-execution-log.jsonl"),
+            "not-json\n",
+        )
+        .unwrap();
+        assert!(
+            run_maintenance_apply(
+                bad_seq_el_dir
+                    .join("maintenance-plan.json")
+                    .to_str()
+                    .unwrap(),
+                &bad_seq_el_sha,
+                EMAIL,
+                None,
+                None,
+                None,
+                None,
+                NOW_MS,
+                &dir,
+                &env,
+                false,
+                &http,
+                &tidas
+            )
+            .is_err()
+        );
+
+        // 7. P1 #5: mandatory artifact write failures propagate in clear-account (before deletes + trailing reports), apply (3 paths), and verify (2 paths)
+        let blocker_file_out = dir.join("clear-out-is-file");
+        fs::write(&blocker_file_out, "x").unwrap();
+        let delete_called = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let delete_called_c = delete_called.clone();
+        let snap_fail_http = FnHttp(Box::new({
+            let fc = fdoc.clone();
+            let pc = pdoc_clean.clone();
+            move |_, url, _, _| {
+                if url.contains("/auth/v1/user") {
+                    return json_resp(
+                        200,
+                        json!({"id": UID, "role": "authenticated", "email": EMAIL}),
+                        None,
+                    );
+                }
+                if url.contains("/functions/v1/app_dataset_delete") {
+                    delete_called_c.store(true, std::sync::atomic::Ordering::SeqCst);
+                    return json_resp(200, json!({"ok": true}), None);
+                }
+                if url.contains("/rest/v1/flows") {
+                    return json_resp(
+                        200,
+                        json!([{"id": FLOW_ID, "version": "01.00.000", "user_id": UID, "state_code": 0, "modified_at": "2026-01-01T00:00:00.000Z", "json_ordered": fc, "rule_verification": true}]),
+                        Some("0-0/1"),
+                    );
+                }
+                if url.contains("/rest/v1/processes") {
+                    return json_resp(
+                        200,
+                        json!([{"id": PROC_ID, "version": "01.00.000", "user_id": UID, "state_code": 0, "modified_at": "2026-01-01T00:00:00.000Z", "json_ordered": pc, "rule_verification": true}]),
+                        Some("0-0/1"),
+                    );
+                }
+                json_resp(200, json!([]), Some("*/0"))
+            }
+        }));
+        assert!(
+            run_maintenance_clear_account(
+                Some(blocker_file_out.to_str().unwrap()),
+                Some(vec![0]),
+                None,
+                None,
+                true,
+                Some(EMAIL),
+                NOW_MS,
+                &dir,
+                &env,
+                false,
+                &snap_fail_http,
+                &tidas
+            )
+            .is_err()
+        );
+        assert!(!delete_called.load(std::sync::atomic::Ordering::SeqCst));
+        // Clear-account dry-run & commit trailing report write errors
+        let ca_dry_err_dir = dir.join("ca-dry-err");
+        fs::create_dir_all(ca_dry_err_dir.join("dry-run-report.json")).unwrap();
+        assert!(
+            run_maintenance_clear_account(
+                Some(ca_dry_err_dir.to_str().unwrap()),
+                Some(vec![0]),
+                None,
+                None,
+                false,
+                None,
+                NOW_MS,
+                &dir,
+                &env,
+                false,
+                &snap_fail_http,
+                &tidas
+            )
+            .is_err()
+        );
+        let ca_com_err_dir = dir.join("ca-com-err");
+        fs::create_dir_all(ca_com_err_dir.join("commit-report.json")).unwrap();
+        assert!(
+            run_maintenance_clear_account(
+                Some(ca_com_err_dir.to_str().unwrap()),
+                Some(vec![0]),
+                None,
+                None,
+                true,
+                Some(EMAIL),
+                NOW_MS,
+                &dir,
+                &env,
+                false,
+                &snap_fail_http,
+                &tidas
+            )
+            .is_err()
+        );
+        // Apply commit-report.json write failure (derivatives, parallel, sequential)
+        let (dc_err_dir, _, dc_err_sha) = mk_p(
+            "dc-err",
+            "rebuild-derivatives",
+            json!({
+                "schema_version": 1, "task_id": "tdce", "operation": "rebuild-derivatives", "target_mode": "owner_draft",
+                "account": {"user_id": UID, "email": EMAIL},
+                "actions": [{"action_id": "rd-1", "action": "rebuild_derivatives", "table": "processes", "id": PROC_ID, "version": "01.00.000", "expected_user_id": UID, "expected_state_code": 0, "reason_code": "R", "reason": "r", "evidence": [], "components": DERIVATIVE_REBUILD_COMPONENTS}]
+            }),
+        );
+        fs::create_dir_all(dc_err_dir.join("commit-report.json")).unwrap();
+        assert!(
+            run_maintenance_apply(
+                dc_err_dir.join("maintenance-plan.json").to_str().unwrap(),
+                &dc_err_sha,
+                EMAIL,
+                None,
+                None,
+                None,
+                None,
+                NOW_MS,
+                &dir,
+                &env,
+                false,
+                &http,
+                &tidas
+            )
+            .is_err()
+        );
+        let (pc_err_dir, _, pc_err_sha) = mk_p(
+            "pc-err",
+            "delete",
+            json!({
+                "schema_version": 1, "task_id": "tpce", "operation": "delete", "account": {"user_id": UID, "email": EMAIL},
+                "actions": [{"action_id": "dp-1", "action": "delete", "table": "flows", "id": FLOW_ID, "version": "01.00.000", "expected_user_id": UID, "expected_state_code": 0, "reason_code": "R", "reason": "r", "evidence": []}]
+            }),
+        );
+        fs::create_dir_all(pc_err_dir.join("commit-report.json")).unwrap();
+        assert!(
+            run_maintenance_apply(
+                pc_err_dir.join("maintenance-plan.json").to_str().unwrap(),
+                &pc_err_sha,
+                EMAIL,
+                None,
+                Some(2),
+                None,
+                None,
+                NOW_MS,
+                &dir,
+                &env,
+                false,
+                &http,
+                &tidas
+            )
+            .is_err()
+        );
+        let (sc_err_dir, _, sc_err_sha) = mk_p(
+            "sc-err",
+            "delete",
+            json!({
+                "schema_version": 1, "task_id": "tsce", "operation": "delete", "account": {"user_id": UID, "email": EMAIL},
+                "actions": [{"action_id": "dp-1", "action": "delete", "table": "flows", "id": FLOW_ID, "version": "01.00.000", "expected_user_id": UID, "expected_state_code": 0, "reason_code": "R", "reason": "r", "evidence": []}]
+            }),
+        );
+        fs::create_dir_all(sc_err_dir.join("commit-report.json")).unwrap();
+        assert!(
+            run_maintenance_apply(
+                sc_err_dir.join("maintenance-plan.json").to_str().unwrap(),
+                &sc_err_sha,
+                EMAIL,
+                None,
+                None,
+                None,
+                None,
+                NOW_MS,
+                &dir,
+                &env,
+                false,
+                &http,
+                &tidas
+            )
+            .is_err()
+        );
+        // Verify report write failure (derivatives and standard)
+        fs::remove_dir(d_dir.join("derivative-submit-progress.jsonl")).unwrap();
+        let dv_err_out = dir.join("dv-err-out");
+        fs::create_dir_all(dv_err_out.join("readback-verify-report.json")).unwrap();
+        assert!(
+            run_maintenance_verify(
+                d_pf.to_str().unwrap(),
+                Some(dv_err_out.to_str().unwrap()),
+                None,
+                None,
+                NOW_MS,
+                &dir,
+                &env,
+                false,
+                &http,
+                &tidas
+            )
+            .is_err()
+        );
+        let sv_err_out = dir.join("sv-err-out");
+        fs::create_dir_all(sv_err_out.join("readback-verify-report.json")).unwrap();
+        assert!(
+            run_maintenance_verify(
+                f_dir.join("maintenance-plan.json").to_str().unwrap(),
+                Some(sv_err_out.to_str().unwrap()),
                 None,
                 None,
                 NOW_MS,

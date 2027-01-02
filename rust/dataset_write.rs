@@ -1,6 +1,7 @@
-use crate::dataset_local::require_content;
+use crate::dataset_local::{json_deep_equal, require_content};
 use crate::dataset_remote::{
-    DatasetQueryParams, dataset_kind, dataset_read_page, dataset_table, is_exact_version,
+    DatasetQueryParams, dataset_kind, dataset_read_page, dataset_table, encode_uri_component,
+    is_exact_version,
 };
 use crate::envelope::{
     AppError, ArtifactRecord, CommandErrorBody, CommandErrorCategory, CommandResult, WarningRecord,
@@ -754,7 +755,7 @@ fn post_edge_json(
         HttpRequestOptions {
             timeout_ms,
             max_bytes: None,
-            allow_redirects: true,
+            allow_redirects: false,
         },
     )
     .map_err(Err)?;
@@ -1505,7 +1506,7 @@ pub fn apply_dataset_write_action(
                 http_transport,
                 tok,
                 true,
-                true,
+                false,
             )?;
             Ok(page.records.into_iter().next())
         };
@@ -1627,7 +1628,10 @@ pub fn apply_dataset_write_action(
             let matches = current.as_ref().is_some_and(|c| {
                 c.owner.as_deref() == Some(actor_user_id.as_str())
                     && c.state_code == Some(0)
-                    && c.content.as_ref() == expected.as_ref()
+                    && c.content
+                        .as_ref()
+                        .zip(expected.as_ref())
+                        .is_some_and(|(a, b)| json_deep_equal(a, b))
             });
             if !matches {
                 return Err(AppError::input(
@@ -1649,19 +1653,20 @@ pub fn apply_dataset_write_action(
 
     if dry_run {
         value.completeness["dryRun"] = json!(true);
+        let mut preflight_token = verified_access_token.clone();
         if let Err(err) = run_preflight(
             &mut value,
             &mut previous_graph,
             &mut qualified_flow_docs,
             &mut provisional_admission,
-            &mut verified_access_token,
+            &mut preflight_token,
         ) {
             apply_preflight_failure(
                 &mut value,
                 &mut evidence,
                 &provisional_admission,
                 &err,
-                &verified_access_token,
+                &preflight_token,
             );
             apply_dataset_mutation_continuation(&mut value);
             return Ok(value);
@@ -1845,7 +1850,10 @@ pub fn apply_dataset_write_action(
                 let rb = previous.get("readback").cloned().unwrap_or_else(|| {
                     json!({
                         "available": current.is_some(),
-                        "contentMatchesIntent": current.as_ref().is_some_and(|c| c.content.as_ref() == Some(content)),
+                        "contentMatchesIntent": current
+                            .as_ref()
+                            .and_then(|c| c.content.as_ref())
+                            .is_some_and(|a| json_deep_equal(a, content)),
                     })
                 });
                 rebuilt.insert("readback".to_string(), rb);
@@ -1910,12 +1918,13 @@ pub fn apply_dataset_write_action(
                 return Ok(value.clone());
             }
 
+            let mut preflight_token = verified_access_token.clone();
             if let Err(err) = run_preflight(
                 &mut value,
                 &mut previous_graph,
                 &mut qualified_flow_docs,
                 &mut provisional_admission,
-                &mut verified_access_token,
+                &mut preflight_token,
             ) {
                 evidence["stage"] = json!("preflight");
                 evidence["dispatched"] = json!(false);
@@ -1924,7 +1933,7 @@ pub fn apply_dataset_write_action(
                     &mut evidence,
                     &provisional_admission,
                     &err,
-                    &verified_access_token,
+                    &preflight_token,
                 );
                 return Ok(value.clone());
             }
@@ -2057,7 +2066,8 @@ pub fn apply_dataset_write_action(
                     };
                     let matches_intent = current
                         .as_ref()
-                        .is_some_and(|c| c.content.as_ref() == Some(content));
+                        .and_then(|c| c.content.as_ref())
+                        .is_some_and(|a| json_deep_equal(a, content));
                     evidence["readback"] = json!({
                         "available": current.is_some(),
                         "contentMatchesIntent": matches_intent,
@@ -2227,7 +2237,7 @@ fn mime_type_for_file(file_name: &str) -> &'static str {
 
 fn encode_storage_key(key: &str) -> String {
     key.split('/')
-        .map(|seg| url::form_urlencoded::byte_serialize(seg.as_bytes()).collect::<String>())
+        .map(encode_uri_component)
         .collect::<Vec<_>>()
         .join("/")
 }
@@ -2512,7 +2522,7 @@ pub fn apply_dataset_source_upload_attachments_action(
                 HttpRequestOptions {
                     timeout_ms: 30_000,
                     max_bytes: None,
-                    allow_redirects: true,
+                    allow_redirects: false,
                 },
             );
             let upload_ok = up_res
@@ -2538,7 +2548,7 @@ pub fn apply_dataset_source_upload_attachments_action(
                     HttpRequestOptions {
                         timeout_ms: 30_000,
                         max_bytes: None,
-                        allow_redirects: true,
+                        allow_redirects: false,
                     },
                 )
                 .is_ok_and(|r| (200..300).contains(&r.status));
@@ -2563,7 +2573,7 @@ pub fn apply_dataset_source_upload_attachments_action(
                             HttpRequestOptions {
                                 timeout_ms: 10_000,
                                 max_bytes: None,
-                                allow_redirects: true,
+                                allow_redirects: false,
                             },
                         )
                         .is_ok_and(|r| {
@@ -3023,6 +3033,18 @@ fn parse_jsonl_checkpoint_text(
     Ok(())
 }
 
+fn read_existing_checkpoint_text(path: &Path) -> Result<String, AppError> {
+    fs::read_to_string(path).map_err(|err| {
+        AppError::input(
+            "BATCH_CHECKPOINT_UNREADABLE",
+            format!(
+                "Cannot read batch checkpoint file {}: {err}",
+                path.display()
+            ),
+        )
+    })
+}
+
 fn read_checkpoint_file(
     checkpoint_path: &Path,
 ) -> Result<BTreeMap<String, BatchCheckpointEntry>, AppError> {
@@ -3035,7 +3057,7 @@ fn read_checkpoint_file(
         if !assert_private_checkpoint_file(checkpoint_path)? {
             return Ok(entries);
         }
-        let raw = fs::read_to_string(checkpoint_path).unwrap_or_default();
+        let raw = read_existing_checkpoint_text(checkpoint_path)?;
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
             parse_jsonl_checkpoint_text(trimmed, &mut entries)?;
@@ -3043,7 +3065,7 @@ fn read_checkpoint_file(
         return Ok(entries);
     }
     if assert_private_checkpoint_file(checkpoint_path)? {
-        let raw = fs::read_to_string(checkpoint_path).unwrap_or_default();
+        let raw = read_existing_checkpoint_text(checkpoint_path)?;
         let trimmed = raw.trim();
         if !trimmed.is_empty() {
             let parsed: Value = serde_json::from_str(trimmed).map_err(|_| {
@@ -3074,7 +3096,7 @@ fn read_checkpoint_file(
     }
     let wal_path = wal_path_for_json_checkpoint(checkpoint_path);
     if assert_private_checkpoint_file(&wal_path)? {
-        let wal_raw = fs::read_to_string(&wal_path).unwrap_or_default();
+        let wal_raw = read_existing_checkpoint_text(&wal_path)?;
         let trimmed = wal_raw.trim();
         if !trimmed.is_empty() {
             parse_jsonl_checkpoint_text(trimmed, &mut entries)?;
@@ -3709,14 +3731,16 @@ pub fn run_dataset_batch_apply_command(
                                     http_transport,
                                     &mut tok_local,
                                     true,
-                                    true,
+                                    false,
                                 ) {
                                     Ok(page) => {
                                         let cur = page.records.into_iter().next();
                                         let ok = cur.as_ref().is_some_and(|c| {
                                             c.state_code == Some(0)
-                                                && c.content.as_ref()
-                                                    == op.expected_json_ordered.as_ref()
+                                                && c.content
+                                                    .as_ref()
+                                                    .zip(op.expected_json_ordered.as_ref())
+                                                    .is_some_and(|(a, b)| json_deep_equal(a, b))
                                         });
                                         if !ok {
                                             return Ok((
@@ -3837,7 +3861,7 @@ pub fn run_dataset_batch_apply_command(
                                     http_transport,
                                     &mut tok_local,
                                     true,
-                                    true,
+                                    false,
                                 )
                                 .ok()
                                 .is_some_and(|page| {
@@ -3845,8 +3869,10 @@ pub fn run_dataset_batch_apply_command(
                                     if op.operation == "delete" {
                                         cur.is_none()
                                     } else {
-                                        cur.as_ref().and_then(|c| c.content.as_ref())
-                                            == op.content.as_ref()
+                                        cur.as_ref()
+                                            .and_then(|c| c.content.as_ref())
+                                            .zip(op.content.as_ref())
+                                            .is_some_and(|(a, b)| json_deep_equal(a, b))
                                     }
                                 });
                                 if !matched {
@@ -4232,7 +4258,7 @@ pub fn run_admin_command(
             HttpRequestOptions {
                 timeout_ms,
                 max_bytes: None,
-                allow_redirects: true,
+                allow_redirects: false,
             },
         )?;
         if !(200..300).contains(&resp.status) {
@@ -6749,10 +6775,39 @@ mod tests {
             }
         });
         let _ = derive_lifecyclemodel_json_tg(&weird_m);
-        // read_journal_file ENOTDIR & unreadable 0o000 file + lock timeout mapping
-        let reg_file = dir.join("reg");
-        fs::write(&reg_file, "x").unwrap();
-        assert!(read_journal_file(&reg_file.join("child")).is_err());
+        // read_journal_file InvalidInput (NUL path on all OSes) + directory error + unreadable 0o000 file
+        fs::write(dir.join("reg"), "x").unwrap();
+        assert!(read_journal_file(Path::new("bad\0journal")).is_err());
+        assert!(read_journal_file(&dir).is_err());
+        // encode_storage_key uses URI path-component encoding (%20, not +) and unreadable checkpoints fail explicitly
+        assert_eq!(encode_storage_key("dir/my file.pdf"), "dir/my%20file.pdf");
+        let write_private_bytes = |p: &Path, bytes: &[u8]| {
+            fs::write(p, bytes).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(p, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+        };
+        let bad_jsonl_cp = dir.join("bad-utf8.jsonl");
+        write_private_bytes(&bad_jsonl_cp, &[0xffu8, 0xfe]);
+        assert_eq!(
+            read_checkpoint_file(&bad_jsonl_cp).err().unwrap().code,
+            "BATCH_CHECKPOINT_UNREADABLE"
+        );
+        let bad_json_cp = dir.join("bad-utf8.json");
+        write_private_bytes(&bad_json_cp, &[0xffu8, 0xfe]);
+        assert_eq!(
+            read_checkpoint_file(&bad_json_cp).err().unwrap().code,
+            "BATCH_CHECKPOINT_UNREADABLE"
+        );
+        let ok_json_cp = dir.join("bad-wal.json");
+        write_private_bytes(&ok_json_cp, br#"{"entries":{}}"#);
+        write_private_bytes(&wal_path_for_json_checkpoint(&ok_json_cp), &[0xffu8, 0xfe]);
+        assert_eq!(
+            read_checkpoint_file(&ok_json_cp).err().unwrap().code,
+            "BATCH_CHECKPOINT_UNREADABLE"
+        );
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -9187,6 +9242,228 @@ mod tests {
         );
         assert_eq!(r_rec_err.exit_code, 2);
         assert!(r_rec_err.stdout.contains("BATCH_CHECKPOINT_UNSAFE"));
+        //  - P1 #2: OAuth refresh during preflight must not overwrite verified_access_token;
+        //    if the refreshed token belongs to another actor, verify_dispatch_token_actor rejects!
+        let sw_dir = dir.join("p1-actor-switch");
+        fs::create_dir_all(&sw_dir).unwrap();
+        let sw_sess = sw_dir.join("session.json");
+        let sw_client = "11111111-2222-4333-8444-555555555555";
+        let sw_env = BTreeMap::from([
+            ("HOME".to_string(), sw_dir.to_string_lossy().into_owned()),
+            (
+                "TIANGONG_LCA_API_BASE_URL".to_string(),
+                "http://127.0.0.1:1".to_string(),
+            ),
+            (
+                "TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY".to_string(),
+                "sb_pub".to_string(),
+            ),
+            ("TIANGONG_LCA_AUTH_MODE".to_string(), "oauth".to_string()),
+            (
+                "TIANGONG_LCA_OAUTH_CLIENT_ID".to_string(),
+                sw_client.to_string(),
+            ),
+            (
+                "TIANGONG_LCA_SESSION_FILE".to_string(),
+                sw_sess.to_string_lossy().into_owned(),
+            ),
+        ]);
+        let sw_rt = require_supabase_rest_runtime(&sw_env, &sw_dir).unwrap();
+        let (sw_pub_fp, sw_bind_fp) = crate::supabase_http::runtime_fingerprints(&sw_rt);
+        crate::supabase_http::write_cached_session(
+            &sw_sess,
+            &crate::supabase_http::CachedSession {
+                supabase_url: sw_rt.project_base_url.clone(),
+                publishable_key_fingerprint: sw_pub_fp,
+                auth_binding_fingerprint: sw_bind_fp,
+                user_email: "a@b.c".to_string(),
+                access_token: "tok-actor-a".to_string(),
+                refresh_token: "rt-1".to_string(),
+                expires_at: Some(
+                    SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap()
+                        .as_secs() as i64
+                        + 3600,
+                ),
+                granted_scopes: vec!["openid".to_string()],
+                updated_at_utc: "2026-01-01T00:00:00.000Z".to_string(),
+            },
+        )
+        .unwrap();
+        let sw_urls = std::sync::Arc::new(Mutex::new(Vec::<String>::new()));
+        let sw_urls_c = sw_urls.clone();
+        let sw_http = FnHttp(Box::new(move |_, url, headers, _| {
+            sw_urls_c.lock().unwrap().push(url.to_string());
+            let auth = headers
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("authorization"))
+                .map(|(_, v)| v.as_str())
+                .unwrap_or("");
+            if url.contains("/auth/v1/user") {
+                if auth == "Bearer tok-actor-a" {
+                    return json_resp(
+                        200,
+                        json!({"id": ACTOR_ID, "role": "authenticated", "email": "a@b.c"}),
+                    );
+                }
+                return json_resp(
+                    200,
+                    json!({"id": "99999999-9999-4999-8999-999999999999", "role": "authenticated", "email": "b@b.c"}),
+                );
+            }
+            if url.contains("/oauth/token") {
+                return json_resp(
+                    200,
+                    json!({"access_token": "tok-actor-b", "refresh_token": "rt-2", "token_type": "bearer", "expires_in": 3600}),
+                );
+            }
+            if url.contains("/oauth/userinfo") {
+                return json_resp(
+                    200,
+                    json!({"sub": "99999999-9999-4999-8999-999999999999", "email": "b@b.c"}),
+                );
+            }
+            if auth == "Bearer tok-actor-a" {
+                return json_resp(401, json!({"message": "expired"}));
+            }
+            json_resp(200, json!([]))
+        }));
+        let sw_cid = "88888888-8888-4888-8888-888888888888";
+        let sw_req = json!({
+            "requestId": "req-sw-1",
+            "id": sw_cid,
+            "version": "01.00.000",
+            "expectedEnvironment": "http://127.0.0.1:1",
+            "expectedActor": ACTOR_ID,
+            "content": {
+                "contactDataSet": {
+                    "contactInformation": {
+                        "dataSetInformation": { "common:UUID": sw_cid }
+                    },
+                    "administrativeInformation": {
+                        "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" }
+                    }
+                }
+            }
+        });
+        let sw_res = apply_dataset_write_action(
+            "contact",
+            "create",
+            sw_req.as_object().unwrap(),
+            false,
+            false,
+            &sw_dir,
+            &sw_env,
+            false,
+            &tidas_ok,
+            &sw_http,
+            &now_fn,
+        )
+        .unwrap();
+        assert_eq!(sw_res.status, "failed");
+        assert_eq!(
+            sw_res.error.as_ref().unwrap().code,
+            "IDENTITY_BINDING_MISMATCH"
+        );
+        assert!(
+            !sw_urls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|u| u.contains("/functions/v1/"))
+        );
+
+        //  - P1 #8: Numeric 1 vs 1.0 JSON representation matches in save preflight and readback
+        let num_cid = "77777777-7777-4777-8777-777777777777";
+        let num_before_int = json!({
+            "contactDataSet": {
+                "contactInformation": {
+                    "dataSetInformation": { "common:UUID": num_cid, "val": 1 }
+                },
+                "administrativeInformation": {
+                    "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" }
+                }
+            }
+        });
+        let num_before_flt = json!({
+            "contactDataSet": {
+                "contactInformation": {
+                    "dataSetInformation": { "common:UUID": num_cid, "val": 1.0 }
+                },
+                "administrativeInformation": {
+                    "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" }
+                }
+            }
+        });
+        let num_after_int = json!({
+            "contactDataSet": {
+                "contactInformation": {
+                    "dataSetInformation": { "common:UUID": num_cid, "val": 2 }
+                },
+                "administrativeInformation": {
+                    "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" }
+                }
+            }
+        });
+        let num_after_flt = json!({
+            "contactDataSet": {
+                "contactInformation": {
+                    "dataSetInformation": { "common:UUID": num_cid, "val": 2.0 }
+                },
+                "administrativeInformation": {
+                    "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" }
+                }
+            }
+        });
+        let num_saved = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let num_saved_c = num_saved.clone();
+        let num_http = FnHttp(Box::new(move |_, url, _, _| {
+            if url.contains("/auth/v1/user") {
+                return json_resp(
+                    200,
+                    json!({"id": ACTOR_ID, "role": "authenticated", "email": "a@b.c"}),
+                );
+            }
+            if url.contains("/rest/v1/contacts") {
+                let doc = if num_saved_c.load(std::sync::atomic::Ordering::SeqCst) {
+                    &num_after_flt
+                } else {
+                    &num_before_flt
+                };
+                return json_resp(
+                    200,
+                    json!([{"id": num_cid, "version": "01.00.000", "user_id": ACTOR_ID, "state_code": 0, "json": doc}]),
+                );
+            }
+            num_saved_c.store(true, std::sync::atomic::Ordering::SeqCst);
+            json_resp(200, json!({"ok": true}))
+        }));
+        let num_req = json!({
+            "requestId": "req-num-1",
+            "id": num_cid,
+            "version": "01.00.000",
+            "expectedEnvironment": rt.project_base_url,
+            "expectedActor": ACTOR_ID,
+            "expectedContent": num_before_int,
+            "content": num_after_int,
+        });
+        let num_res = apply_dataset_write_action(
+            "contact",
+            "save",
+            num_req.as_object().unwrap(),
+            false,
+            false,
+            &dir,
+            &env,
+            false,
+            &tidas_ok,
+            &num_http,
+            &now_fn,
+        )
+        .unwrap();
+        assert_eq!(num_res.status, "completed");
+
         //  - call now_fn and bd_ok so test closures aren't unused
         assert!(!now_fn().is_empty());
         assert!(bd_ok().is_ok());

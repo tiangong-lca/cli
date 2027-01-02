@@ -231,8 +231,9 @@ fn postgrest_get_with_auth_retry(
     let opts = HttpRequestOptions {
         timeout_ms: DEFAULT_TIMEOUT_MS,
         max_bytes: None,
-        allow_redirects,
+        allow_redirects: false,
     };
+    let _ = allow_redirects;
     let mut resp = http_request_text(
         transport,
         "GET",
@@ -1012,7 +1013,7 @@ pub fn apply_dataset_search_action(
         HttpRequestOptions {
             timeout_ms: 30_000,
             max_bytes: None,
-            allow_redirects: true,
+            allow_redirects: false,
         },
     )?;
     if !(200..300).contains(&resp.status) {
@@ -1274,7 +1275,7 @@ fn call_release_results(
         HttpRequestOptions {
             timeout_ms: 15_000,
             max_bytes: None,
-            allow_redirects: true,
+            allow_redirects: false,
         },
     )?;
     if resp.status == 409 {
@@ -2596,7 +2597,7 @@ pub fn apply_dataset_process_statistics_action(
 
 // --- Source attachment download ---
 
-fn encode_uri_component(s: &str) -> String {
+pub(crate) fn encode_uri_component(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for &b in s.as_bytes() {
         let unreserved = b.is_ascii_alphanumeric()

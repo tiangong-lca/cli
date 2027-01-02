@@ -103,7 +103,7 @@ impl Default for HttpRequestOptions {
         Self {
             timeout_ms: DEFAULT_TIMEOUT_MS,
             max_bytes: None,
-            allow_redirects: true,
+            allow_redirects: false,
         }
     }
 }
@@ -153,9 +153,13 @@ impl HttpTransport for UreqTransport {
         body: Option<&[u8]>,
         options: HttpRequestOptions,
     ) -> Result<RawHttpResponse, AppError> {
+        let has_auth_header = headers.iter().any(|(k, _)| {
+            k.eq_ignore_ascii_case("authorization") || k.eq_ignore_ascii_case("apikey")
+        });
+        let effective_allow_redirects = options.allow_redirects && !has_auth_header;
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
-            .max_redirects(if options.allow_redirects { 10 } else { 0 })
+            .max_redirects(if effective_allow_redirects { 10 } else { 0 })
             .timeout_global(Some(Duration::from_millis(options.timeout_ms)))
             .build();
         let agent: ureq::Agent = config.into();
@@ -206,7 +210,7 @@ impl HttpTransport for UreqTransport {
         })?;
 
         let status = response.status().as_u16();
-        if !options.allow_redirects && matches!(status, 301 | 302 | 303 | 307 | 308) {
+        if !effective_allow_redirects && matches!(status, 301 | 302 | 303 | 307 | 308) {
             return Err(AppError::cli(
                 "REMOTE_REDIRECT_BLOCKED",
                 "HTTP redirects are not allowed.",
@@ -826,15 +830,160 @@ fn is_pid_alive(pid: u32) -> bool {
         std::process::Command::new("kill")
             .args(["-0", &pid.to_string()])
             .output()
-            .is_ok_and(|out| {
+            .map_or(true, |out| {
                 out.status.success()
                     || String::from_utf8_lossy(&out.stderr).contains("Operation not permitted")
             })
     }
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn OpenProcess(access: u32, inherit: i32, pid: u32) -> *mut core::ffi::c_void;
+            fn GetExitCodeProcess(handle: *mut core::ffi::c_void, code: *mut u32) -> i32;
+            fn CloseHandle(handle: *mut core::ffi::c_void) -> i32;
+            fn GetLastError() -> u32;
+        }
+        const PROCESS_QUERY_LIMITED_INFORMATION: u32 = 0x1000;
+        const STILL_ACTIVE: u32 = 259;
+        const ERROR_INVALID_PARAMETER: u32 = 87;
+        // SAFETY: Win32 process-query calls operate on a numeric PID and close any non-null handle before returning.
+        unsafe {
+            let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if handle.is_null() {
+                return GetLastError() != ERROR_INVALID_PARAMETER;
+            }
+            let mut exit_code: u32 = 0;
+            let ok = GetExitCodeProcess(handle, &mut exit_code);
+            let _ = CloseHandle(handle);
+            ok == 0 || exit_code == STILL_ACTIVE
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
     {
         let _ = pid;
-        false
+        true
+    }
+}
+
+fn lock_host_from_vars(hostname: Option<&str>, computername: Option<&str>) -> String {
+    for cand in [hostname, computername].into_iter().flatten() {
+        let trimmed = cand.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    "local".to_string()
+}
+
+fn current_lock_host() -> String {
+    lock_host_from_vars(
+        std::env::var("HOSTNAME").ok().as_deref(),
+        std::env::var("COMPUTERNAME").ok().as_deref(),
+    )
+}
+
+fn next_lock_token() -> String {
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    format!("{}-{nanos}-{seq}", std::process::id())
+}
+
+fn lock_meta_owner_token(raw: &str) -> Option<String> {
+    serde_json::from_str::<Value>(raw.trim())
+        .ok()?
+        .get("ownerToken")
+        .and_then(Value::as_str)
+        .map(ToString::to_string)
+}
+
+fn is_stale_lock_meta(raw: &str, current_host: &str) -> bool {
+    let Ok(val) = serde_json::from_str::<Value>(raw.trim()) else {
+        return false;
+    };
+    let Some(pid) = val.get("ownerPid").and_then(Value::as_u64) else {
+        return false;
+    };
+    let Ok(pid32) = u32::try_from(pid) else {
+        return false;
+    };
+    if pid32 == 0 || is_pid_alive(pid32) {
+        return false;
+    }
+    if let Some(host) = val
+        .get("ownerHost")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        && host != current_host
+    {
+        return false;
+    }
+    true
+}
+
+fn remove_owned_lock_file(path: &Path, own_token: &str) {
+    if let Ok(raw) = fs::read_to_string(path)
+        && lock_meta_owner_token(&raw).as_deref() == Some(own_token)
+    {
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn remove_lock_if_unchanged(lock_path: &Path, before_raw: &str) -> bool {
+    match fs::read_to_string(lock_path) {
+        Ok(after_raw) if after_raw == before_raw => {
+            let _ = fs::remove_file(lock_path);
+            true
+        }
+        Ok(_) => false,
+        Err(_) => true,
+    }
+}
+
+fn try_remove_stale_lock(lock_path: &Path, current_host: &str) -> bool {
+    let Ok(before_raw) = fs::read_to_string(lock_path) else {
+        return !lock_path.exists();
+    };
+    if !is_stale_lock_meta(&before_raw, current_host) {
+        return false;
+    }
+    let reclaim_path = PathBuf::from(format!("{}.reclaim", lock_path.display()));
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&reclaim_path)
+    {
+        Ok(mut rec_file) => {
+            let rec_token = next_lock_token();
+            let meta = json!({
+                "ownerPid": std::process::id(),
+                "ownerHost": current_host,
+                "ownerToken": rec_token,
+                "reason": "stale-lock-reclaim",
+                "updatedAt": format_utc_iso8601(SystemTime::now()),
+            });
+            let _ = rec_file.write_all(
+                format!("{}\n", serde_json::to_string_pretty(&meta).unwrap()).as_bytes(),
+            );
+            drop(rec_file);
+            let removed = remove_lock_if_unchanged(lock_path, &before_raw);
+            remove_owned_lock_file(&reclaim_path, &rec_token);
+            removed
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+            if let Ok(rec_raw) = fs::read_to_string(&reclaim_path)
+                && is_stale_lock_meta(&rec_raw, current_host)
+            {
+                let _ = remove_lock_if_unchanged(&reclaim_path, &rec_raw);
+            }
+            false
+        }
+        Err(_) => false,
     }
 }
 
@@ -859,6 +1008,7 @@ pub fn with_state_file_lock<T>(
             )
         })?;
     }
+    let owner_host = current_lock_host();
     let started = Instant::now();
     loop {
         match OpenOptions::new()
@@ -867,8 +1017,11 @@ pub fn with_state_file_lock<T>(
             .open(&lock_path)
         {
             Ok(mut file) => {
+                let own_token = next_lock_token();
                 let meta = json!({
                     "ownerPid": std::process::id(),
+                    "ownerHost": owner_host,
+                    "ownerToken": own_token,
                     "reason": reason,
                     "updatedAt": format_utc_iso8601(SystemTime::now()),
                 });
@@ -877,16 +1030,11 @@ pub fn with_state_file_lock<T>(
                 );
                 drop(file);
                 let result = task();
-                let _ = fs::remove_file(&lock_path);
+                remove_owned_lock_file(&lock_path, &own_token);
                 return result;
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                if let Ok(raw) = fs::read_to_string(&lock_path)
-                    && let Ok(val) = serde_json::from_str::<Value>(raw.trim())
-                    && let Some(pid) = val.get("ownerPid").and_then(Value::as_u64)
-                    && !is_pid_alive(pid as u32)
-                {
-                    let _ = fs::remove_file(&lock_path);
+                if try_remove_stale_lock(&lock_path, &owner_host) {
                     continue;
                 }
                 if started.elapsed().as_millis() as u64 >= timeout_ms {
@@ -1863,7 +2011,7 @@ mod tests {
         .unwrap();
         assert_eq!(res2.body, "ok");
 
-        // Redirect blocked when allow_redirects = false.
+        // Redirect blocked when allow_redirects = false, and also when Authorization/apikey is present even if allow_redirects = true.
         let url_redir = spawn_once_http(
             b"HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: http://127.0.0.1:1/x\r\nContent-Length: 0\r\n\r\n"
                 .to_vec(),
@@ -1871,6 +2019,40 @@ mod tests {
         assert_eq!(
             transport
                 .request_raw("GET", &url_redir, &[], None, opts(5_000, None, false))
+                .unwrap_err()
+                .code,
+            "REMOTE_REDIRECT_BLOCKED"
+        );
+        let url_auth_redir = spawn_once_http(
+            b"HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: http://127.0.0.1:1/x\r\nContent-Length: 0\r\n\r\n"
+                .to_vec(),
+        );
+        assert_eq!(
+            transport
+                .request_raw(
+                    "GET",
+                    &url_auth_redir,
+                    &[("apikey".to_string(), "sb_pub".to_string())],
+                    None,
+                    opts(5_000, None, true),
+                )
+                .unwrap_err()
+                .code,
+            "REMOTE_REDIRECT_BLOCKED"
+        );
+        let url_bearer_redir = spawn_once_http(
+            b"HTTP/1.1 302 Found\r\nConnection: close\r\nLocation: http://127.0.0.1:1/x\r\nContent-Length: 0\r\n\r\n"
+                .to_vec(),
+        );
+        assert_eq!(
+            transport
+                .request_raw(
+                    "GET",
+                    &url_bearer_redir,
+                    &[("Authorization".to_string(), "Bearer tok".to_string())],
+                    None,
+                    opts(5_000, None, true),
+                )
                 .unwrap_err()
                 .code,
             "REMOTE_REDIRECT_BLOCKED"
@@ -2333,6 +2515,65 @@ mod tests {
                 .code,
             "STATE_LOCK_TIMEOUT"
         );
+        // Lock host resolution, ownership verification, and serialized stale-lock reclamation.
+        assert_eq!(
+            lock_host_from_vars(Some(" host-a "), Some("host-b")),
+            "host-a"
+        );
+        assert_eq!(lock_host_from_vars(Some("  "), Some("host-b")), "host-b");
+        assert_eq!(lock_host_from_vars(None, None), "local");
+        assert!(!is_stale_lock_meta("not-json", "h"));
+        assert!(!is_stale_lock_meta(r#"{"reason":"x"}"#, "h"));
+        assert!(!is_stale_lock_meta(r#"{"ownerPid":999999999999}"#, "h"));
+        assert!(!is_stale_lock_meta(r#"{"ownerPid":0}"#, "h"));
+        assert!(!is_stale_lock_meta(
+            r#"{"ownerPid":999999999,"ownerHost":"other-host"}"#,
+            "local-host"
+        ));
+        assert!(is_stale_lock_meta(
+            r#"{"ownerPid":999999999,"ownerHost":"local-host"}"#,
+            "local-host"
+        ));
+        let owned_lock = dir.join("owned.lock");
+        assert_eq!(lock_meta_owner_token("not-json"), None);
+        fs::write(&owned_lock, r#"{"ownerToken":"tok-other"}"#).unwrap();
+        remove_owned_lock_file(&owned_lock, "tok-mine");
+        assert!(owned_lock.exists());
+        assert!(!remove_lock_if_unchanged(&owned_lock, "different"));
+        assert!(remove_lock_if_unchanged(&dir.join("missing.lock"), "x"));
+        assert!(try_remove_stale_lock(
+            &dir.join("missing.lock"),
+            "local-host"
+        ));
+        // Stale reclaim with existing live .reclaim lock and stale .reclaim lock
+        let stale_rec_lock = dir.join("rec-contend.lock");
+        let stale_rec_file = PathBuf::from(format!("{}.reclaim", stale_rec_lock.display()));
+        fs::write(&stale_rec_lock, r#"{"ownerPid":999999999}"#).unwrap();
+        fs::write(
+            &stale_rec_file,
+            format!(r#"{{"ownerPid":{}}}"#, std::process::id()),
+        )
+        .unwrap();
+        assert!(!try_remove_stale_lock(&stale_rec_lock, "local-host"));
+        fs::write(&stale_rec_file, r#"{"ownerPid":999999999}"#).unwrap();
+        assert!(!try_remove_stale_lock(&stale_rec_lock, "local-host"));
+        assert!(!stale_rec_file.exists());
+        assert!(try_remove_stale_lock(&stale_rec_lock, "local-host"));
+        assert!(!stale_rec_lock.exists());
+        // Non-AlreadyExists error opening .reclaim (reclaim path in invalid dir / existing dir as reclaim? On Unix dir gives AlreadyExists; test invalid path via null byte in lock_path? No: create stale lock, then lock_path with missing parent won't read; test directory cannot open for write -> IsADirectory != AlreadyExists? On Unix create_new(true) on dir returns AlreadyExists. Instead test read-only dir on Unix or non-existent reclaim parent; wait: on Unix/Windows, a lock_path inside a read-only dir? Easier: remove_file after read isn't needed — wait let's check if Err(_) in try_remove_stale_lock is needed or if Err(_) => false is covered by #[cfg(unix)] chmod 0o500!)
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let ro_dir = dir.join("ro-lock-dir");
+            fs::create_dir_all(&ro_dir).unwrap();
+            let ro_lock = ro_dir.join("s.lock");
+            fs::write(&ro_lock, r#"{"ownerPid":999999999}"#).unwrap();
+            fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o500)).unwrap();
+            assert!(!try_remove_stale_lock(&ro_lock, "local-host"));
+            fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let _ = fs::remove_file(&owned_lock);
+
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -3254,6 +3495,65 @@ mod tests {
                 .get("httpStatus")
                 .is_none()
         );
+
+        // Lock host resolution, ownership verification, and serialized stale-lock reclamation.
+        assert_eq!(
+            lock_host_from_vars(Some(" host-a "), Some("host-b")),
+            "host-a"
+        );
+        assert_eq!(lock_host_from_vars(Some("  "), Some("host-b")), "host-b");
+        assert_eq!(lock_host_from_vars(None, None), "local");
+        assert!(!is_stale_lock_meta("not-json", "h"));
+        assert!(!is_stale_lock_meta(r#"{"reason":"x"}"#, "h"));
+        assert!(!is_stale_lock_meta(r#"{"ownerPid":999999999999}"#, "h"));
+        assert!(!is_stale_lock_meta(r#"{"ownerPid":0}"#, "h"));
+        assert!(!is_stale_lock_meta(
+            r#"{"ownerPid":999999999,"ownerHost":"other-host"}"#,
+            "local-host"
+        ));
+        assert!(is_stale_lock_meta(
+            r#"{"ownerPid":999999999,"ownerHost":"local-host"}"#,
+            "local-host"
+        ));
+        let owned_lock = dir.join("owned.lock");
+        assert_eq!(lock_meta_owner_token("not-json"), None);
+        fs::write(&owned_lock, r#"{"ownerToken":"tok-other"}"#).unwrap();
+        remove_owned_lock_file(&owned_lock, "tok-mine");
+        assert!(owned_lock.exists());
+        assert!(!remove_lock_if_unchanged(&owned_lock, "different"));
+        assert!(remove_lock_if_unchanged(&dir.join("missing.lock"), "x"));
+        assert!(try_remove_stale_lock(
+            &dir.join("missing.lock"),
+            "local-host"
+        ));
+        // Stale reclaim with existing live .reclaim lock and stale .reclaim lock
+        let stale_rec_lock = dir.join("rec-contend.lock");
+        let stale_rec_file = PathBuf::from(format!("{}.reclaim", stale_rec_lock.display()));
+        fs::write(&stale_rec_lock, r#"{"ownerPid":999999999}"#).unwrap();
+        fs::write(
+            &stale_rec_file,
+            format!(r#"{{"ownerPid":{}}}"#, std::process::id()),
+        )
+        .unwrap();
+        assert!(!try_remove_stale_lock(&stale_rec_lock, "local-host"));
+        fs::write(&stale_rec_file, r#"{"ownerPid":999999999}"#).unwrap();
+        assert!(!try_remove_stale_lock(&stale_rec_lock, "local-host"));
+        assert!(!stale_rec_file.exists());
+        assert!(try_remove_stale_lock(&stale_rec_lock, "local-host"));
+        assert!(!stale_rec_lock.exists());
+        // Non-AlreadyExists error opening .reclaim (reclaim path in invalid dir / existing dir as reclaim? On Unix dir gives AlreadyExists; test invalid path via null byte in lock_path? No: create stale lock, then lock_path with missing parent won't read; test directory cannot open for write -> IsADirectory != AlreadyExists? On Unix create_new(true) on dir returns AlreadyExists. Instead test read-only dir on Unix or non-existent reclaim parent; wait: on Unix/Windows, a lock_path inside a read-only dir? Easier: remove_file after read isn't needed — wait let's check if Err(_) in try_remove_stale_lock is needed or if Err(_) => false is covered by #[cfg(unix)] chmod 0o500!)
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let ro_dir = dir.join("ro-lock-dir");
+            fs::create_dir_all(&ro_dir).unwrap();
+            let ro_lock = ro_dir.join("s.lock");
+            fs::write(&ro_lock, r#"{"ownerPid":999999999}"#).unwrap();
+            fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o500)).unwrap();
+            assert!(!try_remove_stale_lock(&ro_lock, "local-host"));
+            fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        let _ = fs::remove_file(&owned_lock);
 
         let _ = fs::remove_dir_all(&dir);
     }
