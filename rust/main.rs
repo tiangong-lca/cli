@@ -10,6 +10,9 @@ mod identity;
 mod library;
 mod maintenance;
 mod model_calc;
+mod pcr;
+mod release;
+mod report;
 mod review;
 mod source_compare;
 mod supabase_http;
@@ -1309,7 +1312,41 @@ fn execute_cli(
             };
             return review::run_review_command(&argv[1..], &mut ctx);
         }
-        if matches!(first, "report" | "runtime" | "pcr" | "study" | "release") {
+        if first == "report" {
+            let package_root = envelope::detect_package_root();
+            let mut stdin = std::io::stdin();
+            return report::run_report_command(
+                &argv[1..],
+                cwd,
+                package_root.as_deref(),
+                &mut stdin,
+            );
+        }
+        if first == "release" {
+            let http_transport = supabase_http::UreqTransport;
+            return release::run_release_command(
+                &argv[1..],
+                cwd,
+                env_map,
+                offline,
+                emit_json_stdout,
+                &http_transport,
+            );
+        }
+        if first == "pcr" {
+            let http_transport = supabase_http::UreqTransport;
+            let process_runner = pcr::SystemPcrProcessRunner;
+            let ctx = pcr::PcrCommandContext {
+                env: env_map,
+                offline,
+                emit_json_stdout,
+                platform: env::consts::OS,
+                http_transport: &http_transport,
+                process_runner: &process_runner,
+            };
+            return pcr::run_pcr_command(&argv[1..], &ctx);
+        }
+        if matches!(first, "runtime" | "study") {
             return not_implemented(first, emit_json_stdout);
         }
     }
@@ -1625,11 +1662,17 @@ mod tests {
             &mut BTreeMap::new(),
         );
         assert_eq!(maint_help.exit_code, 0);
+        let report_help = execute_cli(&s(&["report", "--help"]), &dir, &mut BTreeMap::new());
+        assert_eq!(report_help.exit_code, 0);
+        let release_help = execute_cli(&s(&["release", "--help"]), &dir, &mut BTreeMap::new());
+        assert_eq!(release_help.exit_code, 0);
+        let pcr_help = execute_cli(&s(&["pcr", "--help"]), &dir, &mut BTreeMap::new());
+        assert_eq!(pcr_help.exit_code, 0);
 
         for args in [
             s(&["dataset", "model", "build-resulting-process"]),
             s(&["runtime", "describe"]),
-            s(&["--", "report", "render"]),
+            s(&["--", "study", "list"]),
         ] {
             let res = execute_cli(&args, &dir, &mut BTreeMap::new());
             assert_eq!(res.exit_code, 2);

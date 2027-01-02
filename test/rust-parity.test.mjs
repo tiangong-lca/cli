@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   chmodSync,
   existsSync,
@@ -5591,12 +5592,836 @@ parityTest(
   },
 );
 
+parityTest(
+  'Track B6.1 release, report render, and pcr match TypeScript CLI over loopback and offline fixtures',
+  async () => {
+    assert.ok(existsSync(rustBin), `Missing compiled Rust binary at ${rustBin}`);
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'cli-rust-parity-b61-'));
+    const uid = '11111111-1111-4111-8111-111111111111';
+    const runId = '22222222-2222-4222-8222-222222222222';
+    const pkgId = '33333333-3333-4333-8333-333333333333';
+    const artId = '44444444-4444-4444-8444-444444444444';
+    const downloadBytes = Buffer.from('track-b61-signed-artifact-payload');
+    const downloadSha = createHash('sha256').update(downloadBytes).digest('hex');
+    const receivedPuts = [];
+
+    const server = http.createServer(async (req, res) => {
+      const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const rawBuf = Buffer.concat(chunks);
+      const sendJson = (status, obj) => {
+        res.writeHead(status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(obj));
+      };
+      if (u.pathname === '/auth/v1/user') {
+        return sendJson(200, { id: uid, role: 'authenticated', email: 'mgr@example.com' });
+      }
+      if (req.method === 'PUT' && u.pathname.startsWith('/storage/v1/object/upload/sign/')) {
+        receivedPuts.push({
+          path: u.pathname,
+          token: u.searchParams.get('token'),
+          len: rawBuf.length,
+        });
+        return sendJson(200, { Key: u.pathname });
+      }
+      if (req.method === 'GET' && u.pathname.startsWith('/signed-download/')) {
+        res.writeHead(200, {
+          'content-type': 'application/octet-stream',
+          'content-length': String(downloadBytes.length),
+        });
+        res.end(downloadBytes);
+        return;
+      }
+      if (req.method === 'POST' && u.pathname === '/functions/v1/app_lca_release_commands') {
+        const body = JSON.parse(rawBuf.toString('utf8'));
+        const origin = `http://${req.headers.host}`;
+        if (body.action === 'create_artifact_uploads') {
+          const signed = body.artifacts.map((a) => ({
+            ...a,
+            storageBucket: 'lca_results',
+            objectKey: `lca-releases/${a.profileId}/${a.format}.zip`,
+            token: 'tok-upload-secret',
+          }));
+          return sendJson(200, { ok: true, data: signed });
+        }
+        if (body.action === 'get_calculation_bundle') {
+          return sendJson(200, {
+            ok: true,
+            data: {
+              packageId: pkgId,
+              calculationBundle: {
+                calculationId: 'calc-b61',
+                bundleContentHash: 'c'.repeat(64),
+                manifest: { scope: { processCount: 7 } },
+                artifacts: [
+                  {
+                    path: 'chunks/lci-00000.jsonl.gz',
+                    sha256: downloadSha,
+                    byteSize: downloadBytes.length,
+                    mediaType: 'application/gzip',
+                    signedDownloadUrl: `${origin}/signed-download/chunk.gz?sig=1`,
+                  },
+                ],
+              },
+            },
+          });
+        }
+        if (body.action === 'create_artifact_download') {
+          return sendJson(200, {
+            ok: true,
+            data: {
+              artifactId: artId,
+              sha256: downloadSha,
+              byteSize: downloadBytes.length,
+              mediaType: 'application/zip',
+              signedDownloadUrl: `${origin}/signed-download/art.zip?sig=1`,
+            },
+          });
+        }
+        return sendJson(200, {
+          ok: true,
+          data: {
+            releaseRunId: runId,
+            releaseVersion: '2026.01.0',
+            status: 'ready',
+            echoAction: body.action,
+            hasCredFp: typeof body.credentialFingerprint === 'string',
+          },
+        });
+      }
+      return sendJson(404, { code: 'NOT_FOUND' });
+    });
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const origin = `http://127.0.0.1:${port}`;
+    const env = {
+      TIANGONG_LCA_API_BASE_URL: origin,
+      TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test',
+      TIANGONG_LCA_AUTH_MODE: 'access-token',
+      TIANGONG_LCA_ACCESS_TOKEN: 'tok-release-test',
+    };
+
+    try {
+      // --- 1. release parity ---
+      for (const hArgs of [['release'], ['release', '--help'], ['release', 'prepare', '--help']]) {
+        const tsH = await runProcessAsync(process.execPath, [tsBin, ...hArgs], dir, env);
+        const rsH = await runProcessAsync(rustBin, hArgs, dir, env);
+        assert.equal(rsH.status, tsH.status);
+        assert.equal(rsH.stdout, tsH.stdout, `help mismatch: ${hArgs.join(' ')}`);
+      }
+
+      const relInput = path.join(dir, 'rel-input.json');
+      writeFileSync(
+        relInput,
+        JSON.stringify({ releaseRunId: runId, credentialFingerprint: 'must-be-stripped' }),
+      );
+      for (const dryArgs of [
+        ['release', 'prepare', '--input', relInput, '--dry-run', '--json'],
+        ['release', 'publish', '--input', relInput, '--dry-run', '--json'],
+        ['release', 'status', '--release-run-id', runId, '--dry-run', '--json'],
+        ['release', 'current', '--dry-run'],
+      ]) {
+        const tsR = await runProcessAsync(process.execPath, [tsBin, ...dryArgs], dir, env);
+        const rsR = await runProcessAsync(rustBin, dryArgs, dir, env);
+        assert.equal(rsR.status, tsR.status, dryArgs.join(' '));
+        assert.equal(rsR.stdout, tsR.stdout, dryArgs.join(' '));
+      }
+
+      for (const liveArgs of [
+        ['release', 'prepare', '--input', relInput, '--json'],
+        ['release', 'publish', '--input', relInput, '--json'],
+        ['release', 'status', '--release-run-id', runId, '--json'],
+        ['release', 'current'],
+      ]) {
+        const tsR = await runProcessAsync(process.execPath, [tsBin, ...liveArgs], dir, env);
+        const rsR = await runProcessAsync(rustBin, liveArgs, dir, env);
+        assert.equal(rsR.status, tsR.status, liveArgs.join(' '));
+        assert.equal(rsR.stdout, tsR.stdout, liveArgs.join(' '));
+      }
+
+      // Upload 4 local ZIPs -> exact JSON + receipt parity
+      const pairs = [
+        ['unit-process-full-closure.v1', 'tidas'],
+        ['unit-process-full-closure.v1', 'ilcd'],
+        ['standalone-lifecyclemodel-result-full-closure.v1', 'tidas'],
+        ['standalone-lifecyclemodel-result-full-closure.v1', 'ilcd'],
+      ];
+      const upArtifacts = pairs.map(([profileId, format], idx) => {
+        const buf = Buffer.from(`zip-content-${idx}`);
+        const file = path.join(dir, `art-${idx}.zip`);
+        writeFileSync(file, buf);
+        return {
+          profileId,
+          format,
+          sha256: createHash('sha256').update(buf).digest('hex'),
+          byteSize: buf.length,
+          mediaType: 'application/zip',
+          path: `art-${idx}.zip`,
+        };
+      });
+      const upInput = path.join(dir, 'upload-req.json');
+      writeFileSync(
+        upInput,
+        JSON.stringify({
+          releaseRunId: runId,
+          publishPlanHash: 'a'.repeat(64),
+          artifacts: [upArtifacts[3], upArtifacts[1], upArtifacts[0], upArtifacts[2]],
+        }),
+      );
+      const tsUpOut = path.join(dir, 'ts-upload-receipt.json');
+      const rsUpOut = path.join(dir, 'rs-upload-receipt.json');
+      const tsUp = await runProcessAsync(
+        process.execPath,
+        [tsBin, 'release', 'upload', '--input', upInput, '--output', tsUpOut, '--json'],
+        dir,
+        env,
+      );
+      const rsUp = await runProcessAsync(
+        rustBin,
+        ['release', 'upload', '--input', upInput, '--output', rsUpOut, '--json'],
+        dir,
+        env,
+      );
+      assert.equal(rsUp.status, 0);
+      assert.equal(tsUp.status, 0);
+      const tsUpJson = JSON.parse(tsUp.stdout);
+      const rsUpJson = JSON.parse(rsUp.stdout);
+      tsUpJson.output.path = '<OUT>';
+      rsUpJson.output.path = '<OUT>';
+      assert.deepEqual(rsUpJson, tsUpJson);
+      assert.equal(readFileSync(rsUpOut, 'utf8'), readFileSync(tsUpOut, 'utf8'));
+      assert.equal(receivedPuts.length, 8);
+
+      // calculation-bundle, calculation-artifact, artifact-download
+      const tsBundleOut = path.join(dir, 'ts-bundle.json');
+      const rsBundleOut = path.join(dir, 'rs-bundle.json');
+      const tsBundle = await runProcessAsync(
+        process.execPath,
+        [
+          tsBin,
+          'release',
+          'calculation-bundle',
+          '--package-id',
+          pkgId,
+          '--output',
+          tsBundleOut,
+          '--json',
+        ],
+        dir,
+        env,
+      );
+      const rsBundle = await runProcessAsync(
+        rustBin,
+        ['release', 'calculation-bundle', '--package-id', pkgId, '--output', rsBundleOut, '--json'],
+        dir,
+        env,
+      );
+      assert.equal(rsBundle.status, 0);
+      assert.equal(tsBundle.status, 0);
+      assert.equal(readFileSync(rsBundleOut, 'utf8'), readFileSync(tsBundleOut, 'utf8'));
+
+      const tsChunkOut = path.join(dir, 'ts-chunk.gz');
+      const rsChunkOut = path.join(dir, 'rs-chunk.gz');
+      const tsChunk = await runProcessAsync(
+        process.execPath,
+        [
+          tsBin,
+          'release',
+          'calculation-artifact',
+          '--package-id',
+          pkgId,
+          '--artifact-path',
+          'chunks/lci-00000.jsonl.gz',
+          '--output',
+          tsChunkOut,
+          '--json',
+        ],
+        dir,
+        env,
+      );
+      const rsChunk = await runProcessAsync(
+        rustBin,
+        [
+          'release',
+          'calculation-artifact',
+          '--package-id',
+          pkgId,
+          '--artifact-path',
+          'chunks/lci-00000.jsonl.gz',
+          '--output',
+          rsChunkOut,
+          '--json',
+        ],
+        dir,
+        env,
+      );
+      assert.equal(rsChunk.status, 0);
+      assert.equal(tsChunk.status, 0);
+      assert.deepEqual(readFileSync(rsChunkOut), readFileSync(tsChunkOut));
+
+      const tsArtOut = path.join(dir, 'ts-art.zip');
+      const rsArtOut = path.join(dir, 'rs-art.zip');
+      const tsArt = await runProcessAsync(
+        process.execPath,
+        [
+          tsBin,
+          'release',
+          'artifact-download',
+          '--artifact-id',
+          artId,
+          '--output',
+          tsArtOut,
+          '--json',
+        ],
+        dir,
+        env,
+      );
+      const rsArt = await runProcessAsync(
+        rustBin,
+        ['release', 'artifact-download', '--artifact-id', artId, '--output', rsArtOut, '--json'],
+        dir,
+        env,
+      );
+      assert.equal(rsArt.status, 0);
+      assert.equal(tsArt.status, 0);
+      assert.deepEqual(readFileSync(rsArtOut), readFileSync(tsArtOut));
+
+      // Offline release fails closed with exit 69
+      const rsRelOff = await runProcessAsync(
+        rustBin,
+        ['--offline', 'release', 'current', '--json'],
+        dir,
+        env,
+      );
+      assert.equal(rsRelOff.status, 69);
+      assert.equal(JSON.parse(rsRelOff.stdout).error.code, 'CLI_OFFLINE_NETWORK_BLOCKED');
+
+      // --- 2. report render parity (BYTE-FOR-BYTE HTML EQUALITY!) ---
+      for (const rh of [
+        ['report', '--help'],
+        ['report', '--help', '--json'],
+        ['report', 'render', '--help'],
+      ]) {
+        const tsH = await runProcessAsync(process.execPath, [tsBin, ...rh], dir, env);
+        const rsH = await runProcessAsync(rustBin, rh, dir, env);
+        assert.equal(rsH.status, tsH.status);
+        assert.equal(rsH.stdout, tsH.stdout, `report help mismatch: ${rh.join(' ')}`);
+      }
+      const reportDoc = {
+        title: { en: 'Battery Cell LCA & <Benchmark>', zh: '电池单体生命周期评价' },
+        subtitle: { en: 'B6.1 byte-for-byte HTML parity' },
+        language: 'zh',
+        sources: [
+          {
+            id: 's1',
+            title: { en: 'ISO 14040', zh: 'ISO 14040 标准' },
+            url: 'https://example.org/iso',
+            note: 'Primary standard',
+          },
+          { id: 's2', title: 'Internal inventory' },
+        ],
+        sections: [
+          {
+            title: { en: 'Inventory', zh: '清单汇总' },
+            body: { en: 'Summary prose.', zh: '汇总说明。' },
+            sources: ['s1', 's1', 's2'],
+            table: {
+              columns: [
+                { en: 'Item', zh: '项目' },
+                { en: 'Amount', zh: '数值' },
+              ],
+              rows: Array.from({ length: 12 }, (_, i) => [
+                { en: `Flow ${i}`, zh: `流 ${i}` },
+                i === 0 ? 1234.5 : i * 0.25,
+              ]),
+            },
+          },
+        ],
+        model: {
+          referenceNodeId: 'n1',
+          nodes: [
+            {
+              id: 'n1',
+              label: { en: 'Cell Assembly', zh: '电芯装配' },
+              kind: 'foreground',
+              details: 'Main assembly line',
+              inputs: [
+                'General auxiliary',
+                {
+                  id: 'in1',
+                  label: 'Cathode',
+                  amount: 0.45,
+                  unit: 'kg',
+                  reference: true,
+                  note: 'NMC',
+                },
+                { id: 'in2', label: 'Electricity', amount: 12.5, unit: 'kWh' },
+              ],
+              outputs: [
+                { id: 'out1', label: 'Battery cell', amount: 1, unit: 'unit', reference: true },
+                { id: 'out2', label: 'Scrap', amount: 0.02, unit: 'kg' },
+              ],
+              sources: ['s1'],
+            },
+            {
+              id: 'n2',
+              label: { en: 'Grid Power', zh: '电网电力' },
+              kind: 'background',
+              outputs: [{ id: 'g_out', label: 'Electricity', amount: 1, unit: 'kWh' }],
+            },
+            {
+              id: 'n3',
+              label: 'Recycling',
+              kind: 'foreground',
+              inputs: [{ id: 'r_in', label: 'Scrap', amount: 1, unit: 'kg' }],
+              outputs: [{ id: 'r_out', label: 'Recovered', amount: 0.8, unit: 'kg' }],
+            },
+          ],
+          edges: [
+            {
+              id: 'e1',
+              from: 'n2',
+              to: 'n1',
+              label: 'Power supply',
+              amount: 12.5,
+              unit: 'kWh',
+              exchanges: { from: 'g_out', to: 'in2' },
+            },
+            {
+              id: 'e2',
+              from: 'n1',
+              to: 'n3',
+              label: 'Scrap stream',
+              amount: 0.02,
+              unit: 'kg',
+              exchanges: { from: 'out2', to: 'r_in' },
+            },
+            {
+              id: 'e3',
+              from: 'n3',
+              to: 'n1',
+              label: 'Closed loop',
+              exchanges: { from: 'r_out', to: 'in1' },
+            },
+          ],
+        },
+        results: [
+          {
+            label: { en: 'Climate change', zh: '气候变化' },
+            value: 84.321,
+            unit: 'kg CO2-eq',
+            context: '1 kWh',
+            method: 'EF 3.1',
+            summary: true,
+          },
+          { label: 'Water use', value: 0.004567, unit: 'm3', summary: true },
+          { label: 'Resource use', value: 123456, unit: 'MJ' },
+        ],
+        analysis: {
+          contributions: [
+            {
+              title: { en: 'Hotspots', zh: '热点贡献' },
+              unit: 'kg CO2-eq',
+              total: 84.321,
+              sources: ['s1'],
+              items: [
+                { label: 'Cathode', value: 60.2, nodeId: 'n1' },
+                { label: 'Electricity', value: 28.121, nodeId: 'n2' },
+                { label: 'Recycling credit', value: -4.0, nodeId: 'n3' },
+              ],
+            },
+          ],
+          sensitivity: [
+            {
+              title: 'Grid mix sensitivity',
+              unit: 'kg CO2-eq',
+              baseline: 84.321,
+              sources: ['s2'],
+              scenarios: [
+                { label: '100% solar', value: 58.1, description: 'Low-carbon grid' },
+                { label: 'Coal-heavy', value: 102.4 },
+              ],
+            },
+            {
+              title: 'Zero baseline',
+              unit: 'kg',
+              baseline: 0,
+              scenarios: [{ label: 'Shift', value: 1.25 }],
+            },
+          ],
+        },
+        interpretation: {
+          body: { en: 'Cathode dominates.', zh: '正极材料占主导。' },
+          sources: ['s1'],
+        },
+        limitations: ['Secondary background data for regional grid.'],
+      };
+      const repIn = path.join(dir, 'report-in.json');
+      writeFileSync(repIn, JSON.stringify(reportDoc));
+      const tsHtmlPath = path.join(dir, 'ts-report.html');
+      const rsHtmlPath = path.join(dir, 'rs-report.html');
+      const tsRep = await runProcessAsync(
+        process.execPath,
+        [tsBin, 'report', 'render', '--input', repIn, '--output', tsHtmlPath, '--json'],
+        dir,
+        env,
+      );
+      const rsRep = await runProcessAsync(
+        rustBin,
+        ['report', 'render', '--input', repIn, '--output', rsHtmlPath, '--json'],
+        dir,
+        env,
+      );
+      assert.equal(rsRep.status, 0, rsRep.stdout + rsRep.stderr);
+      assert.equal(tsRep.status, 0, tsRep.stdout + tsRep.stderr);
+      assert.equal(
+        readFileSync(rsHtmlPath, 'utf8'),
+        readFileSync(tsHtmlPath, 'utf8'),
+        'Rendered HTML must be byte-for-byte identical between TS and Rust',
+      );
+      const tsRepEnv = JSON.parse(tsRep.stdout);
+      const rsRepEnv = JSON.parse(rsRep.stdout);
+      tsRepEnv.artifacts[0].path = '<HTML>';
+      rsRepEnv.artifacts[0].path = '<HTML>';
+      assert.deepEqual(rsRepEnv, tsRepEnv);
+
+      // Report invalid input error parity
+      const badRepIn = path.join(dir, 'bad-report.json');
+      writeFileSync(badRepIn, JSON.stringify({ title: '' }));
+      const tsBadRep = await runProcessAsync(
+        process.execPath,
+        [
+          tsBin,
+          'report',
+          'render',
+          '--input',
+          badRepIn,
+          '--output',
+          path.join(dir, 'x.html'),
+          '--json',
+        ],
+        dir,
+        env,
+      );
+      const rsBadRep = await runProcessAsync(
+        rustBin,
+        ['report', 'render', '--input', badRepIn, '--output', path.join(dir, 'y.html'), '--json'],
+        dir,
+        env,
+      );
+      assert.equal(rsBadRep.status, tsBadRep.status);
+      assert.deepEqual(JSON.parse(rsBadRep.stdout), JSON.parse(tsBadRep.stdout));
+
+      // --- 3. pcr parity (offline local snapshot + external Node tool + exec) ---
+      for (const ph of [['pcr'], ['pcr', '--help'], ['pcr', 'snapshot', '--help']]) {
+        const tsH = await runProcessAsync(process.execPath, [tsBin, ...ph], dir, env);
+        const rsH = await runProcessAsync(rustBin, ph, dir, env);
+        assert.equal(rsH.status, tsH.status);
+        assert.equal(rsH.stdout, tsH.stdout, `pcr help mismatch: ${ph.join(' ')}`);
+      }
+
+      const legacyCommit = 'dc0638e2814c7108a6e4dea6d701c02824b3658d';
+      const legacyFp = 'sha256:79e28dac12e712c30cc77e1cb0a86f3ed63a06e10a1fb22602213456ef906090';
+      const pcrLocal = path.join(dir, 'pcr-local');
+      const pcrTool = path.join(dir, 'pcr-tool');
+      mkdirSync(pcrLocal, { recursive: true });
+      mkdirSync(pcrTool, { recursive: true });
+      const dbBytes = Buffer.from('PCR parity snapshot bytes.');
+      const dbSha = createHash('sha256').update(dbBytes).digest('hex');
+      const sidecar = {
+        kind: 'tiangong-pcr-library',
+        format_version: 1,
+        snapshot: {
+          available_languages: ['en-US'],
+          content_version: '0.4.1',
+          source_commit: legacyCommit,
+          source_sha256: `sha256:${'1'.repeat(64)}`,
+        },
+        bytes: dbBytes.length,
+        sha256: `sha256:${dbSha}`,
+        index_sha256: {
+          records: `sha256:${'2'.repeat(64)}`,
+          aliases: `sha256:${'2'.repeat(64)}`,
+          coverage: `sha256:${'2'.repeat(64)}`,
+          files: `sha256:${'2'.repeat(64)}`,
+        },
+      };
+      const libFile = path.join(pcrLocal, 'library.sqlite');
+      writeFileSync(libFile, dbBytes);
+      writeFileSync(`${libFile}.json`, JSON.stringify(sidecar));
+      writeFileSync(
+        path.join(pcrTool, 'package.json'),
+        JSON.stringify({
+          name: '@tiangong-lca/pcr',
+          version: '0.4.1',
+          type: 'module',
+          gitHead: legacyCommit,
+          bin: { 'tiangong-pcr': 'entry.js' },
+          dependencies: {},
+        }),
+      );
+      writeFileSync(
+        path.join(pcrTool, 'product-release.json'),
+        JSON.stringify({
+          schema: 1,
+          version: '0.4.1',
+          tag: 'v0.4.1',
+          sourceCommit: legacyCommit,
+          sourceFingerprint: legacyFp,
+        }),
+      );
+      writeFileSync(
+        path.join(pcrTool, 'entry.js'),
+        'import fs from "node:fs"; const args=process.argv.slice(2); console.log(JSON.stringify(args[0]==="library"&&args[1]==="verify"?{tool_version:"0.4.1",...JSON.parse(fs.readFileSync(args[args.indexOf("--library")+1]+".json","utf8")),verified:true}:{args,pcrEnv:process.env.PCR_LIBRARY??null}));',
+      );
+
+      const pcrEnv = {
+        ...process.env,
+        PCR_LIBRARY: '/should-be-cleared',
+      };
+      const tsTask = path.join(dir, 'pcr-task-ts');
+      const rsTask = path.join(dir, 'pcr-task-rs');
+      const tsCache = path.join(dir, 'pcr-cache-ts');
+      const rsCache = path.join(dir, 'pcr-cache-rs');
+
+      // Status missing -> exit 2
+      const tsMiss = await runProcessAsync(
+        process.execPath,
+        [
+          tsBin,
+          'pcr',
+          'snapshot',
+          'status',
+          '--task-dir',
+          tsTask,
+          '--cache-dir',
+          tsCache,
+          '--json',
+        ],
+        dir,
+        pcrEnv,
+      );
+      const rsMiss = await runProcessAsync(
+        rustBin,
+        ['pcr', 'snapshot', 'status', '--task-dir', rsTask, '--cache-dir', rsCache, '--json'],
+        dir,
+        pcrEnv,
+      );
+      assert.equal(rsMiss.status, 2);
+      assert.equal(tsMiss.status, 2);
+      const tsMissJ = JSON.parse(tsMiss.stdout);
+      const rsMissJ = JSON.parse(rsMiss.stdout);
+      tsMissJ.lock_file = '<LOCK>';
+      rsMissJ.lock_file = '<LOCK>';
+      assert.deepEqual(rsMissJ, tsMissJ);
+
+      // Ensure with local library + explicit Node tool-root -> identical cacheKey, tool content_sha256, and verification receipt!
+      const tsEns = await runProcessAsync(
+        process.execPath,
+        [
+          tsBin,
+          'pcr',
+          'snapshot',
+          'ensure',
+          '--task-dir',
+          tsTask,
+          '--cache-dir',
+          tsCache,
+          '--library',
+          libFile,
+          '--library-sha256',
+          `sha256:${dbSha}`,
+          '--tool-root',
+          pcrTool,
+          '--json',
+        ],
+        dir,
+        pcrEnv,
+      );
+      const rsEns = await runProcessAsync(
+        rustBin,
+        [
+          'pcr',
+          'snapshot',
+          'ensure',
+          '--task-dir',
+          rsTask,
+          '--cache-dir',
+          rsCache,
+          '--library',
+          libFile,
+          '--library-sha256',
+          `sha256:${dbSha}`,
+          '--tool-root',
+          pcrTool,
+          '--json',
+        ],
+        dir,
+        pcrEnv,
+      );
+      assert.equal(rsEns.status, 0, rsEns.stdout + rsEns.stderr);
+      assert.equal(tsEns.status, 0, tsEns.stdout + tsEns.stderr);
+      const tsEnsJ = JSON.parse(tsEns.stdout);
+      const rsEnsJ = JSON.parse(rsEns.stdout);
+      assert.equal(
+        path.basename(path.dirname(rsEnsJ.library)),
+        path.basename(path.dirname(tsEnsJ.library)),
+        'PCR snapshot cacheKey hash must match TS byte-for-byte',
+      );
+      assert.equal(
+        readFileSync(path.join(rsTask, 'pcr-snapshot-lock.json'), 'utf8'),
+        readFileSync(path.join(tsTask, 'pcr-snapshot-lock.json'), 'utf8'),
+      );
+      assert.equal(
+        readFileSync(path.join(rsTask, 'pcr-tool-lock.json'), 'utf8'),
+        readFileSync(path.join(tsTask, 'pcr-tool-lock.json'), 'utf8'),
+      );
+      assert.equal(
+        readFileSync(path.join(rsTask, 'pcr-library-verification.json'), 'utf8'),
+        readFileSync(path.join(tsTask, 'pcr-library-verification.json'), 'utf8'),
+      );
+      tsEnsJ.library = '<LIB>';
+      rsEnsJ.library = '<LIB>';
+      tsEnsJ.lock_file = '<LOCK>';
+      rsEnsJ.lock_file = '<LOCK>';
+      assert.deepEqual(rsEnsJ, tsEnsJ);
+
+      // Exec guidance (appends --library) + calculate (local-only)
+      const tsExec = await runProcessAsync(
+        process.execPath,
+        [
+          tsBin,
+          'pcr',
+          'exec',
+          '--task-dir',
+          tsTask,
+          '--cache-dir',
+          tsCache,
+          '--',
+          'guidance',
+          '--pcr',
+          'a',
+        ],
+        dir,
+        pcrEnv,
+      );
+      const rsExec = await runProcessAsync(
+        rustBin,
+        [
+          'pcr',
+          'exec',
+          '--task-dir',
+          rsTask,
+          '--cache-dir',
+          rsCache,
+          '--',
+          'guidance',
+          '--pcr',
+          'a',
+        ],
+        dir,
+        pcrEnv,
+      );
+      assert.equal(rsExec.status, 0);
+      assert.equal(tsExec.status, 0);
+      const tsExJ = JSON.parse(tsExec.stdout);
+      const rsExJ = JSON.parse(rsExec.stdout);
+      assert.equal(rsExJ.pcrEnv, null);
+      assert.equal(tsExJ.pcrEnv, null);
+      assert.equal(rsExJ.args[3], '--library');
+      assert.equal(rsExJ.args[5], '--library-sha256');
+      assert.equal(rsExJ.args[6], tsExJ.args[6]);
+
+      const tsCalc = await runProcessAsync(
+        process.execPath,
+        [
+          tsBin,
+          'pcr',
+          'exec',
+          '--task-dir',
+          tsTask,
+          '--cache-dir',
+          tsCache,
+          '--',
+          'calculate',
+          '--input',
+          'x.json',
+        ],
+        dir,
+        pcrEnv,
+      );
+      const rsCalc = await runProcessAsync(
+        rustBin,
+        [
+          'pcr',
+          'exec',
+          '--task-dir',
+          rsTask,
+          '--cache-dir',
+          rsCache,
+          '--',
+          'calculate',
+          '--input',
+          'x.json',
+        ],
+        dir,
+        pcrEnv,
+      );
+      assert.equal(rsCalc.status, 0);
+      assert.equal(rsCalc.stdout, tsCalc.stdout);
+
+      // PCR argument error parity
+      const tsPcrErr = await runProcessAsync(
+        process.execPath,
+        [
+          tsBin,
+          'pcr',
+          'exec',
+          '--task-dir',
+          tsTask,
+          '--cache-dir',
+          tsCache,
+          '--',
+          'guidance',
+          '--library=/evil',
+        ],
+        dir,
+        pcrEnv,
+      );
+      const rsPcrErr = await runProcessAsync(
+        rustBin,
+        [
+          'pcr',
+          'exec',
+          '--task-dir',
+          rsTask,
+          '--cache-dir',
+          rsCache,
+          '--',
+          'guidance',
+          '--library=/evil',
+        ],
+        dir,
+        pcrEnv,
+      );
+      assert.equal(rsPcrErr.status, tsPcrErr.status);
+      assert.equal(rsPcrErr.stderr, tsPcrErr.stderr);
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
 parityTest('Rust CLI fails explicitly on unimplemented commands without forwarding to Node', () => {
   assert.ok(existsSync(rustBin), `Missing compiled Rust binary at ${rustBin}`);
   const dir = mkdtempSync(path.join(os.tmpdir(), 'cli-rust-parity-unimpl-'));
   try {
     for (const args of [
-      ['report', 'render', '--json'],
+      ['runtime', 'describe', '--json'],
+      ['study', 'list', '--json'],
       ['dataset', 'model', 'build-resulting-process', '--input', '-', '--json'],
     ]) {
       const res = runProcess(rustBin, args, dir, { PATH: '' });

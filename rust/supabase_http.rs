@@ -178,6 +178,13 @@ impl HttpTransport for UreqTransport {
                 }
                 req.send(body.unwrap_or(&[]))
             }
+            "PUT" => {
+                let mut req = agent.put(url);
+                for (k, v) in headers {
+                    req = req.header(k.as_str(), v.as_str());
+                }
+                req.send(body.unwrap_or(&[]))
+            }
             _ => {
                 return Err(AppError::cli(
                     "REMOTE_REQUEST_FAILED",
@@ -2045,6 +2052,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(res2.body, "ok");
+
+        let url_put = spawn_once_http(
+            b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 3\r\n\r\nput".to_vec(),
+        );
+        let res_put = http_request_text(
+            &transport,
+            "PUT",
+            &url_put,
+            &[("X-Test".to_string(), "1".to_string())],
+            Some("xyz"),
+            opts(5_000, None, false),
+        )
+        .unwrap();
+        assert_eq!(res_put.body, "put");
 
         // Redirect blocked when allow_redirects = false, and also when Authorization/apikey is present even if allow_redirects = true.
         let url_redir = spawn_once_http(
