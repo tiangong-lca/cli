@@ -7,6 +7,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -5596,7 +5597,7 @@ parityTest(
   'Track B6.1 release, report render, and pcr match TypeScript CLI over loopback and offline fixtures',
   async () => {
     assert.ok(existsSync(rustBin), `Missing compiled Rust binary at ${rustBin}`);
-    const dir = mkdtempSync(path.join(os.tmpdir(), 'cli-rust-parity-b61-'));
+    const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'cli-rust-parity-b61-')));
     const uid = '11111111-1111-4111-8111-111111111111';
     const runId = '22222222-2222-4222-8222-222222222222';
     const pkgId = '33333333-3333-4333-8333-333333333333';
