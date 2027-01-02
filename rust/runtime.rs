@@ -4096,6 +4096,7 @@ mod tests {
         assert!(read_runtime_lease(&fresh_cache, &bad_lease_key).is_err());
         fs::write(fresh_cache.join("leases").join(format!("{bad_lease_key}.json")), format!("{{\"schema\":\"{RUNTIME_LEASE_SCHEMA}\",\"id\":\"other\",\"owner\":\"y\",\"components\":[\"{}\"]}}\n", "1".repeat(64))).unwrap();
         assert!(read_runtime_lease(&fresh_cache, &bad_lease_key).is_err());
+        assert!(leased_runtime_keys(&fresh_cache).is_err());
         fs::write(fresh_cache.join("leases").join("bad-name.json"), "{}").unwrap();
         assert!(leased_runtime_keys(&fresh_cache).is_err());
 
