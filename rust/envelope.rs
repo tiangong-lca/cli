@@ -48,6 +48,17 @@ impl AppError {
         }
     }
 
+    pub fn input_cat(
+        code: &str,
+        message: impl Into<String>,
+        category: CommandErrorCategory,
+    ) -> Self {
+        Self {
+            category: Some(category),
+            ..Self::input(code, message)
+        }
+    }
+
     pub fn input_with_details(code: &str, message: impl Into<String>, details: Value) -> Self {
         Self {
             details: Some(Box::new(details)),
@@ -63,6 +74,18 @@ impl AppError {
             exit_code: Some(exit_code),
             is_input: false,
             details: None,
+        }
+    }
+
+    pub fn cli_with_details(
+        code: &str,
+        message: impl Into<String>,
+        exit_code: u8,
+        details: Value,
+    ) -> Self {
+        Self {
+            details: Some(Box::new(details)),
+            ..Self::cli(code, message, exit_code)
         }
     }
 

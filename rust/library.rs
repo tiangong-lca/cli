@@ -2229,7 +2229,11 @@ pub fn run_library_command(args: &[String], ctx: &LibraryCommandContext<'_>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::supabase_http::HttpResponse;
+    use crate::supabase_http::{HttpRequestOptions, RawHttpResponse};
+    struct HttpResponse {
+        status: u16,
+        body: String,
+    }
     use crate::tidas_exec::{
         IMPORT_REPORT_SCHEMA, INVOCATION_CONTEXT_SCHEMA, OPERATION_REPORT_SCHEMA,
         TidasProcessOutput,
@@ -2355,16 +2359,20 @@ mod tests {
     }
 
     impl HttpTransport for StubHttp {
-        fn request(
+        fn request_raw(
             &self,
             _method: &str,
             url: &str,
             _headers: &[(String, String)],
-            _body: Option<&str>,
-            _timeout_ms: u64,
-            _max_bytes: Option<usize>,
-        ) -> Result<HttpResponse, AppError> {
-            Ok((self.handler.borrow_mut())(url))
+            _body: Option<&[u8]>,
+            _options: HttpRequestOptions,
+        ) -> Result<RawHttpResponse, AppError> {
+            let r = (self.handler.borrow_mut())(url);
+            Ok(RawHttpResponse {
+                status: r.status,
+                headers: BTreeMap::new(),
+                body: r.body.into_bytes(),
+            })
         }
     }
 
@@ -2703,7 +2711,13 @@ mod tests {
                 body: "{}".to_string(),
             })),
         };
-        let _ = shared_stub_http.request("GET", "http://127.0.0.1", &[], None, 100, None);
+        let _ = shared_stub_http.request_raw(
+            "GET",
+            "http://127.0.0.1",
+            &[],
+            None,
+            HttpRequestOptions::default(),
+        );
         let ctx_ok = LibraryCommandContext {
             cwd: &dir,
             env: &env,

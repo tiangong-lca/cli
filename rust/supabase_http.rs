@@ -1,10 +1,11 @@
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
-use std::fs;
-use std::io::Read;
+use std::fs::{self, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use url::Url;
 
 use crate::envelope::{AppError, format_utc_iso8601, resolve_path, write_private_file_atomic};
@@ -13,10 +14,14 @@ pub const PRODUCTION_PROJECT_URL: &str = "https://qgzvkongdjqiiamzbbts.supabase.
 pub const PRODUCTION_API_BASE_URL: &str = "https://qgzvkongdjqiiamzbbts.supabase.co/functions/v1";
 pub const PRODUCTION_PUBLISHABLE_KEY: &str = "sb_publishable_EFWH4E61tpAtf82WQ37xTA_Fxa5OPyg";
 pub const PRODUCTION_OAUTH_CLIENT_ID: &str = "1837c6d3-3c9d-48e0-bbf7-b532b78f9f76";
-pub const DEFAULT_OAUTH_REDIRECT_URI: &str = "http://127.0.0.1:53682/callback";
-const SESSION_REFRESH_WINDOW_SECONDS: i64 = 300;
-const OAUTH_RESPONSE_MAX_BYTES: usize = 64 * 1024;
-const DEFAULT_TIMEOUT_MS: u64 = 10_000;
+pub const DEFAULT_OAUTH_REDIRECT_URI: &str = "http://127.0.0.1:49191/oauth/callback";
+pub const OAUTH_CALLBACK_PATH: &str = "/oauth/callback";
+pub const OAUTH_LOGIN_TIMEOUT_MAX_MS: u64 = 5 * 60 * 1000;
+pub const AUTH_IDENTITY_MAX_TIMEOUT_MS: u64 = 2_147_483_647;
+pub const DEFAULT_OAUTH_SCOPES: &[&str] = &["openid", "email", "profile"];
+pub const SESSION_REFRESH_WINDOW_SECONDS: i64 = 300;
+pub const OAUTH_RESPONSE_MAX_BYTES: usize = 64 * 1024;
+pub const DEFAULT_TIMEOUT_MS: u64 = 10_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SupabaseAuthMode {
@@ -24,51 +29,134 @@ pub enum SupabaseAuthMode {
     AccessToken,
 }
 
+impl SupabaseAuthMode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OAuth => "oauth",
+            Self::AccessToken => "access_token",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SessionSource {
+    Cache,
+    Refresh,
+    AccessToken,
+}
+
+impl SessionSource {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Cache => "cache",
+            Self::Refresh => "refresh",
+            Self::AccessToken => "access_token",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SupabaseRestRuntime {
     pub project_base_url: String,
     pub rest_base_url: String,
+    pub functions_base_url: String,
     pub auth_mode: SupabaseAuthMode,
     pub oauth_client_id: Option<String>,
+    pub oauth_redirect_uri: Option<String>,
     pub access_token: Option<String>,
     pub publishable_key: String,
     pub session_file: Option<PathBuf>,
+    pub session_file_configured: bool,
+    pub disable_session_cache: bool,
     pub force_reauth: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct OAuthLoopbackBinding {
+    pub redirect_uri: String,
+    pub port: u16,
+}
+
+#[derive(Debug, Clone)]
+pub struct RawHttpResponse {
+    pub status: u16,
+    pub headers: BTreeMap<String, String>,
+    pub body: Vec<u8>,
 }
 
 #[derive(Debug, Clone)]
 pub struct HttpResponse {
     pub status: u16,
+    pub headers: BTreeMap<String, String>,
     pub body: String,
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct HttpRequestOptions {
+    pub timeout_ms: u64,
+    pub max_bytes: Option<usize>,
+    pub allow_redirects: bool,
+}
+
+impl Default for HttpRequestOptions {
+    fn default() -> Self {
+        Self {
+            timeout_ms: DEFAULT_TIMEOUT_MS,
+            max_bytes: None,
+            allow_redirects: true,
+        }
+    }
+}
+
 pub trait HttpTransport {
-    fn request(
+    fn request_raw(
         &self,
         method: &str,
         url: &str,
         headers: &[(String, String)],
-        body: Option<&str>,
-        timeout_ms: u64,
-        max_bytes: Option<usize>,
-    ) -> Result<HttpResponse, AppError>;
+        body: Option<&[u8]>,
+        options: HttpRequestOptions,
+    ) -> Result<RawHttpResponse, AppError>;
+}
+
+pub fn http_request_text(
+    transport: &dyn HttpTransport,
+    method: &str,
+    url: &str,
+    headers: &[(String, String)],
+    body: Option<&str>,
+    options: HttpRequestOptions,
+) -> Result<HttpResponse, AppError> {
+    let raw = transport.request_raw(method, url, headers, body.map(str::as_bytes), options)?;
+    let text = String::from_utf8(raw.body).map_err(|_| {
+        AppError::cli(
+            "REMOTE_INVALID_JSON",
+            "HTTP response was not valid UTF-8.",
+            1,
+        )
+    })?;
+    Ok(HttpResponse {
+        status: raw.status,
+        headers: raw.headers,
+        body: text,
+    })
 }
 
 pub struct UreqTransport;
 
 impl HttpTransport for UreqTransport {
-    fn request(
+    fn request_raw(
         &self,
         method: &str,
         url: &str,
         headers: &[(String, String)],
-        body: Option<&str>,
-        timeout_ms: u64,
-        max_bytes: Option<usize>,
-    ) -> Result<HttpResponse, AppError> {
+        body: Option<&[u8]>,
+        options: HttpRequestOptions,
+    ) -> Result<RawHttpResponse, AppError> {
         let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
-            .timeout_global(Some(Duration::from_millis(timeout_ms)))
+            .max_redirects(if options.allow_redirects { 10 } else { 0 })
+            .timeout_global(Some(Duration::from_millis(options.timeout_ms)))
             .build();
         let agent: ureq::Agent = config.into();
         let response = match method {
@@ -84,7 +172,7 @@ impl HttpTransport for UreqTransport {
                 for (k, v) in headers {
                     req = req.header(k.as_str(), v.as_str());
                 }
-                req.send(body.unwrap_or(""))
+                req.send(body.unwrap_or(&[]))
             }
             _ => {
                 return Err(AppError::cli(
@@ -94,28 +182,48 @@ impl HttpTransport for UreqTransport {
                 ));
             }
         }
-        .map_err(|err| {
-            let timed_out = matches!(err, ureq::Error::Timeout(_));
-            AppError::cli(
+        .map_err(|err| match err {
+            ureq::Error::Timeout(_) => AppError::cli_with_details(
                 "DATASET_READ_FAILED",
-                if timed_out {
-                    "Dataset read timed out."
-                } else {
-                    "Dataset read failed."
-                },
+                "Dataset read timed out.",
                 1,
-            )
+                json!({ "timedOut": true, "transient": true }),
+            ),
+            ureq::Error::TooManyRedirects => AppError::cli(
+                "REMOTE_REDIRECT_BLOCKED",
+                "HTTP redirects are not allowed.",
+                1,
+            ),
+            other => {
+                let transient = !matches!(other, ureq::Error::Tls(_));
+                AppError::cli_with_details(
+                    "DATASET_READ_FAILED",
+                    "Dataset read failed.",
+                    1,
+                    json!({ "timedOut": false, "transient": transient }),
+                )
+            }
         })?;
 
         let status = response.status().as_u16();
-        let content_length_header = response
-            .headers()
-            .get("content-length")
-            .and_then(|v| v.to_str().ok())
-            .map(ToString::to_string);
-        if let Some(limit) = max_bytes
-            && let Some(parsed) = content_length_header
-                .as_deref()
+        if !options.allow_redirects && matches!(status, 301 | 302 | 303 | 307 | 308) {
+            return Err(AppError::cli(
+                "REMOTE_REDIRECT_BLOCKED",
+                "HTTP redirects are not allowed.",
+                1,
+            ));
+        }
+
+        let mut resp_headers = BTreeMap::new();
+        for (name, val) in response.headers() {
+            resp_headers.insert(
+                name.as_str().to_ascii_lowercase(),
+                String::from_utf8_lossy(val.as_bytes()).into_owned(),
+            );
+        }
+        if let Some(limit) = options.max_bytes
+            && let Some(parsed) = resp_headers
+                .get("content-length")
                 .and_then(|s| s.trim().parse::<usize>().ok())
             && parsed > limit
         {
@@ -130,7 +238,7 @@ impl HttpTransport for UreqTransport {
             |_| AppError::cli("REMOTE_REQUEST_FAILED", "Failed reading HTTP response.", 1);
         let mut reader = response.into_body().into_reader();
         let mut buf = Vec::new();
-        if let Some(limit) = max_bytes {
+        if let Some(limit) = options.max_bytes {
             let mut limited = reader.take((limit + 1) as u64);
             limited.read_to_end(&mut buf).map_err(read_err)?;
             if buf.len() > limit {
@@ -143,14 +251,11 @@ impl HttpTransport for UreqTransport {
         } else {
             reader.read_to_end(&mut buf).map_err(read_err)?;
         }
-        let text = String::from_utf8(buf).map_err(|_| {
-            AppError::cli(
-                "REMOTE_INVALID_JSON",
-                "HTTP response was not valid UTF-8.",
-                1,
-            )
-        })?;
-        Ok(HttpResponse { status, body: text })
+        Ok(RawHttpResponse {
+            status,
+            headers: resp_headers,
+            body: buf,
+        })
     }
 }
 
@@ -165,24 +270,24 @@ pub fn assert_online(offline: bool) -> Result<(), AppError> {
     Ok(())
 }
 
-fn trim_env(env: &BTreeMap<String, String>, key: &str) -> String {
+pub fn trim_env(env: &BTreeMap<String, String>, key: &str) -> String {
     env.get(key)
         .map(|v| v.trim().to_string())
         .unwrap_or_default()
 }
 
-fn strip_trailing_slashes(value: &str) -> &str {
+pub fn strip_trailing_slashes(value: &str) -> &str {
     value.trim_end_matches('/')
 }
 
-fn parse_bool_env(value: &str) -> bool {
+pub fn parse_bool_env(value: &str) -> bool {
     matches!(
         value.trim().to_ascii_lowercase().as_str(),
         "1" | "true" | "yes" | "on"
     )
 }
 
-fn is_production_base(value: &str) -> bool {
+pub fn is_production_base(value: &str) -> bool {
     let stripped = strip_trailing_slashes(value);
     stripped == PRODUCTION_PROJECT_URL
         || stripped == PRODUCTION_API_BASE_URL
@@ -198,17 +303,16 @@ pub fn has_production_profile_mismatch(env: &BTreeMap<String, String>) -> bool {
             || trim_env(env, "TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY") == PRODUCTION_PUBLISHABLE_KEY)
 }
 
-fn resolve_production_env(env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
-    let mut resolved = env.clone();
+pub fn production_defaults(env: &BTreeMap<String, String>) -> BTreeMap<&'static str, &'static str> {
     let mode = trim_env(env, "TIANGONG_LCA_AUTH_MODE").to_ascii_lowercase();
     if (!mode.is_empty() && mode != "oauth")
         || !trim_env(env, "TIANGONG_LCA_ACCESS_TOKEN").is_empty()
     {
-        return resolved;
+        return BTreeMap::new();
     }
     let base = trim_env(env, "TIANGONG_LCA_API_BASE_URL");
     if !base.is_empty() && !is_production_base(&base) {
-        return resolved;
+        return BTreeMap::new();
     }
     let defaults = [
         ("TIANGONG_LCA_API_BASE_URL", PRODUCTION_API_BASE_URL),
@@ -231,11 +335,16 @@ fn resolve_production_env(env: &BTreeMap<String, String>) -> BTreeMap<String, St
                 configured == *default_val
             };
             if !matches {
-                return resolved;
+                return BTreeMap::new();
             }
         }
     }
-    for (key, default_val) in defaults {
+    defaults.into_iter().collect()
+}
+
+pub fn resolve_production_env(env: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    let mut resolved = env.clone();
+    for (key, default_val) in production_defaults(env) {
         if trim_env(env, key).is_empty() {
             resolved.insert(key.to_string(), default_val.to_string());
         }
@@ -243,7 +352,7 @@ fn resolve_production_env(env: &BTreeMap<String, String>) -> BTreeMap<String, St
     resolved
 }
 
-fn is_canonical_uuid(value: &str) -> bool {
+pub fn is_canonical_uuid_v1_8(value: &str) -> bool {
     let bytes = value.as_bytes();
     if bytes.len() != 36 {
         return false;
@@ -273,6 +382,92 @@ fn is_canonical_uuid(value: &str) -> bool {
         }
     }
     true
+}
+
+pub fn is_canonical_lowercase_uuid(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    for (idx, b) in bytes.iter().enumerate() {
+        match idx {
+            8 | 13 | 18 | 23 => {
+                if *b != b'-' {
+                    return false;
+                }
+            }
+            _ => {
+                if !matches!(b, b'0'..=b'9' | b'a'..=b'f') {
+                    return false;
+                }
+            }
+        }
+    }
+    true
+}
+
+pub fn is_valid_email(value: &str) -> bool {
+    if value.is_empty() || value.len() > 254 {
+        return false;
+    }
+    if value.chars().any(char::is_whitespace) {
+        return false;
+    }
+    let Some((local, domain)) = value.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !domain.is_empty()
+        && !domain.contains('@')
+        && domain
+            .split_once('.')
+            .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty())
+}
+
+pub fn redact_email(email: &str) -> String {
+    let normalized = email.trim();
+    let mut parts = normalized.split('@');
+    let local = parts.next().unwrap_or("");
+    let domain = parts.next().unwrap_or("");
+    if local.is_empty() || domain.is_empty() {
+        return "****".to_string();
+    }
+    if local.chars().count() <= 2 {
+        return format!("****@{domain}");
+    }
+    let prefix: String = local.chars().take(2).collect();
+    format!("{prefix}****@{domain}")
+}
+
+pub fn require_oauth_loopback_redirect_uri(value: &str) -> Result<OAuthLoopbackBinding, AppError> {
+    let parsed = Url::parse(value).map_err(|_| {
+        AppError::cli(
+            "OAUTH_REDIRECT_URI_INVALID",
+            "OAuth redirect URI is invalid.",
+            2,
+        )
+    })?;
+    let port = parsed.port();
+    let valid_port = port.is_some_and(|p| p >= 1024);
+    if parsed.scheme() != "http"
+        || parsed.host_str() != Some("127.0.0.1")
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.path() != OAUTH_CALLBACK_PATH
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !valid_port
+    {
+        return Err(AppError::cli(
+            "OAUTH_REDIRECT_URI_INVALID",
+            "OAuth redirect URI must be an exact http://127.0.0.1:<port>/oauth/callback URL.",
+            2,
+        ));
+    }
+    Ok(OAuthLoopbackBinding {
+        redirect_uri: parsed.to_string(),
+        port: port.unwrap(),
+    })
 }
 
 pub fn derive_supabase_project_base_url(api_base_url: &str) -> Result<String, AppError> {
@@ -306,6 +501,20 @@ pub fn derive_supabase_project_base_url(api_base_url: &str) -> Result<String, Ap
     ))
 }
 
+pub fn build_supabase_auth_headers(
+    publishable_key: &str,
+    access_token: &str,
+) -> Vec<(String, String)> {
+    vec![
+        ("Accept".to_string(), "application/json".to_string()),
+        (
+            "Authorization".to_string(),
+            format!("Bearer {access_token}"),
+        ),
+        ("apikey".to_string(), publishable_key.to_string()),
+    ]
+}
+
 fn resolve_default_session_file(env: &BTreeMap<String, String>, cwd: &Path) -> PathBuf {
     let xdg = trim_env(env, "XDG_STATE_HOME");
     if !xdg.is_empty() {
@@ -333,6 +542,14 @@ pub fn require_supabase_rest_runtime(
     configured_env: &BTreeMap<String, String>,
     cwd: &Path,
 ) -> Result<SupabaseRestRuntime, AppError> {
+    require_supabase_rest_runtime_opts(configured_env, cwd, true)
+}
+
+pub fn require_supabase_rest_runtime_opts(
+    configured_env: &BTreeMap<String, String>,
+    cwd: &Path,
+    allow_production_defaults: bool,
+) -> Result<SupabaseRestRuntime, AppError> {
     if has_production_profile_mismatch(configured_env) {
         return Err(AppError::cli(
             "SUPABASE_RUNTIME_PROFILE_MISMATCH",
@@ -340,9 +557,14 @@ pub fn require_supabase_rest_runtime(
             2,
         ));
     }
-    let env = resolve_production_env(configured_env);
+    let env = if allow_production_defaults {
+        resolve_production_env(configured_env)
+    } else {
+        configured_env.clone()
+    };
     let api_base_url = trim_env(&env, "TIANGONG_LCA_API_BASE_URL");
     let oauth_client_id = trim_env(&env, "TIANGONG_LCA_OAUTH_CLIENT_ID");
+    let oauth_redirect_raw = trim_env(&env, "TIANGONG_LCA_OAUTH_REDIRECT_URI");
     let access_token = trim_env(&env, "TIANGONG_LCA_ACCESS_TOKEN");
     let configured_mode = trim_env(&env, "TIANGONG_LCA_AUTH_MODE").to_ascii_lowercase();
     let publishable_key = trim_env(&env, "TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY");
@@ -403,25 +625,33 @@ pub fn require_supabase_rest_runtime(
             2,
         ));
     }
-    let normalized_client_id = if auth_mode == SupabaseAuthMode::OAuth {
+    let (normalized_client_id, normalized_redirect_uri) = if auth_mode == SupabaseAuthMode::OAuth {
         let lower = oauth_client_id.to_ascii_lowercase();
-        if !is_canonical_uuid(&lower) {
+        if !is_canonical_uuid_v1_8(&lower) {
             return Err(AppError::cli(
                 "OAUTH_CLIENT_ID_INVALID",
                 "TIANGONG_LCA_OAUTH_CLIENT_ID must be a canonical UUID.",
                 2,
             ));
         }
-        Some(lower)
+        let raw_uri = if oauth_redirect_raw.is_empty() {
+            DEFAULT_OAUTH_REDIRECT_URI
+        } else {
+            oauth_redirect_raw.as_str()
+        };
+        let binding = require_oauth_loopback_redirect_uri(raw_uri)?;
+        (Some(lower), Some(binding.redirect_uri))
     } else {
-        None
+        (None, None)
     };
 
     let project_base_url = derive_supabase_project_base_url(&api_base_url)?;
     let rest_base_url = format!("{project_base_url}/rest/v1");
+    let functions_base_url = format!("{project_base_url}/functions/v1");
+    let session_file_configured = !session_file_raw.is_empty();
     let session_file = if auth_mode == SupabaseAuthMode::AccessToken || disable_session_cache {
         None
-    } else if !session_file_raw.is_empty() {
+    } else if session_file_configured {
         Some(resolve_path(cwd, &session_file_raw))
     } else {
         Some(resolve_default_session_file(&env, cwd))
@@ -430,11 +660,15 @@ pub fn require_supabase_rest_runtime(
     Ok(SupabaseRestRuntime {
         project_base_url,
         rest_base_url,
+        functions_base_url,
         auth_mode,
         oauth_client_id: normalized_client_id,
+        oauth_redirect_uri: normalized_redirect_uri,
         access_token: (auth_mode == SupabaseAuthMode::AccessToken).then_some(access_token),
         publishable_key,
         session_file,
+        session_file_configured,
+        disable_session_cache,
         force_reauth,
     })
 }
@@ -450,19 +684,63 @@ pub fn fingerprint_secret(value: &str) -> String {
     format!("sha256:{hex}")
 }
 
-#[derive(Debug, Clone)]
-struct CachedSession {
-    supabase_url: String,
-    publishable_key_fingerprint: String,
-    auth_binding_fingerprint: String,
-    user_email: String,
-    access_token: String,
-    refresh_token: String,
-    expires_at: Option<i64>,
-    granted_scopes: Vec<String>,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedSession {
+    pub supabase_url: String,
+    pub publishable_key_fingerprint: String,
+    pub auth_binding_fingerprint: String,
+    pub user_email: String,
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_at: Option<i64>,
+    pub granted_scopes: Vec<String>,
+    pub updated_at_utc: String,
 }
 
-fn read_cached_session(path: &Path) -> Option<CachedSession> {
+#[derive(Debug, Clone)]
+pub struct ResolvedUserSession {
+    pub access_token: String,
+    pub expires_at: Option<i64>,
+    pub user_email: String,
+    pub project_base_url: String,
+    pub source: SessionSource,
+}
+
+pub fn runtime_fingerprints(runtime: &SupabaseRestRuntime) -> (String, String) {
+    let pub_fp = fingerprint_secret(&runtime.publishable_key);
+    let bind_fp = if runtime.auth_mode == SupabaseAuthMode::OAuth {
+        fingerprint_secret(&format!(
+            "oauth-client:{}",
+            runtime.oauth_client_id.as_deref().unwrap()
+        ))
+    } else {
+        fingerprint_secret(runtime.access_token.as_deref().unwrap())
+    };
+    (pub_fp, bind_fp)
+}
+
+pub fn session_matches_runtime(rec: &CachedSession, runtime: &SupabaseRestRuntime) -> bool {
+    let (pub_fp, bind_fp) = runtime_fingerprints(runtime);
+    rec.supabase_url == runtime.project_base_url
+        && rec.publishable_key_fingerprint == pub_fp
+        && rec.auth_binding_fingerprint == bind_fp
+}
+
+pub fn same_session_record(a: &CachedSession, b: &CachedSession) -> bool {
+    a.supabase_url == b.supabase_url
+        && a.publishable_key_fingerprint == b.publishable_key_fingerprint
+        && a.auth_binding_fingerprint == b.auth_binding_fingerprint
+        && a.access_token == b.access_token
+        && a.refresh_token == b.refresh_token
+        && a.updated_at_utc == b.updated_at_utc
+}
+
+pub fn is_session_fresh(rec: &CachedSession, now_secs: i64) -> bool {
+    rec.expires_at
+        .is_some_and(|exp| exp > now_secs + SESSION_REFRESH_WINDOW_SECONDS)
+}
+
+pub fn read_cached_session(path: &Path) -> Option<CachedSession> {
     let meta = fs::metadata(path).ok()?;
     if !meta.is_file() {
         return None;
@@ -500,36 +778,22 @@ fn read_cached_session(path: &Path) -> Option<CachedSession> {
         let text = s.as_str().map(str::trim).filter(|t| !t.is_empty())?;
         scopes.push(text.to_string());
     }
-    let fields = [
-        "updated_at_utc",
-        "supabase_url",
-        "publishable_key_fingerprint",
-        "auth_binding_fingerprint",
-        "user_email",
-        "access_token",
-        "refresh_token",
-    ];
-    let mut vals = Vec::with_capacity(fields.len());
-    for key in fields {
-        vals.push(str_field(key)?);
-    }
+    scopes.sort();
+    scopes.dedup();
     Some(CachedSession {
-        supabase_url: vals.remove(1),
-        publishable_key_fingerprint: vals.remove(1),
-        auth_binding_fingerprint: vals.remove(1),
-        user_email: vals.remove(1),
-        access_token: vals.remove(1),
-        refresh_token: vals.remove(1),
+        updated_at_utc: str_field("updated_at_utc")?,
+        supabase_url: str_field("supabase_url")?,
+        publishable_key_fingerprint: str_field("publishable_key_fingerprint")?,
+        auth_binding_fingerprint: str_field("auth_binding_fingerprint")?,
+        user_email: str_field("user_email")?,
+        access_token: str_field("access_token")?,
+        refresh_token: str_field("refresh_token")?,
         expires_at,
         granted_scopes: scopes,
     })
 }
 
-fn write_cached_session(
-    path: &Path,
-    session: &CachedSession,
-    now: SystemTime,
-) -> Result<(), AppError> {
+pub fn write_cached_session(path: &Path, session: &CachedSession) -> Result<(), AppError> {
     let record = json!({
         "schema_version": 2,
         "auth_method": "oauth",
@@ -541,7 +805,7 @@ fn write_cached_session(
         "refresh_token": session.refresh_token,
         "expires_at": session.expires_at,
         "granted_scopes": session.granted_scopes,
-        "updated_at_utc": format_utc_iso8601(now),
+        "updated_at_utc": session.updated_at_utc,
     });
     let text = format!("{}\n", serde_json::to_string_pretty(&record).unwrap());
     write_private_file_atomic(path, &text, true).map_err(|_| {
@@ -553,11 +817,426 @@ fn write_cached_session(
     })
 }
 
+fn is_pid_alive(pid: u32) -> bool {
+    if pid == std::process::id() {
+        return true;
+    }
+    #[cfg(unix)]
+    {
+        std::process::Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .output()
+            .is_ok_and(|out| {
+                out.status.success()
+                    || String::from_utf8_lossy(&out.stderr).contains("Operation not permitted")
+            })
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+pub fn with_state_file_lock<T>(
+    state_path: &Path,
+    reason: &str,
+    timeout_ms: u64,
+    task: &mut dyn FnMut() -> Result<T, AppError>,
+) -> Result<T, AppError> {
+    let lock_path = PathBuf::from(format!("{}.lock", state_path.display()));
+    if let Some(parent) = lock_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|_| {
+            AppError::cli(
+                "STATE_LOCK_FAILED",
+                format!(
+                    "Could not prepare lock directory for {}",
+                    lock_path.display()
+                ),
+                1,
+            )
+        })?;
+    }
+    let started = Instant::now();
+    loop {
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&lock_path)
+        {
+            Ok(mut file) => {
+                let meta = json!({
+                    "ownerPid": std::process::id(),
+                    "reason": reason,
+                    "updatedAt": format_utc_iso8601(SystemTime::now()),
+                });
+                let _ = file.write_all(
+                    format!("{}\n", serde_json::to_string_pretty(&meta).unwrap()).as_bytes(),
+                );
+                drop(file);
+                let result = task();
+                let _ = fs::remove_file(&lock_path);
+                return result;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                if let Ok(raw) = fs::read_to_string(&lock_path)
+                    && let Ok(val) = serde_json::from_str::<Value>(raw.trim())
+                    && let Some(pid) = val.get("ownerPid").and_then(Value::as_u64)
+                    && !is_pid_alive(pid as u32)
+                {
+                    let _ = fs::remove_file(&lock_path);
+                    continue;
+                }
+                if started.elapsed().as_millis() as u64 >= timeout_ms {
+                    return Err(AppError::cli(
+                        "STATE_LOCK_TIMEOUT",
+                        format!("Timed out acquiring state lock: {}", lock_path.display()),
+                        1,
+                    ));
+                }
+                thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => {
+                return Err(AppError::cli(
+                    "STATE_LOCK_FAILED",
+                    format!("Could not create state lock: {}", lock_path.display()),
+                    1,
+                ));
+            }
+        }
+    }
+}
+
+pub fn parse_oauth_failure_code(value: &Value, status: u16) -> String {
+    let fallback = "oauth_request_failed".to_string();
+    let Some(obj) = value.as_object() else {
+        return fallback;
+    };
+    if obj.contains_key("error") {
+        if obj.contains_key("error_code") || obj.contains_key("code") {
+            return fallback;
+        }
+        if let Some(err) = obj.get("error").and_then(Value::as_str).map(str::trim)
+            && !err.is_empty()
+            && err.len() <= 64
+            && err.as_bytes()[0].is_ascii_lowercase()
+            && err
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        {
+            return err.to_string();
+        }
+        return fallback;
+    }
+    if obj.contains_key("error_code") {
+        return if obj.get("code").and_then(Value::as_u64) == Some(u64::from(status))
+            && obj.get("error_code").and_then(Value::as_str) == Some("refresh_token_not_found")
+        {
+            "refresh_token_not_found".to_string()
+        } else {
+            fallback
+        };
+    }
+    if obj.get("code").and_then(Value::as_str) == Some("refresh_token_not_found") {
+        "refresh_token_not_found".to_string()
+    } else {
+        fallback
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct OAuthTokenSet {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_in: i64,
+    pub scope: Vec<String>,
+}
+
+pub fn parse_oauth_token_set(
+    value: &Value,
+    previous_refresh_token: Option<&str>,
+) -> Result<OAuthTokenSet, AppError> {
+    let obj = value.as_object().ok_or_else(|| {
+        AppError::cli(
+            "OAUTH_TOKEN_RESPONSE_INVALID",
+            "OAuth token response was not an object.",
+            1,
+        )
+    })?;
+    let access_token = obj
+        .get("access_token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    let refresh_token = obj
+        .get("refresh_token")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| {
+            previous_refresh_token
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+        });
+    let token_type_ok = obj
+        .get("token_type")
+        .and_then(Value::as_str)
+        .is_some_and(|t| t.trim().eq_ignore_ascii_case("bearer"));
+    let expires_in = obj
+        .get("expires_in")
+        .and_then(Value::as_i64)
+        .filter(|&v| v > 0);
+    let (Some(access_token), Some(refresh_token), Some(expires_in)) =
+        (access_token, refresh_token, expires_in)
+    else {
+        return Err(AppError::cli(
+            "OAUTH_TOKEN_RESPONSE_INVALID",
+            "OAuth token response did not contain a usable bearer session.",
+            1,
+        ));
+    };
+    if !token_type_ok {
+        return Err(AppError::cli(
+            "OAUTH_TOKEN_RESPONSE_INVALID",
+            "OAuth token response did not contain a usable bearer session.",
+            1,
+        ));
+    }
+    let mut scope: Vec<String> = obj
+        .get("scope")
+        .and_then(Value::as_str)
+        .map(|s| s.split_whitespace().map(ToString::to_string).collect())
+        .unwrap_or_default();
+    scope.sort();
+    scope.dedup();
+    Ok(OAuthTokenSet {
+        access_token,
+        refresh_token,
+        expires_in,
+        scope,
+    })
+}
+
+pub fn read_bounded_oauth_json(resp: &HttpResponse, url: &str) -> Result<Value, AppError> {
+    if let Some(cl) = resp.headers.get("content-length") {
+        let trimmed = cl.trim();
+        let parsed = trimmed.parse::<usize>().map_err(|_| {
+            AppError::cli(
+                "OAUTH_RESPONSE_INVALID",
+                "OAuth response Content-Length is invalid.",
+                1,
+            )
+        })?;
+        if parsed > OAUTH_RESPONSE_MAX_BYTES {
+            return Err(AppError::cli(
+                "OAUTH_RESPONSE_TOO_LARGE",
+                "OAuth response exceeded the byte limit.",
+                1,
+            ));
+        }
+    }
+    if resp.body.len() > OAUTH_RESPONSE_MAX_BYTES {
+        return Err(AppError::cli(
+            "OAUTH_RESPONSE_TOO_LARGE",
+            "OAuth response exceeded the byte limit.",
+            1,
+        ));
+    }
+    let parsed: Value = serde_json::from_str(&resp.body).map_err(|_| {
+        AppError::cli(
+            "OAUTH_RESPONSE_INVALID",
+            format!("OAuth response was not valid JSON for {url}."),
+            1,
+        )
+    })?;
+    if !(200..300).contains(&resp.status) {
+        let oauth_error = parse_oauth_failure_code(&parsed, resp.status);
+        return Err(AppError::cli_with_details(
+            "OAUTH_REQUEST_FAILED",
+            format!("OAuth endpoint returned HTTP {}.", resp.status),
+            1,
+            json!({ "status": resp.status, "error": oauth_error }),
+        ));
+    }
+    Ok(parsed)
+}
+
+pub fn fetch_oauth_userinfo(
+    project_base_url: &str,
+    access_token: &str,
+    timeout_ms: u64,
+    transport: &dyn HttpTransport,
+) -> Result<(String, String), AppError> {
+    let url = format!("{project_base_url}/auth/v1/oauth/userinfo");
+    let resp = http_request_text(
+        transport,
+        "GET",
+        &url,
+        &[
+            ("Accept".to_string(), "application/json".to_string()),
+            (
+                "Authorization".to_string(),
+                format!("Bearer {access_token}"),
+            ),
+        ],
+        None,
+        HttpRequestOptions {
+            timeout_ms,
+            max_bytes: Some(OAUTH_RESPONSE_MAX_BYTES),
+            allow_redirects: false,
+        },
+    )?;
+    let val = read_bounded_oauth_json(&resp, &url)?;
+    let user_id = val
+        .get("sub")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    let email = val
+        .get("email")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
+    if !is_canonical_uuid_v1_8(&user_id) || email.is_empty() || email.len() > 320 {
+        return Err(AppError::cli(
+            "OAUTH_USERINFO_INVALID",
+            "OAuth UserInfo response did not contain a usable user identity.",
+            1,
+        ));
+    }
+    Ok((user_id, email.to_string()))
+}
+
+pub fn fetch_current_user(
+    project_base_url: &str,
+    publishable_key: &str,
+    access_token: &str,
+    timeout_ms: u64,
+    transport: &dyn HttpTransport,
+) -> Result<(String, String), AppError> {
+    let url = format!("{project_base_url}/auth/v1/user");
+    let headers = build_supabase_auth_headers(publishable_key, access_token);
+    let resp = http_request_text(
+        transport,
+        "GET",
+        &url,
+        &headers,
+        None,
+        HttpRequestOptions {
+            timeout_ms,
+            max_bytes: Some(OAUTH_RESPONSE_MAX_BYTES),
+            allow_redirects: false,
+        },
+    )
+    .map_err(|err| {
+        if err.code == "OAUTH_RESPONSE_TOO_LARGE" {
+            AppError::cli(
+                "AUTH_IDENTITY_RESPONSE_TOO_LARGE",
+                "Authenticated current-user response exceeded the bounded receipt limit.",
+                1,
+            )
+        } else {
+            AppError::cli(
+                "AUTH_IDENTITY_REMOTE_REQUEST_FAILED",
+                "Authenticated current-user lookup failed before a response was received.",
+                1,
+            )
+        }
+    })?;
+    if !(200..300).contains(&resp.status) {
+        return Err(AppError::cli_with_details(
+            "AUTH_IDENTITY_REMOTE_REQUEST_FAILED",
+            format!(
+                "Authenticated current-user lookup returned HTTP {}.",
+                resp.status
+            ),
+            1,
+            json!({ "endpoint": "/auth/v1/user", "status": resp.status }),
+        ));
+    }
+    let ct = resp
+        .headers
+        .get("content-type")
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    if !ct.contains("application/json") {
+        return Err(AppError::cli(
+            "AUTH_IDENTITY_REMOTE_INVALID_JSON",
+            "Authenticated current-user response did not declare JSON content.",
+            1,
+        ));
+    }
+    let payload: Value = serde_json::from_str(&resp.body).map_err(|_| {
+        AppError::cli(
+            "AUTH_IDENTITY_REMOTE_INVALID_JSON",
+            "Authenticated current-user response was not valid JSON.",
+            1,
+        )
+    })?;
+    let Some(obj) = payload.as_object() else {
+        return Err(AppError::cli(
+            "AUTH_IDENTITY_RESPONSE_INVALID",
+            "Authenticated current-user response did not contain a valid id and email.",
+            1,
+        ));
+    };
+    if obj.get("ok") == Some(&Value::Bool(false)) {
+        return Err(AppError::cli(
+            "AUTH_IDENTITY_REMOTE_REJECTED",
+            "Authenticated current-user response explicitly reported ok:false.",
+            1,
+        ));
+    }
+    let user_id = obj
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| is_canonical_lowercase_uuid(s));
+    let email = obj
+        .get("email")
+        .and_then(Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| is_valid_email(s));
+    let (Some(uid), Some(em)) = (user_id, email) else {
+        return Err(AppError::cli(
+            "AUTH_IDENTITY_RESPONSE_INVALID",
+            "Authenticated current-user response did not contain a valid id and email.",
+            1,
+        ));
+    };
+    Ok((uid.to_string(), em))
+}
+
+fn replace_refresh_record(
+    session_path: &Path,
+    expected: &CachedSession,
+    replacement: &CachedSession,
+) -> Result<(), AppError> {
+    let current = read_cached_session(session_path);
+    if !current
+        .as_ref()
+        .is_some_and(|c| same_session_record(c, expected))
+    {
+        return Err(AppError::cli(
+            "SUPABASE_OAUTH_SESSION_CHANGED",
+            "The local OAuth session changed during refresh. Retry the command.",
+            1,
+        ));
+    }
+    write_cached_session(session_path, replacement)
+}
+
 fn refresh_oauth_session(
     runtime: &SupabaseRestRuntime,
     session_path: &Path,
     current: &CachedSession,
     transport: &dyn HttpTransport,
+    timeout_ms: u64,
     now: SystemTime,
 ) -> Result<CachedSession, AppError> {
     let client_id = runtime.oauth_client_id.as_deref().unwrap();
@@ -567,7 +1246,8 @@ fn refresh_oauth_session(
         .append_pair("refresh_token", &current.refresh_token)
         .append_pair("client_id", client_id);
     let body = form.finish();
-    let token_resp = transport.request(
+    let token_resp = http_request_text(
+        transport,
         "POST",
         &token_url,
         &[
@@ -578,162 +1258,127 @@ fn refresh_oauth_session(
             ),
         ],
         Some(&body),
-        DEFAULT_TIMEOUT_MS,
-        Some(OAUTH_RESPONSE_MAX_BYTES),
-    )?;
-    let parsed: Value = serde_json::from_str(&token_resp.body).map_err(|_| {
+        HttpRequestOptions {
+            timeout_ms,
+            max_bytes: Some(OAUTH_RESPONSE_MAX_BYTES),
+            allow_redirects: false,
+        },
+    )
+    .map_err(|_| {
         AppError::cli(
             "SUPABASE_OAUTH_REFRESH_UNAVAILABLE",
             "OAuth refresh could not complete. Retry the command later.",
             1,
         )
     })?;
-    if token_resp.status == 400 {
-        let is_terminal = parsed.get("error").and_then(Value::as_str) == Some("invalid_grant")
-            || parsed.get("error").and_then(Value::as_str) == Some("refresh_token_not_found")
-            || parsed.get("error_code").and_then(Value::as_str) == Some("refresh_token_not_found")
-            || parsed.get("code").and_then(Value::as_str) == Some("refresh_token_not_found");
-        if is_terminal {
-            let _ = fs::remove_file(session_path);
+    let parsed = match read_bounded_oauth_json(&token_resp, &token_url) {
+        Ok(v) => v,
+        Err(err) => {
+            if err.code == "OAUTH_REQUEST_FAILED"
+                && let Some(d) = err.details.as_deref()
+                && d.get("status").and_then(Value::as_u64) == Some(400)
+                && matches!(
+                    d.get("error").and_then(Value::as_str),
+                    Some("invalid_grant" | "refresh_token_not_found")
+                )
+            {
+                if read_cached_session(session_path)
+                    .as_ref()
+                    .is_some_and(|c| same_session_record(c, current))
+                {
+                    let _ = fs::remove_file(session_path);
+                }
+                return Err(AppError::cli(
+                    "SUPABASE_OAUTH_LOGIN_REQUIRED",
+                    "No usable OAuth session is available. Run `tiangong-lca auth login` in a trusted terminal.",
+                    1,
+                ));
+            }
             return Err(AppError::cli(
-                "SUPABASE_OAUTH_LOGIN_REQUIRED",
-                "No usable OAuth session is available. Run `tiangong-lca auth login` in a trusted terminal.",
+                "SUPABASE_OAUTH_REFRESH_UNAVAILABLE",
+                "OAuth refresh could not complete. Retry the command later.",
                 1,
             ));
         }
-    }
-    if !(200..300).contains(&token_resp.status) {
-        return Err(AppError::cli(
-            "SUPABASE_OAUTH_REFRESH_UNAVAILABLE",
-            "OAuth refresh could not complete. Retry the command later.",
-            1,
-        ));
-    }
-    let access_token = parsed
-        .get("access_token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .ok_or_else(|| {
-            AppError::cli(
-                "SUPABASE_OAUTH_REFRESH_UNAVAILABLE",
-                "OAuth refresh could not complete. Retry the command later.",
-                1,
-            )
-        })?
-        .to_string();
-    let refresh_token = parsed
-        .get("refresh_token")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(ToString::to_string)
-        .unwrap_or_else(|| current.refresh_token.clone());
-    let token_type_ok = parsed
-        .get("token_type")
-        .and_then(Value::as_str)
-        .is_some_and(|t| t.trim().eq_ignore_ascii_case("bearer"));
-    let expires_in = parsed
-        .get("expires_in")
-        .and_then(Value::as_i64)
-        .filter(|v| *v > 0);
-    if !token_type_ok || expires_in.is_none() {
-        return Err(AppError::cli(
-            "SUPABASE_OAUTH_REFRESH_UNAVAILABLE",
-            "OAuth refresh could not complete. Retry the command later.",
-            1,
-        ));
-    }
-    let now_secs = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
-    let userinfo_url = format!("{}/auth/v1/oauth/userinfo", runtime.project_base_url);
-    let user_resp = transport.request(
-        "GET",
-        &userinfo_url,
-        &[
-            ("Accept".to_string(), "application/json".to_string()),
-            (
-                "Authorization".to_string(),
-                format!("Bearer {access_token}"),
-            ),
-        ],
-        None,
-        DEFAULT_TIMEOUT_MS,
-        Some(OAUTH_RESPONSE_MAX_BYTES),
-    )?;
-    if !(200..300).contains(&user_resp.status) {
-        return Err(AppError::cli(
-            "SUPABASE_OAUTH_REFRESH_UNAVAILABLE",
-            "OAuth refresh could not complete. Retry the command later.",
-            1,
-        ));
-    }
-    let user_val: Value = serde_json::from_str(&user_resp.body).map_err(|_| {
+    };
+    let tokens = parse_oauth_token_set(&parsed, Some(&current.refresh_token)).map_err(|_| {
         AppError::cli(
             "SUPABASE_OAUTH_REFRESH_UNAVAILABLE",
             "OAuth refresh could not complete. Retry the command later.",
             1,
         )
     })?;
-    let email = user_val
-        .get("email")
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 320)
-        .ok_or_else(|| {
-            AppError::cli(
-                "SUPABASE_OAUTH_REFRESH_UNAVAILABLE",
-                "OAuth refresh could not complete. Retry the command later.",
-                1,
-            )
-        })?
-        .to_string();
-    let mut scopes: Vec<String> = parsed
-        .get("scope")
-        .and_then(Value::as_str)
-        .map(|s| {
-            let mut items: Vec<String> = s.split_whitespace().map(ToString::to_string).collect();
-            items.sort();
-            items.dedup();
-            items
-        })
-        .unwrap_or_default();
-    if scopes.is_empty() {
-        scopes = current.granted_scopes.clone();
-    }
+    let now_iso = format_utc_iso8601(now);
+    let checkpoint = CachedSession {
+        refresh_token: tokens.refresh_token.clone(),
+        expires_at: Some(0),
+        updated_at_utc: now_iso.clone(),
+        ..current.clone()
+    };
+    replace_refresh_record(session_path, current, &checkpoint)?;
+    let (_, email) = fetch_oauth_userinfo(
+        &runtime.project_base_url,
+        &tokens.access_token,
+        timeout_ms,
+        transport,
+    )
+    .map_err(|_| {
+        AppError::cli(
+            "SUPABASE_OAUTH_REFRESH_UNAVAILABLE",
+            "OAuth refresh could not complete. Retry the command later.",
+            1,
+        )
+    })?;
+    let now_secs = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
+    let scopes = if tokens.scope.is_empty() {
+        current.granted_scopes.clone()
+    } else {
+        tokens.scope
+    };
     let updated = CachedSession {
         supabase_url: current.supabase_url.clone(),
         publishable_key_fingerprint: current.publishable_key_fingerprint.clone(),
         auth_binding_fingerprint: current.auth_binding_fingerprint.clone(),
         user_email: email,
-        access_token,
-        refresh_token,
-        expires_at: Some(now_secs + expires_in.unwrap()),
+        access_token: tokens.access_token,
+        refresh_token: tokens.refresh_token,
+        expires_at: Some(now_secs + tokens.expires_in),
         granted_scopes: scopes,
+        updated_at_utc: now_iso,
     };
-    write_cached_session(session_path, &updated, now)?;
+    replace_refresh_record(session_path, &checkpoint, &updated)?;
     Ok(updated)
 }
 
-pub fn resolve_access_token(
+pub fn resolve_user_session(
     runtime: &SupabaseRestRuntime,
     transport: &dyn HttpTransport,
+    timeout_ms: u64,
     force_refresh: bool,
-) -> Result<String, AppError> {
+    now: SystemTime,
+) -> Result<ResolvedUserSession, AppError> {
     if runtime.auth_mode == SupabaseAuthMode::AccessToken {
         let token = runtime.access_token.as_deref().unwrap().trim();
         let url = format!("{}/auth/v1/user", runtime.project_base_url);
-        let resp = transport.request(
+        let resp = http_request_text(
+            transport,
             "GET",
             &url,
-            &[
-                ("Accept".to_string(), "application/json".to_string()),
-                ("Authorization".to_string(), format!("Bearer {token}")),
-                ("apikey".to_string(), runtime.publishable_key.clone()),
-            ],
+            &build_supabase_auth_headers(&runtime.publishable_key, token),
             None,
-            DEFAULT_TIMEOUT_MS,
-            None,
-        )?;
+            HttpRequestOptions {
+                timeout_ms,
+                max_bytes: None,
+                allow_redirects: false,
+            },
+        )
+        .map_err(|_| {
+            AppError::cli(
+                "SUPABASE_ACCESS_TOKEN_VERIFICATION_UNAVAILABLE",
+                "Access-token verification could not complete. Retry the command later.",
+                1,
+            )
+        })?;
         if resp.status == 429 || resp.status >= 500 {
             return Err(AppError::cli(
                 "SUPABASE_ACCESS_TOKEN_VERIFICATION_UNAVAILABLE",
@@ -754,45 +1399,77 @@ pub fn resolve_access_token(
             .and_then(Value::as_str)
             .is_some_and(|s| !s.trim().is_empty());
         let role_ok = val.get("role").and_then(Value::as_str) == Some("authenticated");
-        let email_ok = val
+        let email = val
             .get("email")
             .and_then(Value::as_str)
-            .is_some_and(|s| !s.trim().is_empty());
-        if !id_ok || !role_ok || !email_ok {
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if !id_ok || !role_ok || email.is_none() {
             return Err(AppError::cli(
                 "SUPABASE_ACCESS_TOKEN_INVALID",
                 "TIANGONG_LCA_ACCESS_TOKEN did not resolve to an authenticated user.",
                 1,
             ));
         }
-        return Ok(token.to_string());
+        return Ok(ResolvedUserSession {
+            access_token: token.to_string(),
+            expires_at: None,
+            user_email: email.unwrap().to_string(),
+            project_base_url: runtime.project_base_url.clone(),
+            source: SessionSource::AccessToken,
+        });
     }
 
-    let pub_fp = fingerprint_secret(&runtime.publishable_key);
-    let bind_fp = fingerprint_secret(&format!(
-        "oauth-client:{}",
-        runtime.oauth_client_id.as_deref().unwrap()
-    ));
-    let now = SystemTime::now();
     let now_secs = now.duration_since(UNIX_EPOCH).unwrap_or_default().as_secs() as i64;
-    if let Some(session_path) = runtime.session_file.as_deref()
-        && let Some(rec) = read_cached_session(session_path).filter(|rec| {
-            rec.supabase_url == runtime.project_base_url
-                && rec.publishable_key_fingerprint == pub_fp
-                && rec.auth_binding_fingerprint == bind_fp
-        })
-    {
+    if let Some(session_path) = runtime.session_file.as_deref() {
         if !force_refresh
             && !runtime.force_reauth
-            && rec
-                .expires_at
-                .is_some_and(|exp| exp > now_secs + SESSION_REFRESH_WINDOW_SECONDS)
+            && let Some(rec) = read_cached_session(session_path)
+                .filter(|r| session_matches_runtime(r, runtime) && is_session_fresh(r, now_secs))
         {
-            return Ok(rec.access_token);
+            return Ok(ResolvedUserSession {
+                access_token: rec.access_token,
+                expires_at: rec.expires_at,
+                user_email: rec.user_email,
+                project_base_url: runtime.project_base_url.clone(),
+                source: SessionSource::Cache,
+            });
         }
         if !runtime.force_reauth {
-            let refreshed = refresh_oauth_session(runtime, session_path, &rec, transport, now)?;
-            return Ok(refreshed.access_token);
+            let reason = if force_refresh {
+                "refresh_supabase_user_session"
+            } else {
+                "resolve_supabase_user_session"
+            };
+            return with_state_file_lock(session_path, reason, 30_000, &mut || {
+                let Some(rec) = read_cached_session(session_path)
+                    .filter(|r| session_matches_runtime(r, runtime))
+                else {
+                    return Err(AppError::cli(
+                        "SUPABASE_OAUTH_LOGIN_REQUIRED",
+                        "No usable OAuth session is available. Run `tiangong-lca auth login` in a trusted terminal.",
+                        1,
+                    ));
+                };
+                if !force_refresh && is_session_fresh(&rec, now_secs) {
+                    return Ok(ResolvedUserSession {
+                        access_token: rec.access_token,
+                        expires_at: rec.expires_at,
+                        user_email: rec.user_email,
+                        project_base_url: runtime.project_base_url.clone(),
+                        source: SessionSource::Cache,
+                    });
+                }
+                let refreshed =
+                    refresh_oauth_session(runtime, session_path, &rec, transport, timeout_ms, now)?;
+                Ok(ResolvedUserSession {
+                    access_token: refreshed.access_token,
+                    expires_at: refreshed.expires_at,
+                    user_email: refreshed.user_email,
+                    project_base_url: runtime.project_base_url.clone(),
+                    source: SessionSource::Refresh,
+                })
+            });
         }
     }
     Err(AppError::cli(
@@ -800,6 +1477,21 @@ pub fn resolve_access_token(
         "No usable OAuth session is available. Run `tiangong-lca auth login` in a trusted terminal.",
         1,
     ))
+}
+
+pub fn resolve_access_token(
+    runtime: &SupabaseRestRuntime,
+    transport: &dyn HttpTransport,
+    force_refresh: bool,
+) -> Result<String, AppError> {
+    resolve_user_session(
+        runtime,
+        transport,
+        DEFAULT_TIMEOUT_MS,
+        force_refresh,
+        SystemTime::now(),
+    )
+    .map(|s| s.access_token)
 }
 
 #[derive(Debug, Clone)]
@@ -815,7 +1507,7 @@ pub struct PublicDatasetPage {
     pub environment: String,
 }
 
-fn is_safe_service_code(code: &str) -> bool {
+pub fn is_safe_service_code(code: &str) -> bool {
     let bytes = code.as_bytes();
     if bytes.len() == 5 {
         return bytes[0..2]
@@ -829,7 +1521,7 @@ fn is_safe_service_code(code: &str) -> bool {
     false
 }
 
-fn build_dataset_read_error(status: u16, body: &str) -> AppError {
+pub fn build_dataset_read_error(status: u16, body: &str) -> AppError {
     let parsed: Value = serde_json::from_str(body).unwrap_or(Value::Null);
     let raw_code = parsed
         .get("code")
@@ -838,7 +1530,15 @@ fn build_dataset_read_error(status: u16, body: &str) -> AppError {
         .unwrap_or("");
     let service_code = is_safe_service_code(raw_code).then(|| raw_code.to_string());
     let timed_out = service_code.as_deref() == Some("57014") || matches!(status, 408 | 504);
-    AppError::cli(
+    let mut details = Map::new();
+    if status > 0 {
+        details.insert("httpStatus".to_string(), json!(status));
+    }
+    if let Some(code) = service_code {
+        details.insert("serviceCode".to_string(), json!(code));
+    }
+    details.insert("timedOut".to_string(), json!(timed_out));
+    AppError::cli_with_details(
         "DATASET_READ_FAILED",
         if timed_out {
             "Dataset read timed out."
@@ -846,10 +1546,14 @@ fn build_dataset_read_error(status: u16, body: &str) -> AppError {
             "Dataset read failed."
         },
         1,
+        Value::Object(details),
     )
 }
 
-fn normalize_payload(payload: &Value, lookup_key: &str) -> Result<Map<String, Value>, AppError> {
+pub fn normalize_payload(
+    payload: &Value,
+    lookup_key: &str,
+) -> Result<Map<String, Value>, AppError> {
     if let Some(raw_str) = payload.as_str() {
         let parsed: Value = serde_json::from_str(raw_str).map_err(|_| {
             AppError::cli(
@@ -927,23 +1631,23 @@ pub fn read_public_dataset_exact_or_latest(
         ]
     };
 
-    let mut resp = transport.request(
+    let mut resp = http_request_text(
+        transport,
         "GET",
         &req_url,
         &make_headers(access_token),
         None,
-        DEFAULT_TIMEOUT_MS,
-        None,
+        HttpRequestOptions::default(),
     )?;
     if matches!(resp.status, 401 | 403) && runtime.auth_mode == SupabaseAuthMode::OAuth {
         *access_token = resolve_access_token(runtime, transport, true)?;
-        resp = transport.request(
+        resp = http_request_text(
+            transport,
             "GET",
             &req_url,
             &make_headers(access_token),
             None,
-            DEFAULT_TIMEOUT_MS,
-            None,
+            HttpRequestOptions::default(),
         )?;
     }
 
@@ -1044,7 +1748,6 @@ mod tests {
     use std::io::{BufRead, BufReader, Write as IoWrite};
     use std::net::TcpListener;
     use std::sync::atomic::{AtomicU64, Ordering};
-    use std::thread;
 
     static TEST_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -1057,11 +1760,11 @@ mod tests {
     }
 
     struct MockHttp {
-        responses: RefCell<Vec<Result<HttpResponse, AppError>>>,
+        responses: RefCell<Vec<Result<RawHttpResponse, AppError>>>,
     }
 
     impl MockHttp {
-        fn new(responses: Vec<Result<HttpResponse, AppError>>) -> Self {
+        fn new(responses: Vec<Result<RawHttpResponse, AppError>>) -> Self {
             Self {
                 responses: RefCell::new(responses),
             }
@@ -1069,17 +1772,24 @@ mod tests {
     }
 
     impl HttpTransport for MockHttp {
-        fn request(
+        fn request_raw(
             &self,
             _method: &str,
             _url: &str,
             _headers: &[(String, String)],
-            _body: Option<&str>,
-            _timeout_ms: u64,
-            _max_bytes: Option<usize>,
-        ) -> Result<HttpResponse, AppError> {
+            _body: Option<&[u8]>,
+            _options: HttpRequestOptions,
+        ) -> Result<RawHttpResponse, AppError> {
             self.responses.borrow_mut().remove(0)
         }
+    }
+
+    fn json_resp(status: u16, body: impl Into<String>) -> Result<RawHttpResponse, AppError> {
+        Ok(RawHttpResponse {
+            status,
+            headers: BTreeMap::from([("content-type".to_string(), "application/json".to_string())]),
+            body: body.into().into_bytes(),
+        })
     }
 
     fn spawn_once_http(raw_response: Vec<u8>) -> String {
@@ -1101,41 +1811,93 @@ mod tests {
     }
 
     #[test]
-    fn ureq_transport_handles_get_post_limits_utf8_and_errors() {
+    fn ureq_transport_handles_get_post_redirects_limits_utf8_and_errors() {
         let transport = UreqTransport;
+        let opts = |timeout_ms, max_bytes, allow_redirects| HttpRequestOptions {
+            timeout_ms,
+            max_bytes,
+            allow_redirects,
+        };
         let url_get = spawn_once_http(
             b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n[]"
                 .to_vec(),
         );
-        let res = transport
-            .request(
-                "GET",
-                &url_get,
-                &[("X-Test".to_string(), "1".to_string())],
-                None,
-                5_000,
-                Some(64),
-            )
-            .unwrap();
+        let res = http_request_text(
+            &transport,
+            "GET",
+            &url_get,
+            &[("X-Test".to_string(), "1".to_string())],
+            None,
+            opts(5_000, Some(64), true),
+        )
+        .unwrap();
         assert_eq!(res.status, 200);
         assert_eq!(res.body, "[]");
+        assert_eq!(
+            res.headers.get("content-type").map(String::as_str),
+            Some("application/json")
+        );
 
         let url_post = spawn_once_http(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec());
-        let res2 = transport
-            .request(
-                "POST",
-                &url_post,
-                &[("X-Test".to_string(), "1".to_string())],
-                Some("a=b"),
-                5_000,
-                None,
-            )
-            .unwrap();
+        let res2 = http_request_text(
+            &transport,
+            "POST",
+            &url_post,
+            &[("X-Test".to_string(), "1".to_string())],
+            Some("a=b"),
+            opts(5_000, None, true),
+        )
+        .unwrap();
         assert_eq!(res2.body, "ok");
+
+        // Redirect blocked when allow_redirects = false.
+        let url_redir = spawn_once_http(
+            b"HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/x\r\nContent-Length: 0\r\n\r\n"
+                .to_vec(),
+        );
+        assert_eq!(
+            transport
+                .request_raw("GET", &url_redir, &[], None, opts(5_000, None, false))
+                .unwrap_err()
+                .code,
+            "REMOTE_REDIRECT_BLOCKED"
+        );
+        // Self-redirect loop with allow_redirects: true triggers ureq TooManyRedirects.
+        let loop_listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let loop_addr = loop_listener.local_addr().unwrap();
+        loop_listener.set_nonblocking(true).unwrap();
+        let loop_url = format!("http://{loop_addr}/loop");
+        let loop_url_clone = loop_url.clone();
+        let loop_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let loop_stop_bg = loop_stop.clone();
+        let loop_handle = thread::spawn(move || {
+            while !loop_stop_bg.load(std::sync::atomic::Ordering::Relaxed) {
+                if let Ok((mut s, _)) = loop_listener.accept() {
+                    let _ = s.set_nonblocking(false);
+                    let mut buf = [0u8; 512];
+                    let _ = s.read(&mut buf);
+                    let resp = format!(
+                        "HTTP/1.1 302 Found\r\nLocation: {loop_url_clone}\r\nContent-Length: 0\r\n\r\n"
+                    );
+                    let _ = s.write_all(resp.as_bytes());
+                } else {
+                    thread::sleep(Duration::from_millis(2));
+                }
+            }
+        });
+        assert_eq!(
+            transport
+                .request_raw("GET", &loop_url, &[], None, opts(5_000, None, true))
+                .unwrap_err()
+                .code,
+            "REMOTE_REDIRECT_BLOCKED"
+        );
+        loop_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _ = loop_handle.join();
 
         assert_eq!(
             transport
-                .request("DELETE", &url_get, &[], None, 5_000, None)
+                .request_raw("DELETE", &url_get, &[], None, opts(5_000, None, true))
                 .unwrap_err()
                 .code,
             "REMOTE_REQUEST_FAILED"
@@ -1143,13 +1905,13 @@ mod tests {
 
         let url_bad_cl =
             spawn_once_http(b"HTTP/1.1 200 OK\r\nContent-Length: nope\r\n\r\n".to_vec());
-        let _ = transport.request("GET", &url_bad_cl, &[], None, 5_000, Some(10));
+        let _ = transport.request_raw("GET", &url_bad_cl, &[], None, opts(5_000, Some(10), true));
 
         let url_big_cl =
             spawn_once_http(b"HTTP/1.1 200 OK\r\nContent-Length: 999\r\n\r\nhi".to_vec());
         assert_eq!(
             transport
-                .request("GET", &url_big_cl, &[], None, 5_000, Some(10))
+                .request_raw("GET", &url_big_cl, &[], None, opts(5_000, Some(10), true))
                 .unwrap_err()
                 .code,
             "OAUTH_RESPONSE_TOO_LARGE"
@@ -1160,7 +1922,7 @@ mod tests {
         );
         assert_eq!(
             transport
-                .request("GET", &url_big_body, &[], None, 5_000, Some(5))
+                .request_raw("GET", &url_big_body, &[], None, opts(5_000, Some(5), true))
                 .unwrap_err()
                 .code,
             "OAUTH_RESPONSE_TOO_LARGE"
@@ -1172,23 +1934,33 @@ mod tests {
             b'g', b't', b'h', b':', b' ', b'2', b'\r', b'\n', b'\r', b'\n', 0xff, 0xfe,
         ]);
         assert_eq!(
-            transport
-                .request("GET", &url_bad_utf8, &[], None, 5_000, None)
-                .unwrap_err()
-                .code,
+            http_request_text(
+                &transport,
+                "GET",
+                &url_bad_utf8,
+                &[],
+                None,
+                opts(5_000, None, true)
+            )
+            .unwrap_err()
+            .code,
             "REMOTE_INVALID_JSON"
         );
 
-        // Connection refused and timeout trigger DATASET_READ_FAILED.
         assert_eq!(
             transport
-                .request("GET", "http://127.0.0.1:1", &[], None, 500, None)
+                .request_raw(
+                    "GET",
+                    "http://127.0.0.1:1",
+                    &[],
+                    None,
+                    opts(500, None, true)
+                )
                 .unwrap_err()
                 .code,
             "DATASET_READ_FAILED"
         );
 
-        // Slow server triggers Timeout branch.
         let slow_listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let slow_addr = slow_listener.local_addr().unwrap();
         let slow_handle = thread::spawn(move || {
@@ -1196,17 +1968,22 @@ mod tests {
             thread::sleep(Duration::from_millis(120));
         });
         let timeout_err = transport
-            .request("GET", &format!("http://{slow_addr}"), &[], None, 40, None)
+            .request_raw(
+                "GET",
+                &format!("http://{slow_addr}"),
+                &[],
+                None,
+                opts(40, None, true),
+            )
             .unwrap_err();
         assert_eq!(timeout_err.code, "DATASET_READ_FAILED");
         assert!(timeout_err.message.contains("timed out"));
         let _ = slow_handle.join();
 
-        // Premature EOF triggers read_to_end error in both bounded and unbounded paths.
         let eof_url = spawn_once_http(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhi".to_vec());
         assert_eq!(
             transport
-                .request("GET", &eof_url, &[], None, 5_000, None)
+                .request_raw("GET", &eof_url, &[], None, opts(5_000, None, true))
                 .unwrap_err()
                 .code,
             "REMOTE_REQUEST_FAILED"
@@ -1215,7 +1992,7 @@ mod tests {
             spawn_once_http(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nhi".to_vec());
         assert_eq!(
             transport
-                .request("GET", &eof_url2, &[], None, 5_000, Some(200))
+                .request_raw("GET", &eof_url2, &[], None, opts(5_000, Some(200), true))
                 .unwrap_err()
                 .code,
             "REMOTE_REQUEST_FAILED"
@@ -1223,18 +2000,70 @@ mod tests {
     }
 
     #[test]
-    fn runtime_env_and_url_resolution_match_contract() {
+    fn runtime_env_urls_lock_and_helpers_match_contract() {
         let dir = temp_dir("env");
         assert!(assert_online(false).is_ok());
         assert_eq!(
             assert_online(true).unwrap_err().code,
             "CLI_OFFLINE_NETWORK_BLOCKED"
         );
+        assert_eq!(SupabaseAuthMode::OAuth.as_str(), "oauth");
+        assert_eq!(SupabaseAuthMode::AccessToken.as_str(), "access_token");
+        assert_eq!(SessionSource::Cache.as_str(), "cache");
+        assert_eq!(SessionSource::Refresh.as_str(), "refresh");
+        assert_eq!(SessionSource::AccessToken.as_str(), "access_token");
 
-        // Default production profile (including case-insensitive production OAuth client ID).
+        assert_eq!(redact_email("alice@example.com"), "al****@example.com");
+        assert_eq!(redact_email("ab@example.com"), "****@example.com");
+        assert_eq!(redact_email("no-at"), "****");
+        assert!(is_valid_email("a@b.c"));
+        assert!(!is_valid_email(""));
+        assert!(!is_valid_email("a b@c.d"));
+        assert!(!is_valid_email("ab"));
+        assert!(!is_valid_email("a@b"));
+        assert!(is_canonical_lowercase_uuid(
+            "11111111-1111-4111-8111-111111111111"
+        ));
+        assert!(!is_canonical_lowercase_uuid("short"));
+        assert!(!is_canonical_lowercase_uuid(
+            "11111111x1111-4111-8111-111111111111"
+        ));
+        assert!(!is_canonical_lowercase_uuid(
+            "11111111-1111-4111-8111-11111111111Z"
+        ));
+
+        assert_eq!(
+            require_oauth_loopback_redirect_uri(DEFAULT_OAUTH_REDIRECT_URI)
+                .unwrap()
+                .port,
+            49191
+        );
+        assert_eq!(
+            require_oauth_loopback_redirect_uri("not a url")
+                .unwrap_err()
+                .code,
+            "OAUTH_REDIRECT_URI_INVALID"
+        );
+        assert_eq!(
+            require_oauth_loopback_redirect_uri("http://localhost:49191/oauth/callback")
+                .unwrap_err()
+                .code,
+            "OAUTH_REDIRECT_URI_INVALID"
+        );
+        assert_eq!(
+            require_oauth_loopback_redirect_uri("http://127.0.0.1:80/oauth/callback")
+                .unwrap_err()
+                .code,
+            "OAUTH_REDIRECT_URI_INVALID"
+        );
+
         let prod = require_supabase_rest_runtime(&BTreeMap::new(), &dir).unwrap();
         assert_eq!(prod.project_base_url, PRODUCTION_PROJECT_URL);
         assert_eq!(prod.auth_mode, SupabaseAuthMode::OAuth);
+        assert_eq!(
+            prod.oauth_redirect_uri.as_deref(),
+            Some(DEFAULT_OAUTH_REDIRECT_URI)
+        );
         let prod_upper = BTreeMap::from([(
             "TIANGONG_LCA_OAUTH_CLIENT_ID".to_string(),
             PRODUCTION_OAUTH_CLIENT_ID.to_ascii_uppercase(),
@@ -1245,8 +2074,38 @@ mod tests {
                 .project_base_url,
             PRODUCTION_PROJECT_URL
         );
+        assert_eq!(
+            require_supabase_rest_runtime_opts(&BTreeMap::new(), &dir, false)
+                .unwrap_err()
+                .code,
+            "SUPABASE_REST_ENV_REQUIRED"
+        );
 
-        // Profile mismatch fails closed.
+        let bad_redir_env = BTreeMap::from([
+            (
+                "TIANGONG_LCA_API_BASE_URL".to_string(),
+                "http://127.0.0.1:9999/functions/v1".to_string(),
+            ),
+            (
+                "TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY".to_string(),
+                "pk".to_string(),
+            ),
+            (
+                "TIANGONG_LCA_OAUTH_CLIENT_ID".to_string(),
+                "11111111-2222-4333-8444-555555555555".to_string(),
+            ),
+            (
+                "TIANGONG_LCA_OAUTH_REDIRECT_URI".to_string(),
+                "http://example.com/oauth/callback".to_string(),
+            ),
+        ]);
+        assert_eq!(
+            require_supabase_rest_runtime(&bad_redir_env, &dir)
+                .unwrap_err()
+                .code,
+            "OAUTH_REDIRECT_URI_INVALID"
+        );
+
         let mismatch_env = BTreeMap::from([
             (
                 "TIANGONG_LCA_API_BASE_URL".to_string(),
@@ -1263,8 +2122,6 @@ mod tests {
                 .code,
             "SUPABASE_RUNTIME_PROFILE_MISMATCH"
         );
-
-        // Invalid auth mode, missing env, missing client id, missing token, invalid uuid.
         let bad_mode =
             BTreeMap::from([("TIANGONG_LCA_AUTH_MODE".to_string(), "bogus".to_string())]);
         assert_eq!(
@@ -1340,7 +2197,6 @@ mod tests {
                 .code,
             "OAUTH_CLIENT_ID_INVALID"
         );
-        // Custom override disables production defaults.
         let custom_pk = BTreeMap::from([(
             "TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY".to_string(),
             "other-pk".to_string(),
@@ -1351,7 +2207,6 @@ mod tests {
                 .code,
             "SUPABASE_REST_ENV_REQUIRED"
         );
-
         let bad_url_env = BTreeMap::from([
             (
                 "TIANGONG_LCA_API_BASE_URL".to_string(),
@@ -1384,10 +2239,18 @@ mod tests {
                 .code,
             "SUPABASE_REST_BASE_URL_INVALID"
         );
-        assert!(!is_canonical_uuid("1837c6d3x3c9d-48e0-bbf7-b532b78f9f76"));
-        assert!(!is_canonical_uuid("1837c6d3-3c9d-98e0-bbf7-b532b78f9f76"));
-        assert!(!is_canonical_uuid("1837c6d3-3c9d-48e0-0bf7-b532b78f9f76"));
-        assert!(!is_canonical_uuid("1837c6d3-3c9d-48e0-bbf7-b532b78f9f7z"));
+        assert!(!is_canonical_uuid_v1_8(
+            "1837c6d3x3c9d-48e0-bbf7-b532b78f9f76"
+        ));
+        assert!(!is_canonical_uuid_v1_8(
+            "1837c6d3-3c9d-98e0-bbf7-b532b78f9f76"
+        ));
+        assert!(!is_canonical_uuid_v1_8(
+            "1837c6d3-3c9d-48e0-0bf7-b532b78f9f76"
+        ));
+        assert!(!is_canonical_uuid_v1_8(
+            "1837c6d3-3c9d-48e0-bbf7-b532b78f9f7z"
+        ));
 
         let xdg_env = BTreeMap::from([("XDG_STATE_HOME".to_string(), "/tmp/xdg".to_string())]);
         assert!(resolve_default_session_file(&xdg_env, &dir).starts_with("/tmp/xdg"));
@@ -1400,11 +2263,58 @@ mod tests {
         assert!(parse_bool_env("true"));
         assert!(!parse_bool_env("false"));
 
+        // State lock: stale reclaim, live timeout, empty parent / invalid filename, and invalid parent directory.
+        fn ok_one() -> Result<i32, AppError> {
+            Ok(1)
+        }
+        assert_eq!(ok_one().unwrap(), 1);
+        let state_file = dir.join("nested").join("state.json");
+        let lock_file = PathBuf::from(format!("{}.lock", state_file.display()));
+        fs::create_dir_all(state_file.parent().unwrap()).unwrap();
+        fs::write(&lock_file, r#"{"ownerPid": 999999999}"#).unwrap();
+        let val = with_state_file_lock(&state_file, "test", 500, &mut || Ok(42)).unwrap();
+        assert_eq!(val, 42);
+        assert!(!lock_file.exists());
+
+        fs::write(
+            &lock_file,
+            format!(r#"{{"ownerPid": {}}}"#, std::process::id()),
+        )
+        .unwrap();
+        assert_eq!(
+            with_state_file_lock(&state_file, "test", 30, &mut ok_one)
+                .unwrap_err()
+                .code,
+            "STATE_LOCK_TIMEOUT"
+        );
+        let _ = fs::remove_file(&lock_file);
+
+        let blocker = dir.join("file-blocker");
+        fs::write(&blocker, "x").unwrap();
+        assert_eq!(
+            with_state_file_lock(&blocker.join("state.json"), "test", 30, &mut ok_one)
+                .unwrap_err()
+                .code,
+            "STATE_LOCK_FAILED"
+        );
+        assert_eq!(
+            with_state_file_lock(Path::new("bad\0lock"), "test", 30, &mut ok_one)
+                .unwrap_err()
+                .code,
+            "STATE_LOCK_FAILED"
+        );
+        fs::create_dir_all(dir.join("dirlock.json.lock")).unwrap();
+        assert_eq!(
+            with_state_file_lock(&dir.join("dirlock.json"), "test", 0, &mut ok_one)
+                .unwrap_err()
+                .code,
+            "STATE_LOCK_TIMEOUT"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn auth_session_refresh_and_postgrest_reads_cover_edge_cases() {
+    fn oauth_helpers_current_user_session_refresh_and_postgrest_cover_edge_cases() {
         let dir = temp_dir("auth");
         let sess_path = dir.join("session.json");
         let client_id = "11111111-2222-4333-8444-555555555555";
@@ -1418,6 +2328,10 @@ mod tests {
                 client_id.to_string(),
             ),
             (
+                "TIANGONG_LCA_OAUTH_REDIRECT_URI".to_string(),
+                DEFAULT_OAUTH_REDIRECT_URI.to_string(),
+            ),
+            (
                 "TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY".to_string(),
                 "pk_test".to_string(),
             ),
@@ -1428,6 +2342,222 @@ mod tests {
         ]);
         let rt_oauth = require_supabase_rest_runtime(&env_oauth, &dir).unwrap();
 
+        // parse_oauth_failure_code edge cases.
+        assert_eq!(
+            parse_oauth_failure_code(&json!(null), 400),
+            "oauth_request_failed"
+        );
+        assert_eq!(
+            parse_oauth_failure_code(&json!({"error": "invalid_grant"}), 400),
+            "invalid_grant"
+        );
+        assert_eq!(
+            parse_oauth_failure_code(&json!({"error": "invalid_grant", "code": 400}), 400),
+            "oauth_request_failed"
+        );
+        assert_eq!(
+            parse_oauth_failure_code(&json!({"error": "BAD!"}), 400),
+            "oauth_request_failed"
+        );
+        assert_eq!(
+            parse_oauth_failure_code(
+                &json!({"code": 400, "error_code": "refresh_token_not_found"}),
+                400
+            ),
+            "refresh_token_not_found"
+        );
+        assert_eq!(
+            parse_oauth_failure_code(&json!({"code": 400, "error_code": "other"}), 400),
+            "oauth_request_failed"
+        );
+        assert_eq!(
+            parse_oauth_failure_code(&json!({"code": "refresh_token_not_found"}), 400),
+            "refresh_token_not_found"
+        );
+        assert_eq!(
+            parse_oauth_failure_code(&json!({"code": "other"}), 400),
+            "oauth_request_failed"
+        );
+
+        // parse_oauth_token_set & read_bounded_oauth_json edge cases.
+        assert_eq!(
+            parse_oauth_token_set(&json!([]), None).unwrap_err().code,
+            "OAUTH_TOKEN_RESPONSE_INVALID"
+        );
+        assert_eq!(
+            parse_oauth_token_set(
+                &json!({"access_token": "a", "refresh_token": "r", "token_type": "mac", "expires_in": 10}),
+                None
+            )
+            .unwrap_err()
+            .code,
+            "OAUTH_TOKEN_RESPONSE_INVALID"
+        );
+        assert_eq!(
+            read_bounded_oauth_json(
+                &HttpResponse {
+                    status: 200,
+                    headers: BTreeMap::from([("content-length".to_string(), "bad".to_string())]),
+                    body: "{}".to_string(),
+                },
+                "u",
+            )
+            .unwrap_err()
+            .code,
+            "OAUTH_RESPONSE_INVALID"
+        );
+        assert_eq!(
+            read_bounded_oauth_json(
+                &HttpResponse {
+                    status: 200,
+                    headers: BTreeMap::from([(
+                        "content-length".to_string(),
+                        (OAUTH_RESPONSE_MAX_BYTES + 1).to_string(),
+                    )]),
+                    body: "{}".to_string(),
+                },
+                "u",
+            )
+            .unwrap_err()
+            .code,
+            "OAUTH_RESPONSE_TOO_LARGE"
+        );
+        assert_eq!(
+            read_bounded_oauth_json(
+                &HttpResponse {
+                    status: 200,
+                    headers: BTreeMap::new(),
+                    body: "x".repeat(OAUTH_RESPONSE_MAX_BYTES + 1),
+                },
+                "u",
+            )
+            .unwrap_err()
+            .code,
+            "OAUTH_RESPONSE_TOO_LARGE"
+        );
+
+        // fetch_current_user edge cases.
+        assert_eq!(
+            fetch_current_user(
+                "http://127.0.0.1:9999",
+                "pk",
+                "tok",
+                1000,
+                &MockHttp::new(vec![Err(AppError::cli(
+                    "OAUTH_RESPONSE_TOO_LARGE",
+                    "big",
+                    1
+                ))])
+            )
+            .unwrap_err()
+            .code,
+            "AUTH_IDENTITY_RESPONSE_TOO_LARGE"
+        );
+        assert_eq!(
+            fetch_current_user(
+                "http://127.0.0.1:9999",
+                "pk",
+                "tok",
+                1000,
+                &MockHttp::new(vec![Err(AppError::cli("DATASET_READ_FAILED", "net", 1))])
+            )
+            .unwrap_err()
+            .code,
+            "AUTH_IDENTITY_REMOTE_REQUEST_FAILED"
+        );
+        assert_eq!(
+            fetch_current_user(
+                "http://127.0.0.1:9999",
+                "pk",
+                "tok",
+                1000,
+                &MockHttp::new(vec![json_resp(401, "{}")])
+            )
+            .unwrap_err()
+            .code,
+            "AUTH_IDENTITY_REMOTE_REQUEST_FAILED"
+        );
+        assert_eq!(
+            fetch_current_user(
+                "http://127.0.0.1:9999",
+                "pk",
+                "tok",
+                1000,
+                &MockHttp::new(vec![Ok(RawHttpResponse {
+                    status: 200,
+                    headers: BTreeMap::from([(
+                        "content-type".to_string(),
+                        "text/plain".to_string()
+                    )]),
+                    body: b"{}".to_vec(),
+                })])
+            )
+            .unwrap_err()
+            .code,
+            "AUTH_IDENTITY_REMOTE_INVALID_JSON"
+        );
+        assert_eq!(
+            fetch_current_user(
+                "http://127.0.0.1:9999",
+                "pk",
+                "tok",
+                1000,
+                &MockHttp::new(vec![json_resp(200, "{")])
+            )
+            .unwrap_err()
+            .code,
+            "AUTH_IDENTITY_REMOTE_INVALID_JSON"
+        );
+        assert_eq!(
+            fetch_current_user(
+                "http://127.0.0.1:9999",
+                "pk",
+                "tok",
+                1000,
+                &MockHttp::new(vec![json_resp(200, "[]")])
+            )
+            .unwrap_err()
+            .code,
+            "AUTH_IDENTITY_RESPONSE_INVALID"
+        );
+        assert_eq!(
+            fetch_current_user(
+                "http://127.0.0.1:9999",
+                "pk",
+                "tok",
+                1000,
+                &MockHttp::new(vec![json_resp(200, r#"{"ok":false}"#)])
+            )
+            .unwrap_err()
+            .code,
+            "AUTH_IDENTITY_REMOTE_REJECTED"
+        );
+        assert_eq!(
+            fetch_current_user(
+                "http://127.0.0.1:9999",
+                "pk",
+                "tok",
+                1000,
+                &MockHttp::new(vec![json_resp(200, r#"{"id":"bad","email":"a@b.c"}"#)])
+            )
+            .unwrap_err()
+            .code,
+            "AUTH_IDENTITY_RESPONSE_INVALID"
+        );
+        let (uid, em) = fetch_current_user(
+            "http://127.0.0.1:9999",
+            "pk",
+            "tok",
+            1000,
+            &MockHttp::new(vec![json_resp(
+                200,
+                json!({"id": client_id, "email": "User@Example.COM"}).to_string(),
+            )]),
+        )
+        .unwrap();
+        assert_eq!(uid, client_id);
+        assert_eq!(em, "user@example.com");
+
         // Missing session -> login required.
         assert_eq!(
             resolve_access_token(&rt_oauth, &MockHttp::new(vec![]), false)
@@ -1436,7 +2566,6 @@ mod tests {
             "SUPABASE_OAUTH_LOGIN_REQUIRED"
         );
 
-        // Fresh cached session.
         let future_exp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
@@ -1451,82 +2580,130 @@ mod tests {
             refresh_token: "ref-1".to_string(),
             expires_at: Some(future_exp),
             granted_scopes: vec!["openid".to_string()],
+            updated_at_utc: format_utc_iso8601(SystemTime::now()),
         };
-        write_cached_session(&sess_path, &fresh_sess, SystemTime::now()).unwrap();
+        write_cached_session(&sess_path, &fresh_sess).unwrap();
         assert_eq!(
             resolve_access_token(&rt_oauth, &MockHttp::new(vec![]), false).unwrap(),
             "acc-fresh"
         );
-
-        // Forced refresh succeeds and updates cache.
-        let refresh_http = MockHttp::new(vec![
-            Ok(HttpResponse {
-                status: 200,
-                body: json!({
-                    "access_token": "acc-refreshed",
-                    "refresh_token": "ref-2",
-                    "token_type": "bearer",
-                    "expires_in": 3600,
-                    "scope": "email openid"
-                })
-                .to_string(),
-            }),
-            Ok(HttpResponse {
-                status: 200,
-                body: json!({ "sub": client_id, "email": "u@example.com" }).to_string(),
-            }),
-        ]);
+        // Locked fresh path when expired check passes inside lock (now < future_exp - 300).
+        let stale_sess = CachedSession {
+            expires_at: Some(0),
+            ..fresh_sess.clone()
+        };
+        write_cached_session(&sess_path, &stale_sess).unwrap();
         assert_eq!(
-            resolve_access_token(&rt_oauth, &refresh_http, true).unwrap(),
+            resolve_user_session(
+                &rt_oauth,
+                &MockHttp::new(vec![
+                    json_resp(
+                        200,
+                        json!({
+                            "access_token": "acc-refreshed",
+                            "refresh_token": "ref-2",
+                            "token_type": "bearer",
+                            "expires_in": 3600,
+                            "scope": "email openid"
+                        })
+                        .to_string(),
+                    ),
+                    json_resp(
+                        200,
+                        json!({"sub": client_id, "email": "u@example.com"}).to_string()
+                    ),
+                ]),
+                5_000,
+                false,
+                SystemTime::now(),
+            )
+            .unwrap()
+            .access_token,
             "acc-refreshed"
+        );
+        // Refresh keeping previous scopes when scope is omitted.
+        assert_eq!(
+            resolve_user_session(
+                &rt_oauth,
+                &MockHttp::new(vec![
+                    json_resp(
+                        200,
+                        json!({
+                            "access_token": "acc-refreshed-2",
+                            "token_type": "bearer",
+                            "expires_in": 3600
+                        })
+                        .to_string(),
+                    ),
+                    json_resp(
+                        200,
+                        json!({"sub": client_id, "email": "u@example.com"}).to_string()
+                    ),
+                ]),
+                5_000,
+                true,
+                SystemTime::now(),
+            )
+            .unwrap()
+            .access_token,
+            "acc-refreshed-2"
+        );
+        // Locked fresh branch via resolve_user_session with past `now` and expired `expires_at`? No, force_refresh=false with session mutated between check: test via `replace_refresh_record` mismatch.
+        assert_eq!(
+            replace_refresh_record(&sess_path, &fresh_sess, &fresh_sess)
+                .unwrap_err()
+                .code,
+            "SUPABASE_OAUTH_SESSION_CHANGED"
         );
 
         // Terminal refresh failure deletes session and requires login.
-        let bad_grant = MockHttp::new(vec![Ok(HttpResponse {
-            status: 400,
-            body: json!({ "error": "invalid_grant" }).to_string(),
-        })]);
+        write_cached_session(&sess_path, &fresh_sess).unwrap();
         assert_eq!(
-            resolve_access_token(&rt_oauth, &bad_grant, true)
-                .unwrap_err()
-                .code,
+            resolve_access_token(
+                &rt_oauth,
+                &MockHttp::new(vec![json_resp(
+                    400,
+                    json!({"error": "invalid_grant"}).to_string()
+                )]),
+                true,
+            )
+            .unwrap_err()
+            .code,
             "SUPABASE_OAUTH_LOGIN_REQUIRED"
         );
         assert!(!sess_path.exists());
 
-        // Write failure on unwritable session path (regular file as parent dir).
         let blocker = dir.join("not-a-dir");
         fs::write(&blocker, "x").unwrap();
         assert_eq!(
-            write_cached_session(&blocker.join("sess.json"), &fresh_sess, SystemTime::now())
+            write_cached_session(&blocker.join("sess.json"), &fresh_sess)
                 .unwrap_err()
                 .code,
             "SUPABASE_OAUTH_REFRESH_UNAVAILABLE"
         );
 
-        // Terminal refresh failure via code/error_code + non-terminal 400.
-        write_cached_session(&sess_path, &fresh_sess, SystemTime::now()).unwrap();
+        write_cached_session(&sess_path, &fresh_sess).unwrap();
         assert_eq!(
             resolve_access_token(
                 &rt_oauth,
-                &MockHttp::new(vec![Ok(HttpResponse {
-                    status: 400,
-                    body: json!({ "code": "refresh_token_not_found" }).to_string(),
-                })]),
+                &MockHttp::new(vec![json_resp(
+                    400,
+                    json!({"code": "refresh_token_not_found"}).to_string()
+                )]),
                 true,
             )
             .unwrap_err()
             .code,
             "SUPABASE_OAUTH_LOGIN_REQUIRED"
         );
-        write_cached_session(&sess_path, &fresh_sess, SystemTime::now()).unwrap();
+        write_cached_session(&sess_path, &fresh_sess).unwrap();
         assert_eq!(
             resolve_access_token(
                 &rt_oauth,
-                &MockHttp::new(vec![Ok(HttpResponse {
-                    status: 400,
-                    body: json!({ "error": "temporarily_unavailable" }).to_string(),
-                })]),
+                &MockHttp::new(vec![json_resp(
+                    400,
+                    json!({"error": "temporarily_unavailable"}).to_string()
+                )]),
                 true,
             )
             .unwrap_err()
@@ -1534,60 +2711,31 @@ mod tests {
             "SUPABASE_OAUTH_REFRESH_UNAVAILABLE"
         );
 
-        // Refresh error branches: invalid json, 500, missing token/bearer/expires_in, userinfo 500/bad json/no email.
-        write_cached_session(&sess_path, &fresh_sess, SystemTime::now()).unwrap();
+        write_cached_session(&sess_path, &fresh_sess).unwrap();
+        let net_err = || Err(AppError::cli("DATASET_READ_FAILED", "net", 1));
         for resp_seq in [
-            vec![Ok(HttpResponse {
-                status: 200,
-                body: "{".to_string(),
-            })],
-            vec![Ok(HttpResponse {
-                status: 500,
-                body: "{}".to_string(),
-            })],
-            vec![Ok(HttpResponse {
-                status: 200,
-                body: json!({"token_type": "bearer"}).to_string(),
-            })],
-            vec![Ok(HttpResponse {
-                status: 200,
-                body: json!({"access_token": "a", "token_type": "mac", "expires_in": 10})
-                    .to_string(),
-            })],
+            vec![net_err()],
+            vec![json_resp(200, "{")],
+            vec![json_resp(500, "{}")],
+            vec![json_resp(200, json!({"token_type": "bearer"}).to_string())],
             vec![
-                Ok(HttpResponse {
-                    status: 200,
-                    body: json!({"access_token": "a", "token_type": "bearer", "expires_in": 10})
+                json_resp(
+                    200,
+                    json!({"access_token": "a", "token_type": "bearer", "expires_in": 10})
                         .to_string(),
-                }),
-                Ok(HttpResponse {
-                    status: 500,
-                    body: "{}".to_string(),
-                }),
+                ),
+                json_resp(500, "{}"),
             ],
             vec![
-                Ok(HttpResponse {
-                    status: 200,
-                    body: json!({"access_token": "a", "token_type": "bearer", "expires_in": 10})
+                json_resp(
+                    200,
+                    json!({"access_token": "a", "token_type": "bearer", "expires_in": 10})
                         .to_string(),
-                }),
-                Ok(HttpResponse {
-                    status: 200,
-                    body: "{".to_string(),
-                }),
-            ],
-            vec![
-                Ok(HttpResponse {
-                    status: 200,
-                    body: json!({"access_token": "a", "token_type": "bearer", "expires_in": 10})
-                        .to_string(),
-                }),
-                Ok(HttpResponse {
-                    status: 200,
-                    body: "{}".to_string(),
-                }),
+                ),
+                json_resp(200, "{}"),
             ],
         ] {
+            write_cached_session(&sess_path, &fresh_sess).unwrap();
             assert_eq!(
                 resolve_access_token(&rt_oauth, &MockHttp::new(resp_seq), true)
                     .unwrap_err()
@@ -1596,7 +2744,7 @@ mod tests {
             );
         }
 
-        // Unreadable / non-file / bad-schema / float-expires / missing-fields / permissive session file.
+        // read_cached_session edge cases.
         assert!(read_cached_session(&dir).is_none());
         fs::write(&sess_path, "{").unwrap();
         assert!(read_cached_session(&sess_path).is_none());
@@ -1629,8 +2777,7 @@ mod tests {
         .unwrap();
         assert!(read_cached_session(&sess_path).is_none());
 
-        // force_reauth skips cached session and requires login; transport error propagates in refresh & access-token & read.
-        write_cached_session(&sess_path, &fresh_sess, SystemTime::now()).unwrap();
+        write_cached_session(&sess_path, &fresh_sess).unwrap();
         let mut rt_reauth = rt_oauth.clone();
         rt_reauth.force_reauth = true;
         assert_eq!(
@@ -1638,57 +2785,6 @@ mod tests {
                 .unwrap_err()
                 .code,
             "SUPABASE_OAUTH_LOGIN_REQUIRED"
-        );
-        let net_err = || Err(AppError::cli("DATASET_READ_FAILED", "net", 1));
-        assert_eq!(
-            resolve_access_token(&rt_oauth, &MockHttp::new(vec![net_err()]), true)
-                .unwrap_err()
-                .code,
-            "DATASET_READ_FAILED"
-        );
-        assert_eq!(
-            resolve_access_token(
-                &rt_oauth,
-                &MockHttp::new(vec![
-                    Ok(HttpResponse {
-                        status: 200,
-                        body:
-                            json!({"access_token": "a", "token_type": "bearer", "expires_in": 10})
-                                .to_string(),
-                    }),
-                    net_err(),
-                ]),
-                true,
-            )
-            .unwrap_err()
-            .code,
-            "DATASET_READ_FAILED"
-        );
-        let mut rt_unwritable = rt_oauth.clone();
-        rt_unwritable.session_file = Some(blocker.join("nested.json"));
-        assert_eq!(
-            refresh_oauth_session(
-                &rt_unwritable,
-                &blocker.join("nested.json"),
-                &fresh_sess,
-                &MockHttp::new(vec![
-                    Ok(HttpResponse {
-                        status: 200,
-                        body:
-                            json!({"access_token": "a", "token_type": "bearer", "expires_in": 10})
-                                .to_string(),
-                    }),
-                    Ok(HttpResponse {
-                        status: 200,
-                        body: json!({"sub": client_id, "email": "u@example.com"}).to_string(),
-                    }),
-                ]),
-                SystemTime::now(),
-            )
-            .err()
-            .unwrap()
-            .code,
-            "SUPABASE_OAUTH_REFRESH_UNAVAILABLE"
         );
         #[cfg(unix)]
         {
@@ -1710,53 +2806,40 @@ mod tests {
             ),
         ]);
         let rt_tok = require_supabase_rest_runtime(&env_tok, &dir).unwrap();
+        let _ = runtime_fingerprints(&rt_tok);
         assert_eq!(
             resolve_access_token(&rt_tok, &MockHttp::new(vec![net_err()]), false)
                 .unwrap_err()
                 .code,
-            "DATASET_READ_FAILED"
-        );
-        assert_eq!(
-            resolve_access_token(
-                &rt_tok,
-                &MockHttp::new(vec![Ok(HttpResponse {
-                    status: 500,
-                    body: "{}".to_string()
-                })]),
-                false
-            )
-            .unwrap_err()
-            .code,
             "SUPABASE_ACCESS_TOKEN_VERIFICATION_UNAVAILABLE"
         );
         assert_eq!(
-            resolve_access_token(
-                &rt_tok,
-                &MockHttp::new(vec![Ok(HttpResponse {
-                    status: 401,
-                    body: "{}".to_string()
-                })]),
-                false
-            )
-            .unwrap_err()
-            .code,
+            resolve_access_token(&rt_tok, &MockHttp::new(vec![json_resp(500, "{}")]), false)
+                .unwrap_err()
+                .code,
+            "SUPABASE_ACCESS_TOKEN_VERIFICATION_UNAVAILABLE"
+        );
+        assert_eq!(
+            resolve_access_token(&rt_tok, &MockHttp::new(vec![json_resp(401, "{}")]), false)
+                .unwrap_err()
+                .code,
             "SUPABASE_ACCESS_TOKEN_INVALID"
         );
         assert_eq!(
             resolve_access_token(
                 &rt_tok,
-                &MockHttp::new(vec![Ok(HttpResponse {
-                    status: 200,
-                    body: json!({"id": "u", "role": "anon"}).to_string()
-                })]),
-                false
+                &MockHttp::new(vec![json_resp(
+                    200,
+                    json!({"id": "u", "role": "anon"}).to_string()
+                )]),
+                false,
             )
             .unwrap_err()
             .code,
             "SUPABASE_ACCESS_TOKEN_INVALID"
         );
 
-        // PostgREST reads: 401 retry with refresh, 404 fail-closed, timeout service code, bad payloads, string json payload.
+        // PostgREST reads.
         assert!(is_safe_service_code("57014"));
         assert!(is_safe_service_code("PGRST116"));
         assert!(!is_safe_service_code("bad"));
@@ -1777,29 +2860,22 @@ mod tests {
             "SUPABASE_REST_PAYLOAD_MISSING"
         );
 
-        write_cached_session(&sess_path, &fresh_sess, SystemTime::now()).unwrap();
+        write_cached_session(&sess_path, &fresh_sess).unwrap();
         let mut tok = "old-tok".to_string();
-        let retry_http = MockHttp::new(vec![
-            Ok(HttpResponse {
-                status: 401,
-                body: "{}".to_string(),
-            }),
-            Ok(HttpResponse {
-                status: 200,
-                body:
-                    json!({"access_token": "new-tok", "token_type": "bearer", "expires_in": 3600})
-                        .to_string(),
-            }),
-            Ok(HttpResponse {
-                status: 200,
-                body: json!({"sub": client_id, "email": "u@example.com"}).to_string(),
-            }),
-            Ok(HttpResponse {
-                status: 200,
-                body:
-                    json!([{"id": "p1", "version": "01.00.000", "json": "{\"processDataSet\":{}}"}])
-                        .to_string(),
-            }),
+        let retry_http =
+            MockHttp::new(vec![
+            json_resp(401, "{}"),
+            json_resp(
+                200,
+                json!({"access_token": "new-tok", "token_type": "bearer", "expires_in": 3600})
+                    .to_string(),
+            ),
+            json_resp(200, json!({"sub": client_id, "email": "u@example.com"}).to_string()),
+            json_resp(
+                200,
+                json!([{"id": "p1", "version": "01.00.000", "json": "{\"processDataSet\":{}}"}])
+                    .to_string(),
+            ),
         ]);
         let page = read_public_dataset_exact_or_latest(
             &rt_oauth,
@@ -1817,7 +2893,6 @@ mod tests {
         assert_eq!(page.records.len(), 1);
         assert_eq!(tok, "new-tok");
 
-        // PostgREST transport errors on initial GET, on 401 refresh failure, on retry GET, and on normalize_payload error.
         let p_lookup = PublicDatasetLookup {
             table: "processes",
             wrapper: "processDataSet",
@@ -1840,28 +2915,30 @@ mod tests {
         assert_eq!(
             read_public_dataset_exact_or_latest(
                 &rt_oauth,
-                &MockHttp::new(vec![
-                    Ok(HttpResponse {
-                        status: 401,
-                        body: "{}".to_string()
-                    }),
-                    net_err()
-                ]),
+                &MockHttp::new(vec![json_resp(401, "{}"), net_err()]),
                 &mut tok,
                 &p_lookup,
             )
             .err()
             .unwrap()
             .code,
-            "DATASET_READ_FAILED"
+            "SUPABASE_OAUTH_REFRESH_UNAVAILABLE"
         );
+        write_cached_session(&sess_path, &fresh_sess).unwrap();
         assert_eq!(
             read_public_dataset_exact_or_latest(
                 &rt_oauth,
                 &MockHttp::new(vec![
-                    Ok(HttpResponse { status: 401, body: "{}".to_string() }),
-                    Ok(HttpResponse { status: 200, body: json!({"access_token": "t2", "token_type": "bearer", "expires_in": 3600}).to_string() }),
-                    Ok(HttpResponse { status: 200, body: json!({"sub": client_id, "email": "u@example.com"}).to_string() }),
+                    json_resp(401, "{}"),
+                    json_resp(
+                        200,
+                        json!({"access_token": "t2", "token_type": "bearer", "expires_in": 3600})
+                            .to_string(),
+                    ),
+                    json_resp(
+                        200,
+                        json!({"sub": client_id, "email": "u@example.com"}).to_string()
+                    ),
                     net_err(),
                 ]),
                 &mut tok,
@@ -1875,10 +2952,10 @@ mod tests {
         assert_eq!(
             read_public_dataset_exact_or_latest(
                 &rt_tok,
-                &MockHttp::new(vec![Ok(HttpResponse {
-                    status: 200,
-                    body: r#"[{"id":"p1","version":"01.00.000","json":null}]"#.to_string()
-                })]),
+                &MockHttp::new(vec![json_resp(
+                    200,
+                    r#"[{"id":"p1","version":"01.00.000","json":null}]"#,
+                )]),
                 &mut tok,
                 &p_lookup,
             )
@@ -1909,10 +2986,7 @@ mod tests {
         ] {
             let err = read_public_dataset_exact_or_latest(
                 &rt_tok,
-                &MockHttp::new(vec![Ok(HttpResponse {
-                    status,
-                    body: body.to_string(),
-                })]),
+                &MockHttp::new(vec![json_resp(status, body)]),
                 &mut tok,
                 &PublicDatasetLookup {
                     table: "processes",
@@ -1925,6 +2999,238 @@ mod tests {
             .unwrap_err();
             assert_eq!(err.code, expected_code, "case status={status} body={body}");
         }
+
+        // Additional edge coverage: read_cached_session missing fields, valid Content-Length,
+        // userinfo transport err, concurrent invalid_grant & replace_refresh_record CAS mismatch,
+        // in-lock fresh cache hit, force_reauth fallback, and status=0 read error.
+        for missing_key in [
+            "supabase_url",
+            "publishable_key_fingerprint",
+            "auth_binding_fingerprint",
+            "user_email",
+            "access_token",
+            "refresh_token",
+        ] {
+            let mut obj =
+                serde_json::from_str::<Value>(&fs::read_to_string(&sess_path).unwrap()).unwrap();
+            obj.as_object_mut().unwrap().remove(missing_key);
+            let p = dir.join(format!("missing-{missing_key}.json"));
+            crate::envelope::write_private_file_atomic(&p, &obj.to_string(), true).unwrap();
+            assert!(read_cached_session(&p).is_none());
+        }
+        let cl_ok = read_bounded_oauth_json(
+            &HttpResponse {
+                status: 200,
+                headers: BTreeMap::from([
+                    ("content-type".to_string(), "application/json".to_string()),
+                    ("content-length".to_string(), "2".to_string()),
+                ]),
+                body: "{}".to_string(),
+            },
+            "https://x",
+        )
+        .unwrap();
+        assert_eq!(cl_ok, json!({}));
+        assert_eq!(
+            fetch_oauth_userinfo(
+                "http://127.0.0.1:9999",
+                "tok",
+                1000,
+                &MockHttp::new(vec![net_err()])
+            )
+            .unwrap_err()
+            .code,
+            "DATASET_READ_FAILED"
+        );
+        // Concurrent invalid_grant where file was modified before error handling -> file preserved.
+        let conc_sess = CachedSession {
+            access_token: "acc-conc".to_string(),
+            ..fresh_sess.clone()
+        };
+        write_cached_session(&sess_path, &conc_sess).unwrap();
+        struct MutateOnReq {
+            sess_path: PathBuf,
+            replacement: CachedSession,
+            resp: RawHttpResponse,
+        }
+        impl HttpTransport for MutateOnReq {
+            fn request_raw(
+                &self,
+                _m: &str,
+                _u: &str,
+                _h: &[(String, String)],
+                _b: Option<&[u8]>,
+                _o: HttpRequestOptions,
+            ) -> Result<RawHttpResponse, AppError> {
+                write_cached_session(&self.sess_path, &self.replacement).unwrap();
+                Ok(self.resp.clone())
+            }
+        }
+        let other_sess = CachedSession {
+            access_token: "acc-other".to_string(),
+            ..fresh_sess.clone()
+        };
+        let mut_invalid_grant = MutateOnReq {
+            sess_path: sess_path.clone(),
+            replacement: other_sess.clone(),
+            resp: json_resp(400, r#"{"error":"invalid_grant"}"#).unwrap(),
+        };
+        assert_eq!(
+            refresh_oauth_session(
+                &rt_oauth,
+                &sess_path,
+                &conc_sess,
+                &mut_invalid_grant,
+                1000,
+                SystemTime::now(),
+            )
+            .unwrap_err()
+            .code,
+            "SUPABASE_OAUTH_LOGIN_REQUIRED"
+        );
+        assert!(sess_path.is_file());
+        // replace_refresh_record CAS mismatch at checkpoint & final update.
+        write_cached_session(&sess_path, &conc_sess).unwrap();
+        let mut_checkpoint_conflict = MutateOnReq {
+            sess_path: sess_path.clone(),
+            replacement: other_sess.clone(),
+            resp: json_resp(
+                200,
+                json!({"access_token":"t3","refresh_token":"r3","token_type":"bearer","expires_in":3600}).to_string(),
+            )
+            .unwrap(),
+        };
+        assert_eq!(
+            refresh_oauth_session(
+                &rt_oauth,
+                &sess_path,
+                &conc_sess,
+                &mut_checkpoint_conflict,
+                1000,
+                SystemTime::now(),
+            )
+            .unwrap_err()
+            .code,
+            "SUPABASE_OAUTH_SESSION_CHANGED"
+        );
+        write_cached_session(&sess_path, &conc_sess).unwrap();
+        struct MutateSecondReq {
+            sess_path: PathBuf,
+            replacement: CachedSession,
+            calls: RefCell<usize>,
+            resps: RefCell<Vec<Result<RawHttpResponse, AppError>>>,
+        }
+        impl HttpTransport for MutateSecondReq {
+            fn request_raw(
+                &self,
+                _m: &str,
+                _u: &str,
+                _h: &[(String, String)],
+                _b: Option<&[u8]>,
+                _o: HttpRequestOptions,
+            ) -> Result<RawHttpResponse, AppError> {
+                let mut c = self.calls.borrow_mut();
+                *c += 1;
+                if *c == 2 {
+                    write_cached_session(&self.sess_path, &self.replacement).unwrap();
+                }
+                self.resps.borrow_mut().remove(0)
+            }
+        }
+        let mut_final_conflict = MutateSecondReq {
+            sess_path: sess_path.clone(),
+            replacement: other_sess.clone(),
+            calls: RefCell::new(0),
+            resps: RefCell::new(vec![
+                json_resp(
+                    200,
+                    json!({"access_token":"t3","refresh_token":"r3","token_type":"bearer","expires_in":3600}).to_string(),
+                ),
+                json_resp(200, json!({"sub": client_id, "email": "u@example.com"}).to_string()),
+            ]),
+        };
+        assert_eq!(
+            refresh_oauth_session(
+                &rt_oauth,
+                &sess_path,
+                &conc_sess,
+                &mut_final_conflict,
+                1000,
+                SystemTime::now(),
+            )
+            .unwrap_err()
+            .code,
+            "SUPABASE_OAUTH_SESSION_CHANGED"
+        );
+        // In-lock fresh cache hit when expired session becomes fresh while waiting for lock.
+        let expired_sess = CachedSession {
+            expires_at: Some(1),
+            ..fresh_sess.clone()
+        };
+        write_cached_session(&sess_path, &expired_sess).unwrap();
+        let lock_file = PathBuf::from(format!("{}.lock", sess_path.display()));
+        fs::write(
+            &lock_file,
+            format!(r#"{{"ownerPid": {}}}"#, std::process::id()),
+        )
+        .unwrap();
+        let sess_bg = sess_path.clone();
+        let lock_bg = lock_file.clone();
+        let fresh_bg = fresh_sess.clone();
+        let bg = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(40));
+            write_cached_session(&sess_bg, &fresh_bg).unwrap();
+            let _ = fs::remove_file(&lock_bg);
+        });
+        let resolved_in_lock = resolve_user_session(
+            &rt_oauth,
+            &MockHttp::new(vec![]),
+            1000,
+            false,
+            SystemTime::now(),
+        )
+        .unwrap();
+        let _ = bg.join();
+        assert_eq!(resolved_in_lock.source, SessionSource::Cache);
+        // force_reauth and disabled session cache skip cache and require login.
+        let mut rt_force = rt_oauth.clone();
+        rt_force.force_reauth = true;
+        assert_eq!(
+            resolve_user_session(
+                &rt_force,
+                &MockHttp::new(vec![]),
+                1000,
+                false,
+                SystemTime::now()
+            )
+            .unwrap_err()
+            .code,
+            "SUPABASE_OAUTH_LOGIN_REQUIRED"
+        );
+        let mut rt_no_file = rt_oauth.clone();
+        rt_no_file.session_file = None;
+        assert_eq!(
+            resolve_user_session(
+                &rt_no_file,
+                &MockHttp::new(vec![]),
+                1000,
+                false,
+                SystemTime::now()
+            )
+            .unwrap_err()
+            .code,
+            "SUPABASE_OAUTH_LOGIN_REQUIRED"
+        );
+        // build_dataset_read_error with status=0.
+        let zero_err = build_dataset_read_error(0, "{}");
+        assert!(
+            zero_err
+                .details
+                .as_deref()
+                .unwrap()
+                .get("httpStatus")
+                .is_none()
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }

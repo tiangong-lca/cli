@@ -2466,13 +2466,884 @@ parityTest(
   },
 );
 
+parityTest(
+  'Rust CLI matches TS CLI on Track B5 doctor, auth, and remote dataset reads (loopback-mocked)',
+  async () => {
+    assert.ok(existsSync(rustBin), `Missing compiled Rust binary at ${rustBin}`);
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'cli-rust-parity-b5-'));
+    const uid = '11111111-1111-4111-8111-111111111111';
+    const clientId = '22222222-2222-4222-8222-222222222222';
+    const sid = '33333333-3333-4333-8333-333333333333';
+    const mid = '55555555-5555-4555-8555-555555555555';
+    const rid = '66666666-6666-4666-8666-666666666666';
+    const pubId = '77777777-7777-4777-8777-777777777777';
+    const revId = '88888888-8888-4888-8888-888888888888';
+
+    const mkJwt = (sub, cid) => {
+      const h = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+      const p = Buffer.from(JSON.stringify({ sub, client_id: cid, exp: 4102444800 })).toString(
+        'base64url',
+      );
+      return `${h}.${p}.sig123456`;
+    };
+    const accessToken = mkJwt(uid, clientId);
+
+    const procDoc = makeElectricityProcess('01.00.000');
+    const procDoc2 = makeSteelProcess(PROC_STEEL_ID, '01.00.000');
+    const flowDoc = makeFlow(FLOW_ELEC_ID, 'Electricity', FP_ENERGY_ID);
+    const flowCo2Doc = makeFlow(FLOW_CO2_ID, 'CO2', FP_MASS_ID);
+    const fpEnergyDoc = makeFlowProperty(FP_ENERGY_ID, UG_ENERGY_ID);
+    const fpMassDoc = makeFlowProperty(FP_MASS_ID, UG_MASS_ID);
+    const ugEnergyDoc = makeUnitGroup(UG_ENERGY_ID, 'kWh');
+    const ugMassDoc = makeUnitGroup(UG_MASS_ID, 'kg');
+    const srcDoc = {
+      sourceDataSet: {
+        sourceInformation: {
+          dataSetInformation: {
+            'common:UUID': sid,
+            'common:shortName': [{ '@xml:lang': 'en', '#text': 'Source A' }],
+            referenceToDigitalFile: { '@uri': '../external_docs/spec.pdf' },
+          },
+        },
+        administrativeInformation: {
+          publicationAndOwnership: { 'common:dataSetVersion': '01.00.000' },
+        },
+      },
+    };
+    const modelDoc = {
+      lifeCycleModelDataSet: {
+        lifeCycleModelInformation: {
+          dataSetInformation: {
+            'common:UUID': mid,
+            name: { baseName: [{ '@xml:lang': 'en', '#text': 'Model A' }] },
+          },
+          technology: {
+            processes: {
+              processInstance: [
+                {
+                  '@dataSetInternalID': '0',
+                  referenceToProcess: {
+                    '@type': 'process data set',
+                    '@refObjectId': PROC_ELEC_ID,
+                    '@version': '01.00.000',
+                  },
+                  scalingFactor: '1',
+                },
+              ],
+            },
+          },
+        },
+        administrativeInformation: {
+          publicationAndOwnership: { 'common:dataSetVersion': '01.00.000' },
+        },
+      },
+    };
+    const qref = {
+      flowId: FLOW_ELEC_ID,
+      flowVersion: '01.00.000',
+      direction: 'Output',
+      value: 1,
+      amountField: 'resultingAmount',
+      unit: {
+        flowPropertyId: FP_ENERGY_ID,
+        flowPropertyVersion: '01.00.000',
+        unitGroupId: UG_ENERGY_ID,
+        unitGroupVersion: '01.00.000',
+        internalId: '0',
+        name: 'kWh',
+      },
+    };
+    const directRow = {
+      uuid: rid,
+      version: '01.00.000',
+      relationKind: 'direct',
+      lciAvailable: true,
+      lciaAvailable: true,
+      quantitativeReference: qref,
+    };
+
+    let healthStatus = 200;
+    let forceListTimeout = false;
+    let searchCandidateCount = 2;
+
+    const server = http.createServer(async (req, res) => {
+      const url = new URL(req.url, 'http://127.0.0.1');
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const rawBody = Buffer.concat(chunks).toString('utf8');
+      const sendJson = (status, body, extraHeaders = {}) => {
+        res.writeHead(status, { 'content-type': 'application/json', ...extraHeaders });
+        res.end(JSON.stringify(body));
+      };
+
+      if (url.pathname === '/auth/v1/health') {
+        return sendJson(healthStatus, { status: healthStatus === 200 ? 'ok' : 'down' });
+      }
+      if (url.pathname === '/auth/v1/user') {
+        return sendJson(200, { id: uid, role: 'authenticated', email: 'alice@example.com' });
+      }
+      if (url.pathname === '/auth/v1/oauth/token') {
+        return sendJson(200, {
+          access_token: accessToken,
+          refresh_token: 'ref-loopback-1',
+          token_type: 'bearer',
+          expires_in: 3600,
+          scope: 'openid email',
+        });
+      }
+      if (url.pathname === '/auth/v1/oauth/userinfo') {
+        return sendJson(200, { sub: uid, email: 'alice@example.com' });
+      }
+      if (url.pathname === '/storage/v1/object/external_docs/spec.pdf') {
+        res.writeHead(200, {
+          'content-type': 'application/pdf',
+          'content-length': '8',
+        });
+        return res.end(Buffer.from('%PDF-1.4'));
+      }
+      if (url.pathname === '/functions/v1/process_hybrid_search') {
+        const candidates = [
+          { id: PROC_ELEC_ID, version: '01.00.000', json: procDoc, state_code: 100 },
+          ...(searchCandidateCount > 1
+            ? [{ id: PROC_STEEL_ID, version: '01.00.000', json: procDoc2, state_code: 100 }]
+            : []),
+        ];
+        return sendJson(200, { data: candidates });
+      }
+      if (url.pathname === '/functions/v1/lca_release_results') {
+        const body = JSON.parse(rawBody || '{}');
+        if (body.mode === 'source_results') {
+          return sendJson(200, {
+            ok: true,
+            data: {
+              publication: { publicationId: pubId },
+              results: [directRow],
+              nextResultKey: null,
+            },
+          });
+        }
+        const kind = body.query?.kind;
+        const inner =
+          kind === 'overview'
+            ? { result: directRow, lciAvailable: true, lciaAvailable: true }
+            : kind === 'lcia'
+              ? {
+                  result: directRow,
+                  impacts: [
+                    {
+                      amount: 3.25,
+                      method: {
+                        id: FLOW_CO2_ID,
+                        version: '01.00.000',
+                        unit: 'kg CO2 eq',
+                      },
+                    },
+                  ],
+                }
+              : {
+                  result: directRow,
+                  nonzeroCount: 1,
+                  items: [{ key: qref, amount: 1.5 }],
+                  nextCursor: null,
+                };
+        return sendJson(200, {
+          ok: true,
+          data: {
+            schemaVersion: 'result.query.response.v2',
+            publicationId: pubId,
+            runtimeRevision: revId,
+            result: { uuid: rid, version: '01.00.000' },
+            data: inner,
+          },
+        });
+      }
+      if (url.pathname.startsWith('/rest/v1/')) {
+        const table = url.pathname.slice('/rest/v1/'.length);
+        const idEq = url.searchParams.get('id')?.replace(/^eq\./, '') ?? null;
+        const verEq = url.searchParams.get('version')?.replace(/^eq\./, '') ?? null;
+        if (table === 'processes' && forceListTimeout && !idEq) {
+          return sendJson(504, { code: '57014', message: 'statement timeout' });
+        }
+        const allByTable = {
+          processes: [
+            {
+              id: PROC_ELEC_ID,
+              version: '01.00.000',
+              user_id: uid,
+              state_code: 100,
+              modified_at: '2026-01-01T00:00:00.000Z',
+              json: procDoc,
+              json_ordered: procDoc,
+            },
+            {
+              id: PROC_STEEL_ID,
+              version: '01.00.000',
+              user_id: uid,
+              state_code: 100,
+              modified_at: '2026-01-02T00:00:00.000Z',
+              json: procDoc2,
+              json_ordered: procDoc2,
+            },
+          ],
+          flows: [
+            {
+              id: FLOW_ELEC_ID,
+              version: '01.00.000',
+              user_id: uid,
+              state_code: 100,
+              modified_at: '2026-01-01T00:00:00.000Z',
+              json: flowDoc,
+              json_ordered: flowDoc,
+            },
+            {
+              id: FLOW_CO2_ID,
+              version: '01.00.000',
+              user_id: uid,
+              state_code: 100,
+              modified_at: '2026-01-01T00:00:00.000Z',
+              json: flowCo2Doc,
+              json_ordered: flowCo2Doc,
+            },
+          ],
+          flowproperties: [
+            {
+              id: FP_ENERGY_ID,
+              version: '01.00.000',
+              user_id: uid,
+              state_code: 100,
+              modified_at: null,
+              json: fpEnergyDoc,
+            },
+            {
+              id: FP_MASS_ID,
+              version: '01.00.000',
+              user_id: uid,
+              state_code: 100,
+              modified_at: null,
+              json: fpMassDoc,
+            },
+          ],
+          unitgroups: [
+            {
+              id: UG_ENERGY_ID,
+              version: '01.00.000',
+              user_id: uid,
+              state_code: 100,
+              modified_at: null,
+              json: ugEnergyDoc,
+            },
+            {
+              id: UG_MASS_ID,
+              version: '01.00.000',
+              user_id: uid,
+              state_code: 100,
+              modified_at: null,
+              json: ugMassDoc,
+            },
+          ],
+          sources: [
+            {
+              id: sid,
+              version: '01.00.000',
+              user_id: uid,
+              state_code: 100,
+              modified_at: null,
+              json: srcDoc,
+            },
+          ],
+          lifecyclemodels: [
+            {
+              id: mid,
+              version: '01.00.000',
+              user_id: uid,
+              state_code: 100,
+              modified_at: null,
+              json: modelDoc,
+            },
+          ],
+        };
+        let rows = (allByTable[table] ?? []).filter(
+          (r) => (!idEq || r.id === idEq) && (!verEq || r.version === verEq),
+        );
+        const total = rows.length;
+        const rangeHeader = req.headers.range;
+        const offsetParam = url.searchParams.get('offset');
+        const limitParam = url.searchParams.get('limit');
+        let start = 0;
+        let end = rows.length > 0 ? rows.length - 1 : 0;
+        if (typeof rangeHeader === 'string' && /^\d+-\d+$/.test(rangeHeader)) {
+          const [a, b] = rangeHeader.split('-').map(Number);
+          start = a;
+          rows = rows.slice(a, b + 1);
+          end = start + rows.length - 1;
+        } else if (offsetParam !== null || limitParam !== null) {
+          start = offsetParam !== null ? Number(offsetParam) : 0;
+          const lim = limitParam !== null ? Number(limitParam) : rows.length;
+          rows = rows.slice(start, start + lim);
+          end = start + rows.length - 1;
+        }
+        const prefer = String(req.headers.prefer || '');
+        const extra = prefer.includes('count=exact')
+          ? { 'content-range': rows.length > 0 ? `${start}-${end}/${total}` : `*/${total}` }
+          : {};
+        return sendJson(200, rows, extra);
+      }
+      return sendJson(404, { error: 'not_found' });
+    });
+
+    try {
+      await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+      const port = server.address().port;
+      const baseEnv = {
+        TIANGONG_LCA_API_BASE_URL: `http://127.0.0.1:${port}/functions/v1`,
+        TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY: 'pk_loopback_test',
+        TIANGONG_LCA_ACCESS_TOKEN: accessToken,
+      };
+
+      const normalizeB5 = (obj) => {
+        const clone = structuredClone(obj);
+        if (clone?.context?.observation?.time) clone.context.observation.time = '<ts>';
+        if (clone?.data?.generated_at_utc) clone.data.generated_at_utc = '<ts>';
+        if (clone?.data?.summary?.generated_at_utc) clone.data.summary.generated_at_utc = '<ts>';
+        if (clone?.data?.runtime?.nodeVersion) {
+          clone.data.runtime.nodeVersion = '<runtime>';
+        }
+        if (clone?.data?.validation?.references?.observedAt) {
+          clone.data.validation.references.observedAt = '<ts>';
+        }
+        if (clone?.data?.receipt?.captured_at_utc) clone.data.receipt.captured_at_utc = '<ts>';
+        if (clone?.data?.receipt?.expiresAt && typeof clone.data.receipt.expiresAt === 'number') {
+          clone.data.receipt.expiresAt = '<exp>';
+        }
+        return clone;
+      };
+
+      const assertB5JsonParity = async (args, env = baseEnv, label = args.join(' ')) => {
+        const tsRes = await runProcessAsync(process.execPath, [tsBin, ...args], dir, env);
+        const rsRes = await runProcessAsync(rustBin, args, dir, env);
+        assert.equal(
+          rsRes.status,
+          tsRes.status,
+          `exitCode mismatch for ${label}: rs=${rsRes.status} ts=${tsRes.status}\nrs=${rsRes.stdout}\nts=${tsRes.stdout}`,
+        );
+        const tsObj = normalizeB5(JSON.parse(tsRes.stdout));
+        const rsObj = normalizeB5(JSON.parse(rsRes.stdout));
+        assert.deepEqual(rsObj, tsObj, `JSON mismatch for ${label}`);
+        return rsObj;
+      };
+
+      // 1. Help surfaces for doctor & auth.
+      for (const args of [
+        ['doctor', '--help'],
+        ['doctor', '--help', '--json'],
+        ['auth', '--help'],
+        ['auth', '--help', '--json'],
+        ['auth', 'status', '--help', '--json'],
+        ['auth', 'logout', '--help', '--json'],
+        ['auth', 'whoami', '--help', '--json'],
+        ['auth', 'identity-receipt', '--help', '--json'],
+        ['auth', 'doctor-auth', '--help', '--json'],
+        ['auth', 'login', '--help', '--json'],
+      ]) {
+        assertParity(args, dir, baseEnv);
+      }
+
+      // 2. Doctor local, conflict, --online (200 & 503), and --offline (exit 69).
+      await assertB5JsonParity(['doctor', '--json'], baseEnv, 'doctor local');
+      await assertB5JsonParity(['doctor', '--online', '--json'], baseEnv, 'doctor online 200');
+      healthStatus = 503;
+      await assertB5JsonParity(['doctor', '--online', '--json'], baseEnv, 'doctor online 503');
+      healthStatus = 200;
+      await assertB5JsonParity(
+        ['--offline', 'doctor', '--online', '--json'],
+        baseEnv,
+        'doctor offline',
+      );
+      await assertB5JsonParity(
+        ['doctor', '--json'],
+        {
+          TIANGONG_LCA_API_BASE_URL: `http://127.0.0.1:${port}/functions/v1`,
+          TIANGONG_LCA_OAUTH_CLIENT_ID: '637c1f2e-c756-4847-b570-e6469492c080',
+        },
+        'doctor production_profile_mismatch',
+      );
+
+      // 3. Auth status, logout, loopback doctor-auth, identity-receipt errors, --offline.
+      await assertB5JsonParity(['auth', 'status', '--json'], baseEnv, 'auth status access_token');
+      await assertB5JsonParity(
+        ['auth', 'doctor-auth', '--json'],
+        baseEnv,
+        'auth doctor-auth loopback',
+      );
+      await assertB5JsonParity(
+        ['auth', 'identity-receipt', '--expected-project-ref', ' ', '--json'],
+        baseEnv,
+        'auth identity-receipt invalid expectation',
+      );
+      await assertB5JsonParity(
+        ['auth', 'whoami', '--json'],
+        baseEnv,
+        'auth whoami rejects loopback project identity',
+      );
+      const oauthSessTs = path.join(dir, 'oauth-ts.json');
+      const oauthSessRs = path.join(dir, 'oauth-rs.json');
+      const oauthEnvMissing = {
+        TIANGONG_LCA_API_BASE_URL: `http://127.0.0.1:${port}/functions/v1`,
+        TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY: 'pk_loopback_test',
+        TIANGONG_LCA_OAUTH_CLIENT_ID: clientId,
+        TIANGONG_LCA_SESSION_FILE: oauthSessRs,
+      };
+      await assertB5JsonParity(
+        ['auth', 'status', '--json'],
+        oauthEnvMissing,
+        'auth status missing oauth session',
+      );
+      await assertB5JsonParity(
+        ['auth', 'logout', '--json'],
+        oauthEnvMissing,
+        'auth logout absent session',
+      );
+      await assertB5JsonParity(
+        ['--offline', 'auth', 'doctor-auth', '--json'],
+        baseEnv,
+        'auth doctor-auth offline',
+      );
+
+      // End-to-end auth login parity using a local mock browser launcher in PATH (Unix).
+      if (process.platform !== 'win32') {
+        const fakeBin = path.join(dir, 'fake-browser-bin');
+        mkdirSync(fakeBin, { recursive: true });
+        const launcher = `#!/usr/bin/env node
+const url = new URL(process.argv[2]);
+const redirectUri = url.searchParams.get('redirect_uri');
+const state = url.searchParams.get('state');
+fetch(redirectUri + '?code=parity-auth-code&state=' + encodeURIComponent(state)).catch(() => {});
+`;
+        for (const name of ['open', 'xdg-open']) {
+          const p = path.join(fakeBin, name);
+          writeFileSync(p, launcher, 'utf8');
+          chmodSync(p, 0o755);
+        }
+        const freePort = async () => {
+          const srv = http.createServer();
+          await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+          const p = srv.address().port;
+          await new Promise((r) => srv.close(r));
+          return p;
+        };
+        const cbPortTs = await freePort();
+        const cbPortRs = await freePort();
+        const loginEnvTs = {
+          PATH: `${fakeBin}:${process.env.PATH}`,
+          TIANGONG_LCA_API_BASE_URL: `http://127.0.0.1:${port}/functions/v1`,
+          TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY: 'pk_loopback_test',
+          TIANGONG_LCA_OAUTH_CLIENT_ID: clientId,
+          TIANGONG_LCA_OAUTH_REDIRECT_URI: `http://127.0.0.1:${cbPortTs}/oauth/callback`,
+          TIANGONG_LCA_SESSION_FILE: oauthSessTs,
+        };
+        const loginEnvRs = {
+          PATH: `${fakeBin}:${process.env.PATH}`,
+          TIANGONG_LCA_API_BASE_URL: `http://127.0.0.1:${port}/functions/v1`,
+          TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY: 'pk_loopback_test',
+          TIANGONG_LCA_OAUTH_CLIENT_ID: clientId,
+          TIANGONG_LCA_OAUTH_REDIRECT_URI: `http://127.0.0.1:${cbPortRs}/oauth/callback`,
+          TIANGONG_LCA_SESSION_FILE: oauthSessRs,
+        };
+        const tsLogin = await runProcessAsync(
+          process.execPath,
+          [tsBin, 'auth', 'login', '--timeout-ms', '10000', '--json'],
+          dir,
+          loginEnvTs,
+        );
+        const rsLogin = await runProcessAsync(
+          rustBin,
+          ['auth', 'login', '--timeout-ms', '10000', '--json'],
+          dir,
+          loginEnvRs,
+        );
+        assert.equal(tsLogin.status, 0, tsLogin.stdout + tsLogin.stderr);
+        assert.equal(rsLogin.status, 0, rsLogin.stdout + rsLogin.stderr);
+        assert.deepEqual(
+          normalizeB5(JSON.parse(rsLogin.stdout)),
+          normalizeB5(JSON.parse(tsLogin.stdout)),
+        );
+        // After login, status is ready and logout removes the session.
+        await assertB5JsonParity(['auth', 'status', '--json'], loginEnvRs, 'auth status ready');
+        const tsLogout = await runProcessAsync(
+          process.execPath,
+          [tsBin, 'auth', 'logout', '--json'],
+          dir,
+          loginEnvTs,
+        );
+        const rsLogout = await runProcessAsync(
+          rustBin,
+          ['auth', 'logout', '--json'],
+          dir,
+          loginEnvRs,
+        );
+        assert.equal(rsLogout.status, tsLogout.status);
+        assert.deepEqual(
+          normalizeB5(JSON.parse(rsLogout.stdout)),
+          normalizeB5(JSON.parse(tsLogout.stdout)),
+        );
+      }
+
+      // 4. Remote dataset discover (get, list + cursor + timeout, versions), search, list-references.
+      await assertB5JsonParity(
+        ['dataset', 'process', 'get', '--id', PROC_ELEC_ID, '--version', '01.00.000', '--json'],
+        baseEnv,
+        'dataset process get',
+      );
+      await assertB5JsonParity(
+        [
+          'dataset',
+          'process',
+          'get',
+          '--id',
+          PROC_ELEC_ID,
+          '--version',
+          '01.00.000',
+          '--fields',
+          'id,version,exchanges',
+          '--json',
+        ],
+        baseEnv,
+        'dataset process get --fields',
+      );
+      const listPage1 = await assertB5JsonParity(
+        ['dataset', 'process', 'list', '--limit', '1', '--json'],
+        baseEnv,
+        'dataset process list page 1',
+      );
+      assert.ok(listPage1.completeness.nextCursor);
+      await assertB5JsonParity(
+        [
+          'dataset',
+          'process',
+          'list',
+          '--limit',
+          '1',
+          '--cursor',
+          listPage1.completeness.nextCursor,
+          '--json',
+        ],
+        baseEnv,
+        'dataset process list page 2',
+      );
+      forceListTimeout = true;
+      await assertB5JsonParity(
+        ['dataset', 'process', 'list', '--owner', uid, '--json'],
+        baseEnv,
+        'dataset process list timeout guidance',
+      );
+      forceListTimeout = false;
+      await assertB5JsonParity(
+        ['dataset', 'process', 'versions', '--id', PROC_ELEC_ID, '--limit', '1', '--json'],
+        baseEnv,
+        'dataset process versions',
+      );
+      await assertB5JsonParity(
+        ['dataset', 'process', 'search', '--query', 'electricity', '--json'],
+        baseEnv,
+        'dataset process search decision-required',
+      );
+      searchCandidateCount = 1;
+      await assertB5JsonParity(
+        ['dataset', 'process', 'search', '--query', 'electricity', '--json'],
+        baseEnv,
+        'dataset process search single',
+      );
+      await assertB5JsonParity(
+        [
+          'dataset',
+          'process',
+          'list-references',
+          '--id',
+          PROC_ELEC_ID,
+          '--version',
+          '01.00.000',
+          '--limit',
+          '1',
+          '--json',
+        ],
+        baseEnv,
+        'dataset process list-references remote',
+      );
+
+      // 5. Process published results (results + get-result overview/lcia/lci --output).
+      await assertB5JsonParity(
+        ['dataset', 'process', 'results', '--id', PROC_ELEC_ID, '--version', '01.00.000', '--json'],
+        baseEnv,
+        'dataset process results',
+      );
+      await assertB5JsonParity(
+        [
+          'dataset',
+          'process',
+          'get-result',
+          '--id',
+          PROC_ELEC_ID,
+          '--version',
+          '01.00.000',
+          '--result-id',
+          rid,
+          '--kind',
+          'overview',
+          '--json',
+        ],
+        baseEnv,
+        'dataset process get-result overview',
+      );
+      await assertB5JsonParity(
+        [
+          'dataset',
+          'process',
+          'get-result',
+          '--id',
+          PROC_ELEC_ID,
+          '--version',
+          '01.00.000',
+          '--result-id',
+          rid,
+          '--kind',
+          'lcia',
+          '--json',
+        ],
+        baseEnv,
+        'dataset process get-result lcia',
+      );
+      const lciOutTs = path.join(dir, 'lci-ts.json');
+      const lciOutRs = path.join(dir, 'lci-rs.json');
+      const tsLci = await runProcessAsync(
+        process.execPath,
+        [
+          tsBin,
+          'dataset',
+          'process',
+          'get-result',
+          '--id',
+          PROC_ELEC_ID,
+          '--version',
+          '01.00.000',
+          '--result-id',
+          rid,
+          '--kind',
+          'lci',
+          '--output',
+          lciOutTs,
+          '--json',
+        ],
+        dir,
+        baseEnv,
+      );
+      const rsLci = await runProcessAsync(
+        rustBin,
+        [
+          'dataset',
+          'process',
+          'get-result',
+          '--id',
+          PROC_ELEC_ID,
+          '--version',
+          '01.00.000',
+          '--result-id',
+          rid,
+          '--kind',
+          'lci',
+          '--output',
+          lciOutRs,
+          '--json',
+        ],
+        dir,
+        baseEnv,
+      );
+      assert.equal(rsLci.status, 0, rsLci.stdout + rsLci.stderr);
+      assert.equal(tsLci.status, 0, tsLci.stdout + tsLci.stderr);
+      assert.deepEqual(
+        JSON.parse(readFileSync(lciOutRs, 'utf8')),
+        JSON.parse(readFileSync(lciOutTs, 'utf8')),
+      );
+
+      // 6. Process statistics (visible & current-user).
+      await assertB5JsonParity(
+        [
+          'dataset',
+          'process',
+          'statistics',
+          '--scope',
+          'visible',
+          '--group-by',
+          'state,classification',
+          '--json',
+        ],
+        baseEnv,
+        'dataset process statistics visible',
+      );
+      await assertB5JsonParity(
+        ['dataset', 'process', 'statistics', '--scope', 'current-user', '--json'],
+        baseEnv,
+        'dataset process statistics current-user',
+      );
+
+      // 7. Source download-attachments.
+      const attTsDir = path.join(dir, 'att-ts');
+      const attRsDir = path.join(dir, 'att-rs');
+      const tsAtt = await runProcessAsync(
+        process.execPath,
+        [
+          tsBin,
+          'dataset',
+          'source',
+          'download-attachments',
+          '--id',
+          sid,
+          '--version',
+          '01.00.000',
+          '--output',
+          attTsDir,
+          '--json',
+        ],
+        dir,
+        baseEnv,
+      );
+      const rsAtt = await runProcessAsync(
+        rustBin,
+        [
+          'dataset',
+          'source',
+          'download-attachments',
+          '--id',
+          sid,
+          '--version',
+          '01.00.000',
+          '--output',
+          attRsDir,
+          '--json',
+        ],
+        dir,
+        baseEnv,
+      );
+      assert.equal(rsAtt.status, 0, rsAtt.stdout + rsAtt.stderr);
+      assert.equal(tsAtt.status, 0, tsAtt.stdout + tsAtt.stderr);
+      assert.deepEqual(
+        readFileSync(path.join(attRsDir, '0001.pdf')),
+        readFileSync(path.join(attTsDir, '0001.pdf')),
+      );
+      const normAtt = (txt, d) => normalizeB5(JSON.parse(replacePathInJsonText(txt, d, '<out>')));
+      assert.deepEqual(normAtt(rsAtt.stdout, attRsDir), normAtt(tsAtt.stdout, attTsDir));
+
+      // 8. Remote model graph + remote model prepare with allowRemoteLookup.
+      const graphReq = path.join(dir, 'graph-remote.json');
+      writeFileSync(graphReq, JSON.stringify({ remote: { id: mid, version: '01.00.000' } }));
+      await assertB5JsonParity(
+        ['dataset', 'model', 'graph', '--input', graphReq, '--json'],
+        baseEnv,
+        'dataset model graph remote',
+      );
+      const prepReq = path.join(dir, 'prep-remote.json');
+      writeFileSync(
+        prepReq,
+        JSON.stringify({
+          model: { remote: { id: mid, version: '01.00.000' } },
+          methods: [{ id: '99999999-9999-4999-8999-999999999999', version: '01.00.000' }],
+          allowRemoteLookup: true,
+        }),
+      );
+      await assertB5JsonParity(
+        ['dataset', 'model', 'prepare', '--input', prepReq, '--json'],
+        baseEnv,
+        'dataset model prepare remote + allowRemoteLookup',
+      );
+
+      // 9. Online dataset flow validate --checks references + --offline exit 69 parity.
+      const flowIn = path.join(dir, 'flow-online.json');
+      writeFileSync(flowIn, JSON.stringify(flowDoc));
+      await assertB5JsonParity(
+        ['dataset', 'flow', 'validate', '--input', flowIn, '--checks', 'references', '--json'],
+        baseEnv,
+        'dataset flow validate --checks references',
+      );
+      // Verify --offline blocks every remote command with exit 69 CLI_OFFLINE_NETWORK_BLOCKED.
+      // Note: TS's access-token verifier catches fetch throws in search/results/download-attachments;
+      // verify Rust fails closed with exit 69 across every mode, and compare TS-vs-Rust directly
+      // on dataset-read/validate commands.
+      for (const offlineParityArgs of [
+        [
+          '--offline',
+          'dataset',
+          'process',
+          'get',
+          '--id',
+          PROC_ELEC_ID,
+          '--version',
+          '01.00.000',
+          '--json',
+        ],
+        ['--offline', 'dataset', 'process', 'statistics', '--json'],
+      ]) {
+        const res = await assertB5JsonParity(
+          offlineParityArgs,
+          baseEnv,
+          offlineParityArgs.join(' '),
+        );
+        assert.equal(res.error.code, 'CLI_OFFLINE_NETWORK_BLOCKED');
+      }
+      for (const rsOfflineArgs of [
+        ['--offline', 'dataset', 'process', 'search', '--query', 'steel', '--json'],
+        [
+          '--offline',
+          'dataset',
+          'process',
+          'results',
+          '--id',
+          PROC_ELEC_ID,
+          '--version',
+          '01.00.000',
+          '--json',
+        ],
+        [
+          '--offline',
+          'dataset',
+          'source',
+          'download-attachments',
+          '--id',
+          sid,
+          '--version',
+          '01.00.000',
+          '--output',
+          path.join(dir, 'att-off'),
+          '--json',
+        ],
+        [
+          '--offline',
+          'dataset',
+          'flow',
+          'validate',
+          '--input',
+          flowIn,
+          '--checks',
+          'references',
+          '--json',
+        ],
+      ]) {
+        const rsOff = await runProcessAsync(rustBin, rsOfflineArgs, dir, baseEnv);
+        assert.equal(rsOff.status, 69, rsOff.stdout);
+        assert.equal(JSON.parse(rsOff.stdout).error.code, 'CLI_OFFLINE_NETWORK_BLOCKED');
+      }
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
 parityTest('Rust CLI fails explicitly on unimplemented commands without forwarding to Node', () => {
   assert.ok(existsSync(rustBin), `Missing compiled Rust binary at ${rustBin}`);
   const dir = mkdtempSync(path.join(os.tmpdir(), 'cli-rust-parity-unimpl-'));
   try {
     for (const args of [
       ['review', 'list', '--json'],
-      ['dataset', 'process', 'get', '--json'],
+      ['dataset', 'process', 'create', '--input', '-', '--json'],
     ]) {
       const res = runProcess(rustBin, args, dir, { PATH: '' });
       assert.equal(res.status, 2);

@@ -144,6 +144,7 @@ pub struct ModelCommandContext<'a> {
     pub package_root: Option<&'a Path>,
     pub stdin: &'a mut dyn Read,
     pub runner: &'a dyn ModelEngineRunner,
+    pub http_transport: &'a dyn crate::supabase_http::HttpTransport,
 }
 
 pub enum ModelActionOutcome {
@@ -1120,6 +1121,9 @@ fn load_prepare_selection(
     selection: &Value,
     input_path: &str,
     cwd: &Path,
+    env: &BTreeMap<String, String>,
+    offline: bool,
+    http_transport: &dyn crate::supabase_http::HttpTransport,
 ) -> Result<Value, AppError> {
     let obj = selection
         .as_object()
@@ -1175,17 +1179,64 @@ fn load_prepare_selection(
         }
         return Ok(parsed);
     }
-    Err(AppError::cli(
-        "RUST_COMMAND_NOT_IMPLEMENTED",
-        "Remote model preparation lookup is not yet implemented in the isolated Rust CLI binary (Track B5).",
-        2,
-    ))
+    let remote = obj
+        .get("remote")
+        .and_then(Value::as_object)
+        .ok_or_else(|| {
+            AppError::input(
+                "CALCULATION_SELECTION_INVALID",
+                "Select exactly one content, file or explicit remote Model.",
+            )
+        })?;
+    let id = remote
+        .get("id")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            AppError::input("VALUE_REQUIRED", "remote.id must be a non-empty string.")
+        })?;
+    let ver = remote
+        .get("version")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            AppError::input(
+                "VALUE_REQUIRED",
+                "remote.version must be a non-empty string.",
+            )
+        })?;
+    if ver == "latest" {
+        return Err(AppError::input(
+            "EXACT_VERSION_REQUIRED",
+            "Model operations require an exact version.",
+        ));
+    }
+    let (doc_opt, _) = crate::dataset_remote::load_remote_dataset_exact(
+        "model",
+        id,
+        ver,
+        cwd,
+        env,
+        offline,
+        http_transport,
+    )?;
+    doc_opt.ok_or_else(|| {
+        AppError::input(
+            "MODEL_NOT_FOUND",
+            "Exact Model identity not found or not visible.",
+        )
+    })
 }
 
 fn prepare_local_model(
     request: &Map<String, Value>,
     input_path: &str,
     cwd: &Path,
+    env: &BTreeMap<String, String>,
+    offline: bool,
+    http_transport: &dyn crate::supabase_http::HttpTransport,
 ) -> Result<Value, AppError> {
     let allowed = [
         "model",
@@ -1302,6 +1353,9 @@ fn prepare_local_model(
         request.get("model").unwrap_or(&Value::Null),
         input_path,
         cwd,
+        env,
+        offline,
+        http_transport,
     )?;
     if calc_identity(&model)?.0 != "model" {
         return Err(AppError::input(
@@ -1311,7 +1365,7 @@ fn prepare_local_model(
     }
     let mut documents: BTreeMap<(String, String, String), Value> = BTreeMap::new();
     for entry in array_opt("datasets")? {
-        let doc = load_prepare_selection(&entry, input_path, cwd)?;
+        let doc = load_prepare_selection(&entry, input_path, cwd, env, offline, http_transport)?;
         let (k, id, ver) = calc_identity(&doc)?;
         let key = (k.to_string(), id, ver);
         if k == "model" || documents.contains_key(&key) {
@@ -1331,7 +1385,7 @@ fn prepare_local_model(
     let mut backgrounds = Vec::new();
     let mut background_sources: BTreeSet<(String, String, String)> = BTreeSet::new();
     for entry in array_opt("backgrounds")? {
-        let bg = load_prepare_selection(&entry, input_path, cwd)?;
+        let bg = load_prepare_selection(&entry, input_path, cwd, env, offline, http_transport)?;
         if bg.get("schemaVersion").and_then(Value::as_u64) != Some(1)
             || bg.get("kind").and_then(Value::as_str) != Some("lci")
             || bg.get("complete").and_then(Value::as_bool) != Some(true)
@@ -1405,14 +1459,28 @@ fn prepare_local_model(
                 "Resolved dependencies exceed maxDocuments.",
             ));
         }
-        let Some(doc) = documents.get(&key).cloned() else {
-            if allow_remote {
-                return Err(AppError::cli(
-                    "RUST_COMMAND_NOT_IMPLEMENTED",
-                    "Remote allowRemoteLookup in dataset model prepare is not yet implemented in Track B4.",
-                    2,
+        let doc = if let Some(found) = documents.get(&key).cloned() {
+            found
+        } else if allow_remote {
+            let (remote_opt, _) = crate::dataset_remote::load_remote_dataset_exact(
+                kind,
+                &id,
+                &ver,
+                cwd,
+                env,
+                offline,
+                http_transport,
+            )?;
+            let Some(remote_doc) = remote_opt else {
+                return Err(AppError::input(
+                    "CALCULATION_DEPENDENCY_MISSING",
+                    format!(
+                        "Missing {kind} {id}@{ver}. Supply its content/file or explicitly enable allowRemoteLookup."
+                    ),
                 ));
-            }
+            };
+            remote_doc
+        } else {
             return Err(AppError::input(
                 "CALCULATION_DEPENDENCY_MISSING",
                 format!(
@@ -2165,7 +2233,14 @@ pub fn run_dataset_model_action(
             ));
         }
         let req = read_command_input_from(ctx.cwd, &input_path, ctx.stdin)?;
-        local.data = prepare_local_model(req.as_object().unwrap(), &input_path, ctx.cwd)?;
+        local.data = prepare_local_model(
+            req.as_object().unwrap(),
+            &input_path,
+            ctx.cwd,
+            ctx.env,
+            ctx.offline,
+            ctx.http_transport,
+        )?;
         let artifact = local.data.clone();
         local.outcome = "calculation_input_prepared".to_string();
         local.summary =
@@ -3861,10 +3936,14 @@ mod tests {
         });
         let prep_req_file = dir.join("prep-req.json");
         fs::write(&prep_req_file, serde_json::to_string(&prep_req).unwrap()).unwrap();
+        let ureq_http = crate::supabase_http::UreqTransport;
         let prepared_input = prepare_local_model(
             prep_req.as_object().unwrap(),
             prep_req_file.to_str().unwrap(),
             &dir,
+            &env,
+            true,
+            &ureq_http,
         )
         .unwrap();
         assert_eq!(prepared_input["schemaVersion"], json!("lca.model-input.v1"));
@@ -3884,6 +3963,7 @@ mod tests {
             stdin: &mut cursor,
             model_runner: &MockRunner::new(vec![]),
             tidas_runner: &tidas_runner,
+            http_transport: &ureq_http,
         };
         let p_no_out = crate::dataset_local::run_dataset_command(
             &s(&[
@@ -3934,7 +4014,10 @@ mod tests {
             json!({ "methods": [{ "id": "m", "version": "01.00.000" }], "model": { "content": 1 } }),
             json!({ "methods": [{ "id": "m", "version": "01.00.000" }], "model": { "content": {}, "file": "x" } }),
         ] {
-            assert!(prepare_local_model(bad.as_object().unwrap(), "-", &dir).is_err());
+            assert!(
+                prepare_local_model(bad.as_object().unwrap(), "-", &dir, &env, true, &ureq_http)
+                    .is_err()
+            );
         }
         assert!(calc_identity(&json!(1)).is_err());
         assert!(
@@ -3946,24 +4029,51 @@ mod tests {
         );
         assert!(numerical_references("flow", &json!({"flowDataSet": {}})).is_err());
         assert!(
-            load_prepare_selection(&json!({"file": ug_file.to_str().unwrap()}), "-", &dir).is_ok()
+            load_prepare_selection(
+                &json!({"file": ug_file.to_str().unwrap()}),
+                "-",
+                &dir,
+                &env,
+                true,
+                &ureq_http
+            )
+            .is_ok()
         );
         assert!(
             load_prepare_selection(
                 &json!({"file": dir.join("missing.json").to_str().unwrap()}),
                 "-",
-                &dir
+                &dir,
+                &env,
+                true,
+                &ureq_http
             )
             .is_err()
         );
         let bad_sel = dir.join("bad-sel.json");
         fs::write(&bad_sel, "1").unwrap();
         assert!(
-            load_prepare_selection(&json!({"file": bad_sel.to_str().unwrap()}), "-", &dir).is_err()
+            load_prepare_selection(
+                &json!({"file": bad_sel.to_str().unwrap()}),
+                "-",
+                &dir,
+                &env,
+                true,
+                &ureq_http
+            )
+            .is_err()
         );
         fs::write(&bad_sel, "{").unwrap();
         assert!(
-            load_prepare_selection(&json!({"file": bad_sel.to_str().unwrap()}), "-", &dir).is_err()
+            load_prepare_selection(
+                &json!({"file": bad_sel.to_str().unwrap()}),
+                "-",
+                &dir,
+                &env,
+                true,
+                &ureq_http
+            )
+            .is_err()
         );
 
         // Preflight: ready, blocked, failed, missing file, bad limits.
@@ -3982,6 +4092,7 @@ mod tests {
             stdin: &mut cursor,
             model_runner: &pf_ready,
             tidas_runner: &tidas_runner,
+            http_transport: &ureq_http,
         };
         let pf_res = crate::dataset_local::run_dataset_command(
             &s(&[
@@ -4198,6 +4309,7 @@ mod tests {
                 stdin: &mut c_err,
                 model_runner: &r,
                 tidas_runner: &tidas_runner,
+                http_transport: &ureq_http,
             };
             assert_eq!(
                 crate::dataset_local::run_dataset_command(
@@ -4664,6 +4776,7 @@ mod tests {
         );
         let mut cursor = std::io::Cursor::new(Vec::<u8>::new());
         let runner = MockRunner::new(vec![]);
+        let ureq_http = crate::supabase_http::UreqTransport;
         let ctx = ModelCommandContext {
             cwd: &dir,
             env: &env,
@@ -4672,6 +4785,7 @@ mod tests {
             package_root: Some(&dir),
             stdin: &mut cursor,
             runner: &runner,
+            http_transport: &ureq_http,
         };
 
         // canonical_output_key case-sensitive & case-insensitive + relative path + verify_run_artifacts errors.
@@ -4831,6 +4945,7 @@ mod tests {
                 package_root: Some(&dir),
                 stdin: &mut c2,
                 runner: &r,
+                http_transport: &ureq_http,
             };
             assert!(calculate_local_batch(&one_batch, "-", &empty_parsed, &ctx2).is_err());
         }
@@ -5258,8 +5373,12 @@ mod tests {
         );
         assert!(numerical_references("flow", &json!({"flowDataSet": {"flowInformation": {"quantitativeReference": {"referenceToReferenceFlowProperty": "0"}}, "flowProperties": {"flowProperty": [{"@dataSetInternalID": "0"}]}}})).is_err());
         assert!(numerical_references("flowproperty", &json!({"flowPropertyDataSet": {}})).is_err());
-        assert!(load_prepare_selection(&json!(1), "-", &dir).is_err());
-        assert!(load_prepare_selection(&json!({"file": " "}), "-", &dir).is_err());
+        let ureq_http_sel = crate::supabase_http::UreqTransport;
+        assert!(load_prepare_selection(&json!(1), "-", &dir, &env, true, &ureq_http_sel).is_err());
+        assert!(
+            load_prepare_selection(&json!({"file": " "}), "-", &dir, &env, true, &ureq_http_sel)
+                .is_err()
+        );
 
         let m_doc = json!({
             "lifeCycleModelDataSet": {
@@ -5302,6 +5421,7 @@ mod tests {
                 "administrativeInformation": { "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" } }
             }
         });
+        let ureq_http = crate::supabase_http::UreqTransport;
         for bad_prep in [
             json!({"methods": [1]}),
             json!({"methods": [{}]}),
@@ -5322,7 +5442,17 @@ mod tests {
             // BFS hits maxDocuments limit (model + 1 dataset => maxDocuments=2 fails on 2nd resolved dep).
             json!({"methods": [{"id": "m1", "version": "01.00.000"}], "limits": {"maxDocuments": 2}, "model": {"content": m_doc}, "datasets": [{"content": p_doc}]}),
         ] {
-            assert!(prepare_local_model(bad_prep.as_object().unwrap(), "-", &dir).is_err());
+            assert!(
+                prepare_local_model(
+                    bad_prep.as_object().unwrap(),
+                    "-",
+                    &dir,
+                    &env,
+                    true,
+                    &ureq_http,
+                )
+                .is_err()
+            );
         }
 
         // calculate_local_single / batch / preflight / run_dataset_model_action error paths.
@@ -5344,6 +5474,7 @@ mod tests {
             is_windows: false,
             package_root: Some(&dir),
             runner: &runner_empty,
+            http_transport: &ureq_http,
         };
         assert_eq!(
             calculation_diagnostic("Error: secret_internal_error"),
@@ -5375,6 +5506,7 @@ mod tests {
             is_windows: false,
             package_root: Some(&dir),
             runner: &runner_s,
+            http_transport: &ureq_http,
         };
         assert!(
             calculate_local_single(
@@ -5479,6 +5611,7 @@ mod tests {
             is_windows: false,
             package_root: Some(&dir),
             runner: &runner_bi,
+            http_transport: &ureq_http,
         };
         assert!(calculate_local_batch(&b_inc, "-", &p_ok, &ctx_bi).is_err());
 
@@ -5511,6 +5644,7 @@ mod tests {
             is_windows: false,
             package_root: Some(&dir),
             runner: &runner_pf,
+            http_transport: &ureq_http,
         };
         assert!(preflight_local_model(scen_good.to_str().unwrap(), &p_ok, &ctx_pf).is_err());
         // preflight action: missing --input, empty --engine, empty --static-cache, empty --timeout-ms.
@@ -5802,6 +5936,199 @@ mod tests {
             .is_err()
         );
         assert!(!exp_m.exists());
+
+        // Remote model loading and allowRemoteLookup edge cases in model prepare.
+        let model_id = "11111111-1111-4111-8111-111111111111";
+        let proc_id = "22222222-2222-4222-8222-222222222222";
+        let remote_model_doc = json!({
+            "lifeCycleModelDataSet": {
+                "lifeCycleModelInformation": {
+                    "dataSetInformation": {
+                        "common:UUID": model_id,
+                        "name": { "baseName": [{ "@xml:lang": "en", "#text": "Remote Model" }] }
+                    },
+                    "technology": {
+                        "processes": {
+                            "processInstance": [{
+                                "@dataSetInternalID": "0",
+                                "referenceToProcess": {
+                                    "@refObjectId": proc_id,
+                                    "@version": "01.00.000",
+                                    "@type": "process data set"
+                                },
+                                "scalingFactor": "1"
+                            }]
+                        }
+                    }
+                },
+                "administrativeInformation": {
+                    "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" }
+                }
+            }
+        });
+        let remote_proc_doc = json!({
+            "processDataSet": {
+                "processInformation": {
+                    "dataSetInformation": {
+                        "common:UUID": proc_id,
+                        "name": { "baseName": [{ "@xml:lang": "en", "#text": "Remote Proc" }] }
+                    },
+                    "quantitativeReference": { "@type": "Reference flow(s)", "referenceToReferenceFlow": "0" }
+                },
+                "administrativeInformation": {
+                    "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" }
+                },
+                "exchanges": {
+                    "exchange": [{
+                        "@dataSetInternalID": "0",
+                        "exchangeDirection": "Output",
+                        "meanAmount": "1",
+                        "resultingAmount": "1",
+                        "referenceToFlowDataSet": { "@refObjectId": "33333333-3333-4333-8333-333333333333", "@version": "01.00.000", "@type": "flow data set" }
+                    }]
+                }
+            }
+        });
+        let remote_flow_doc = json!({
+            "flowDataSet": {
+                "flowInformation": {
+                    "dataSetInformation": {
+                        "common:UUID": "33333333-3333-4333-8333-333333333333",
+                        "name": { "baseName": [{ "@xml:lang": "en", "#text": "Flow" }] }
+                    },
+                    "quantitativeReference": { "referenceToReferenceFlowProperty": "0" }
+                },
+                "administrativeInformation": {
+                    "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" }
+                },
+                "modellingAndValidation": { "LCIMethod": { "typeOfDataSet": "Product flow" } },
+                "flowProperties": { "flowProperty": [] }
+            }
+        });
+        let remote_env = BTreeMap::from([
+            (
+                "TIANGONG_LCA_API_BASE_URL".to_string(),
+                "http://127.0.0.1:54321/functions/v1".to_string(),
+            ),
+            (
+                "TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY".to_string(),
+                "pk_test".to_string(),
+            ),
+            (
+                "TIANGONG_LCA_ACCESS_TOKEN".to_string(),
+                "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1MSJ9.sig123456".to_string(),
+            ),
+        ]);
+        struct QueueHttp(
+            std::cell::RefCell<Vec<Result<crate::supabase_http::RawHttpResponse, AppError>>>,
+        );
+        impl crate::supabase_http::HttpTransport for QueueHttp {
+            fn request_raw(
+                &self,
+                _method: &str,
+                _url: &str,
+                _headers: &[(String, String)],
+                _body: Option<&[u8]>,
+                _options: crate::supabase_http::HttpRequestOptions,
+            ) -> Result<crate::supabase_http::RawHttpResponse, AppError> {
+                self.0.borrow_mut().remove(0)
+            }
+        }
+        let ok_json = |val: Value| {
+            Ok(crate::supabase_http::RawHttpResponse {
+                status: 200,
+                headers: BTreeMap::from([(
+                    "content-type".to_string(),
+                    "application/json".to_string(),
+                )]),
+                body: serde_json::to_vec(&val).unwrap(),
+            })
+        };
+        let empty_http = QueueHttp(std::cell::RefCell::new(vec![]));
+        let test_methods =
+            json!([{ "id": "44444444-4444-4444-8444-444444444444", "version": "01.00.000" }]);
+        for bad_req in [
+            json!({ "model": { "remote": 1 }, "methods": test_methods }),
+            json!({ "model": { "remote": { "id": " ", "version": "01.00.000" } }, "methods": test_methods }),
+            json!({ "model": { "remote": { "id": model_id, "version": " " } }, "methods": test_methods }),
+            json!({ "model": { "remote": { "id": model_id, "version": "latest" } }, "methods": test_methods }),
+        ] {
+            let err = prepare_local_model(
+                bad_req.as_object().unwrap(),
+                "-",
+                &dir,
+                &remote_env,
+                false,
+                &empty_http,
+            )
+            .unwrap_err();
+            assert!(matches!(
+                err.code.as_str(),
+                "CALCULATION_SELECTION_INVALID" | "VALUE_REQUIRED" | "EXACT_VERSION_REQUIRED"
+            ));
+        }
+        let auth_ok =
+            || ok_json(json!({ "id": "u1", "role": "authenticated", "email": "u@example.com" }));
+        let not_found_http =
+            QueueHttp(std::cell::RefCell::new(vec![auth_ok(), ok_json(json!([]))]));
+        assert_eq!(
+            prepare_local_model(
+                json!({ "model": { "remote": { "id": model_id, "version": "01.00.000" } }, "methods": test_methods })
+                    .as_object()
+                    .unwrap(),
+                "-",
+                &dir,
+                &remote_env,
+                false,
+                &not_found_http,
+            )
+            .unwrap_err()
+            .code,
+            "MODEL_NOT_FOUND"
+        );
+        let missing_dep_http = QueueHttp(std::cell::RefCell::new(vec![
+            auth_ok(),
+            ok_json(json!([{ "id": model_id, "version": "01.00.000", "json": remote_model_doc }])),
+            auth_ok(),
+            ok_json(json!([])),
+        ]));
+        assert_eq!(
+            prepare_local_model(
+                json!({ "model": { "remote": { "id": model_id, "version": "01.00.000" } }, "methods": test_methods, "allowRemoteLookup": true })
+                    .as_object()
+                    .unwrap(),
+                "-",
+                &dir,
+                &remote_env,
+                false,
+                &missing_dep_http,
+            )
+            .unwrap_err()
+            .code,
+            "CALCULATION_DEPENDENCY_MISSING"
+        );
+        let full_remote_http = QueueHttp(std::cell::RefCell::new(vec![
+            auth_ok(),
+            ok_json(json!([{ "id": model_id, "version": "01.00.000", "json": remote_model_doc }])),
+            auth_ok(),
+            ok_json(json!([{ "id": proc_id, "version": "01.00.000", "json": remote_proc_doc }])),
+            auth_ok(),
+            ok_json(
+                json!([{ "id": "33333333-3333-4333-8333-333333333333", "version": "01.00.000", "json": remote_flow_doc }]),
+            ),
+        ]));
+        let prepared_err = prepare_local_model(
+            json!({ "model": { "remote": { "id": model_id, "version": "01.00.000" } }, "methods": test_methods, "allowRemoteLookup": true })
+                .as_object()
+                .unwrap(),
+            "-",
+            &dir,
+            &remote_env,
+            false,
+            &full_remote_http,
+        )
+        .unwrap_err();
+        assert_eq!(prepared_err.code, "CALCULATION_REFERENCE_PROPERTY");
 
         let _ = fs::remove_dir_all(&dir);
     }

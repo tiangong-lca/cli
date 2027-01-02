@@ -24,6 +24,7 @@ pub struct DatasetCommandContext<'a> {
     pub stdin: &'a mut dyn Read,
     pub model_runner: &'a dyn crate::model_calc::ModelEngineRunner,
     pub tidas_runner: &'a dyn crate::tidas_exec::TidasRunner,
+    pub http_transport: &'a dyn crate::supabase_http::HttpTransport,
 }
 
 fn dataset_wrapper(dataset_type: &str) -> &'static str {
@@ -1259,8 +1260,9 @@ pub fn derive_lifecyclemodel_json_tg(payload: &Value) -> Value {
 fn run_local_model_graph(
     request: &Map<String, Value>,
     input_path: &str,
-    cwd: &Path,
+    ctx: &DatasetCommandContext<'_>,
 ) -> Result<Value, AppError> {
+    let cwd = ctx.cwd;
     let selected_count = usize::from(request.contains_key("content"))
         + usize::from(request.contains_key("file"))
         + usize::from(request.contains_key("remote"));
@@ -1302,11 +1304,38 @@ fn run_local_model_graph(
         let _ = require_content("model", Some(&parsed))?;
         (parsed, json!({ "observationSource": "local_file" }))
     } else {
-        return Err(AppError::cli(
-            "RUST_COMMAND_NOT_IMPLEMENTED",
-            "Remote model graph lookup is not yet implemented in the isolated Rust CLI binary (Track B5).",
-            2,
-        ));
+        let remote = require_json_object(request.get("remote"), "remote")?;
+        let id = require_json_text(remote.get("id"), "remote.id")?;
+        let ver = require_json_text(remote.get("version"), "remote.version")?;
+        if ver == "latest" {
+            return Err(AppError::input(
+                "EXACT_VERSION_REQUIRED",
+                "Model operations require an exact version.",
+            ));
+        }
+        let (doc_opt, environment) = crate::dataset_remote::load_remote_dataset_exact(
+            "model",
+            id,
+            ver,
+            ctx.cwd,
+            ctx.env,
+            ctx.offline,
+            ctx.http_transport,
+        )?;
+        let selected = doc_opt.ok_or_else(|| {
+            AppError::input(
+                "MODEL_NOT_FOUND",
+                "Exact Model identity not found or not visible.",
+            )
+        })?;
+        (
+            selected,
+            json!({
+                "environment": environment,
+                "subjects": [{ "type": "model", "id": id, "version": ver }],
+                "observationSource": "remote_exact_input",
+            }),
+        )
     };
 
     let model_id = non_empty_str(
@@ -1418,6 +1447,7 @@ pub fn run_dataset_command(args: &[String], ctx: &mut DatasetCommandContext<'_>)
         Some(act) if !act.starts_with("--") => format!("dataset {dataset_type} {act}"),
         _ => format!("dataset {dataset_type}"),
     };
+    let mut parsed_owner: Option<String> = None;
 
     let outcome = (|| -> Result<CliResult, AppError> {
         if !DATASET_TYPES.contains(&dataset_type) {
@@ -1547,10 +1577,67 @@ pub fn run_dataset_command(args: &[String], ctx: &mut DatasetCommandContext<'_>)
             "defaultedInputs": {},
         });
 
-        let (mut value, artifact, input_for_output): (CommandResult, Value, Option<String>) = if matches!(
-            act,
-            "prepare" | "calculate" | "preflight"
-        ) {
+        let (mut value, artifact, input_for_output): (CommandResult, Value, Option<String>) = if act
+            == "download-attachments"
+        {
+            crate::dataset_remote::apply_dataset_source_download_attachments_action(
+                &parsed,
+                ctx.cwd,
+                ctx.env,
+                ctx.offline,
+                ctx.http_transport,
+                &mut local,
+            )?;
+            attach_reply_template(&mut local, "operation-completed", ctx.package_root);
+            return Ok(render_result(&local, json_flag, 0));
+        } else if matches!(act, "get" | "list" | "versions") {
+            let art = crate::dataset_remote::apply_dataset_discover_action(
+                dataset_type,
+                act,
+                &parsed,
+                ctx.cwd,
+                ctx.env,
+                ctx.offline,
+                ctx.is_windows,
+                ctx.http_transport,
+                &mut local,
+                &mut parsed_owner,
+            )?;
+            (local, art, None)
+        } else if act == "search" {
+            let art = crate::dataset_remote::apply_dataset_search_action(
+                dataset_type,
+                &parsed,
+                ctx.cwd,
+                ctx.env,
+                ctx.offline,
+                ctx.http_transport,
+                &mut local,
+            )?;
+            (local, art, None)
+        } else if matches!(act, "results" | "get-result") {
+            let art = crate::dataset_remote::apply_dataset_process_results_action(
+                act,
+                &parsed,
+                ctx.cwd,
+                ctx.env,
+                ctx.offline,
+                ctx.http_transport,
+                &mut local,
+            )?;
+            (local, art, None)
+        } else if act == "statistics" {
+            let (art, in_out) = crate::dataset_remote::apply_dataset_process_statistics_action(
+                &parsed,
+                ctx.cwd,
+                ctx.env,
+                ctx.offline,
+                ctx.stdin,
+                ctx.http_transport,
+                &mut local,
+            )?;
+            (local, art, in_out)
+        } else if matches!(act, "prepare" | "calculate" | "preflight") {
             let mut mctx = ModelCommandContext {
                 cwd: ctx.cwd,
                 env: ctx.env,
@@ -1559,6 +1646,7 @@ pub fn run_dataset_command(args: &[String], ctx: &mut DatasetCommandContext<'_>)
                 package_root: ctx.package_root,
                 stdin: ctx.stdin,
                 runner: ctx.model_runner,
+                http_transport: ctx.http_transport,
             };
             match run_dataset_model_action(act, &parsed, local, json_flag, &mut mctx)? {
                 crate::model_calc::ModelActionOutcome::Early(res) => return Ok(res),
@@ -1592,14 +1680,16 @@ pub fn run_dataset_command(args: &[String], ctx: &mut DatasetCommandContext<'_>)
         } else if act == "validate" {
             let input_path = require_text(parsed.singles.get("input"), "--input")?;
             let req_val = read_command_input_from(ctx.cwd, &input_path, ctx.stdin)?;
-            let art = crate::validation::apply_dataset_validate_action(
+            let art = crate::validation::apply_dataset_validate_action_with_http(
                 dataset_type,
                 &parsed,
                 &req_val,
                 ctx.cwd,
                 ctx.env,
+                ctx.offline,
                 ctx.stdin,
                 ctx.tidas_runner,
+                ctx.http_transport,
                 &mut local,
             )?;
             (local, art, Some(input_path))
@@ -1628,80 +1718,93 @@ pub fn run_dataset_command(args: &[String], ctx: &mut DatasetCommandContext<'_>)
                 ));
             }
             if !has_input {
-                return Ok(crate::not_implemented(
-                    &format!("dataset {dataset_type} list-references (remote)"),
-                    ctx.emit_json_stdout,
-                ));
-            }
-            let input_path = require_text(parsed.singles.get("input"), "--input")?;
-            let raw = read_command_input_from(ctx.cwd, &input_path, ctx.stdin)?;
-            let content = require_content(dataset_type, Some(&raw))?;
-            let references = list_content_references(content);
-            let limit = positive_limit(parsed.singles.get("limit"))?;
-            let digest = content_digest(content);
-            let binding = json!({
-                "type": dataset_type,
-                "action": "list-references",
-                "digest": digest,
-                "limit": limit,
-            });
-            let offset = query_cursor(parsed.singles.get("cursor").map(String::as_str), &binding)?;
-            let page: Vec<Value> = references
-                .iter()
-                .skip(offset)
-                .take(limit)
-                .cloned()
-                .collect();
-            let has_more = offset + limit < references.len();
-            let next_cur = if has_more {
-                Some(next_cursor(offset + limit, &binding))
+                let art = crate::dataset_remote::apply_dataset_list_references_remote_action(
+                    dataset_type,
+                    &parsed,
+                    ctx.cwd,
+                    ctx.env,
+                    ctx.offline,
+                    ctx.is_windows,
+                    ctx.http_transport,
+                    &mut local,
+                )?;
+                if local.status == "failed" {
+                    attach_reply_template(&mut local, "command-failed", ctx.package_root);
+                    return Ok(render_result(&local, json_flag, 1));
+                }
+                (local, art, None)
             } else {
-                None
-            };
-            local.data = json!({
-                "contentDigest": digest,
-                "references": page,
-            });
-            let art = json!({
-                "contentDigest": digest,
-                "references": references,
-            });
-            local.completeness = json!({
-                "scope": "outgoing_references",
-                "total": references.len(),
-                "returned": page.len(),
-                "hasMore": has_more,
-                "nextCursor": next_cur,
-                "truncated": false,
-                "targetsChecked": false,
-            });
-            local.summary = format!(
-                "{} outgoing reference occurrence(s); targets were not checked.",
-                references.len()
-            );
-            local.outcome = "references_listed".to_string();
-            if let Some(cur) = next_cur {
-                if input_path == "-" {
-                    local.next_actions.push(NextAction {
+                let input_path = require_text(parsed.singles.get("input"), "--input")?;
+                let raw = read_command_input_from(ctx.cwd, &input_path, ctx.stdin)?;
+                let content = require_content(dataset_type, Some(&raw))?;
+                let references = list_content_references(content);
+                let limit = positive_limit(parsed.singles.get("limit"))?;
+                let digest = content_digest(content);
+                let binding = json!({
+                    "type": dataset_type,
+                    "action": "list-references",
+                    "digest": digest,
+                    "limit": limit,
+                });
+                let offset =
+                    query_cursor(parsed.singles.get("cursor").map(String::as_str), &binding)?;
+                let page: Vec<Value> = references
+                    .iter()
+                    .skip(offset)
+                    .take(limit)
+                    .cloned()
+                    .collect();
+                let has_more = offset + limit < references.len();
+                let next_cur = if has_more {
+                    Some(next_cursor(offset + limit, &binding))
+                } else {
+                    None
+                };
+                local.data = json!({
+                    "contentDigest": digest,
+                    "references": page,
+                });
+                let art = json!({
+                    "contentDigest": digest,
+                    "references": references,
+                });
+                local.completeness = json!({
+                    "scope": "outgoing_references",
+                    "total": references.len(),
+                    "returned": page.len(),
+                    "hasMore": has_more,
+                    "nextCursor": next_cur,
+                    "truncated": false,
+                    "targetsChecked": false,
+                });
+                local.summary = format!(
+                    "{} outgoing reference occurrence(s); targets were not checked.",
+                    references.len()
+                );
+                local.outcome = "references_listed".to_string();
+                if let Some(cur) = next_cur {
+                    if input_path == "-" {
+                        local.next_actions.push(NextAction {
                             description: "Save the unchanged stdin content to a file and continue reference discovery with that file and the returned cursor.".to_string(),
                             command: String::new(),
                         });
-                } else {
-                    let resolved = resolve_path(ctx.cwd, &input_path);
-                    let cmd = format!(
-                        "tiangong-lca dataset {dataset_type} list-references --input {} --limit {limit} --cursor {} --json",
-                        shell_argument(&resolved.to_string_lossy(), ctx.is_windows),
-                        shell_argument(&cur, ctx.is_windows)
-                    );
-                    local.next_actions.push(NextAction {
-                        description:
-                            "Continue reference discovery using the same input and cursor."
-                                .to_string(),
-                        command: cmd,
-                    });
+                    } else {
+                        let resolved = resolve_path(ctx.cwd, &input_path);
+                        let cmd = format!(
+                            "tiangong-lca dataset {dataset_type} list-references --input {} --limit {limit} --cursor {} --json",
+                            shell_argument(&resolved.to_string_lossy(), ctx.is_windows),
+                            shell_argument(&cur, ctx.is_windows)
+                        );
+                        local.next_actions.push(NextAction {
+                            description:
+                                "Continue reference discovery using the same input and cursor."
+                                    .to_string(),
+                            command: cmd,
+                        });
+                    }
                 }
+                (local, art, Some(input_path))
             }
-            (local, art, Some(input_path))
         } else if matches!(
             act,
             "compare" | "identity-preflight" | "identity-verdict" | "check-elementary-directions"
@@ -1783,7 +1886,7 @@ pub fn run_dataset_command(args: &[String], ctx: &mut DatasetCommandContext<'_>)
                     local.data.clone()
                 }
                 _ => {
-                    let graph_data = run_local_model_graph(req_obj, &input_path, ctx.cwd)?;
+                    let graph_data = run_local_model_graph(req_obj, &input_path, ctx)?;
                     if graph_data["status"].as_str() == Some("completed_with_findings") {
                         local.status = "partial".to_string();
                     }
@@ -1877,6 +1980,35 @@ pub fn run_dataset_command(args: &[String], ctx: &mut DatasetCommandContext<'_>)
                         json!("elementary_direction_summary"),
                     );
                     comp.insert("truncated".to_string(), json!(full_str != proj_str));
+                } else if act == "get" {
+                    value.data.as_object_mut().unwrap().shift_remove("content");
+                } else if act == "get-result" {
+                    let details = value.data["data"].as_object().unwrap().clone();
+                    let mut projected = Map::new();
+                    projected.insert(
+                        "result".to_string(),
+                        details.get("result").cloned().unwrap_or(Value::Null),
+                    );
+                    if let Some(arr) = details.get("items").and_then(Value::as_array) {
+                        projected.insert("itemCount".to_string(), json!(arr.len()));
+                    }
+                    if let Some(arr) = details.get("impacts").and_then(Value::as_array) {
+                        projected.insert("impactCount".to_string(), json!(arr.len()));
+                    }
+                    if let Some(lci) = details.get("lciAvailable") {
+                        projected.insert("lciAvailable".to_string(), lci.clone());
+                        projected.insert(
+                            "lciaAvailable".to_string(),
+                            details.get("lciaAvailable").cloned().unwrap_or(Value::Null),
+                        );
+                    }
+                    value.data["data"] = Value::Object(projected);
+                    value.data = artifact_summary(&value.data);
+                    value
+                        .completeness
+                        .as_object_mut()
+                        .unwrap()
+                        .insert("stdoutProjection".to_string(), json!("artifact_summary"));
                 } else if matches!(
                     act,
                     "diff" | "patch" | "translations extract" | "translations apply" | "graph"
@@ -1889,6 +2021,24 @@ pub fn run_dataset_command(args: &[String], ctx: &mut DatasetCommandContext<'_>)
                         .insert("stdoutProjection".to_string(), json!("artifact_summary"));
                 }
             }
+        }
+        if act == "statistics"
+            && value
+                .data
+                .get("groups")
+                .and_then(Value::as_array)
+                .is_some_and(|g| g.len() > 5)
+        {
+            value.data = artifact_summary(&value.data);
+            value
+                .completeness
+                .as_object_mut()
+                .unwrap()
+                .insert("truncated".to_string(), json!(true));
+            value.next_actions.push(NextAction {
+                description: "Use --output to save every statistics group.".to_string(),
+                command: String::new(),
+            });
         }
         if act == "validate" {
             let full_val = value.data["validation"].clone();
@@ -1929,7 +2079,13 @@ pub fn run_dataset_command(args: &[String], ctx: &mut DatasetCommandContext<'_>)
                 | "identity-verdict"
         ) {
             "operation-completed"
-        } else if act == "identity-preflight" && value.outcome == "identity_preflight_manual_review"
+        } else if (act == "search"
+            && value
+                .data
+                .get("candidates")
+                .and_then(Value::as_array)
+                .is_some_and(|c| c.len() > 1))
+            || (act == "identity-preflight" && value.outcome == "identity_preflight_manual_review")
         {
             "decision-required"
         } else {
@@ -1949,28 +2105,72 @@ pub fn run_dataset_command(args: &[String], ctx: &mut DatasetCommandContext<'_>)
     match outcome {
         Ok(res) => res,
         Err(err) => {
-            if err.code == "RUST_COMMAND_NOT_IMPLEMENTED" {
-                return crate::cli_failure(
-                    &err.code,
-                    err.message,
-                    err.exit_code.unwrap_or(2),
-                    ctx.emit_json_stdout,
-                    None,
-                );
-            }
             let mut value = CommandResult::new(&operation);
             let failure = command_failure(&err);
             value.status = "failed".to_string();
             value.outcome = category_outcome(failure.category).to_string();
             value.summary = failure.message.clone();
-            value.error = Some(CommandErrorBody {
+            let mut err_body = CommandErrorBody {
                 category: failure.category,
                 code: failure.code,
                 message: failure.message,
                 http_status: None,
                 service_code: None,
                 timed_out: None,
-            });
+            };
+            if err.code == "PROCESS_FLOW_NAME_EVIDENCE_LOOKUP_FAILED"
+                && let Some(val_obj) = err.details.as_deref().and_then(|d| d.get("validation"))
+            {
+                value.summary = err.message.clone();
+                err_body.message = err.message.clone();
+                value.data["validation"] = crate::validation::validation_summary(val_obj);
+            } else if err.code == "DATASET_READ_FAILED"
+                && let Some(det) = err.details.as_deref()
+            {
+                err_body.http_status = det
+                    .get("httpStatus")
+                    .and_then(Value::as_u64)
+                    .map(|v| v as u16);
+                err_body.service_code = det
+                    .get("serviceCode")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string);
+                if det.get("timedOut") == Some(&Value::Bool(true)) {
+                    err_body.timed_out = Some(true);
+                    if action == Some("list") {
+                        value.summary = "Dataset list read timed out. Narrow the query with --owner, a smaller --limit, omitting --fields content, or switch to the public-only --state 100 scope.".to_string();
+                        err_body.message = value.summary.clone();
+                        let mut parts = vec![format!("tiangong-lca dataset {dataset_type} list")];
+                        if let Some(ref own) = parsed_owner {
+                            parts.push(format!("--owner {}", shell_argument(own, ctx.is_windows)));
+                        }
+                        parts.extend([
+                            "--state 100".to_string(),
+                            "--limit 20".to_string(),
+                            "--json".to_string(),
+                        ]);
+                        value.next_actions.push(NextAction {
+                            description: "Narrow the list query with --owner <uuid>, a smaller --limit, omitting --fields content, or switch to the public-only --state 100 scope.".to_string(),
+                            command: parts.join(" "),
+                        });
+                    } else {
+                        value.summary =
+                            "Dataset read timed out before the remote service responded."
+                                .to_string();
+                        err_body.message = value.summary.clone();
+                        value.next_actions.push(NextAction {
+                            description: if action == Some("versions") {
+                                "Retry with a smaller --limit or omit --fields content."
+                            } else {
+                                "Retry the read or verify remote service health with doctor."
+                            }
+                            .to_string(),
+                            command: String::new(),
+                        });
+                    }
+                }
+            }
+            value.error = Some(err_body);
             crate::identity::apply_identity_failure_disclosure(&mut value, &err);
             if let Some(act) = action.filter(|a| !a.starts_with('-'))
                 && DATASET_TYPES.contains(&dataset_type)
@@ -2032,6 +2232,7 @@ mod tests {
         let mut cursor = std::io::Cursor::new(stdin_bytes);
         let runner = SystemModelEngineRunner;
         let tidas_runner = crate::tidas_exec::SystemTidasRunner;
+        let http_transport = crate::supabase_http::UreqTransport;
         let mut ctx = DatasetCommandContext {
             cwd: dir,
             env: &env,
@@ -2042,6 +2243,7 @@ mod tests {
             stdin: &mut cursor,
             model_runner: &runner,
             tidas_runner: &tidas_runner,
+            http_transport: &http_transport,
         };
         run_dataset_command(&s(args), &mut ctx)
     }
@@ -2125,16 +2327,8 @@ mod tests {
         assert_eq!(
             run_ds(
                 &dir,
-                &[
-                    "process",
-                    "get",
-                    "--id",
-                    "1",
-                    "--version",
-                    "01.00.000",
-                    "--json"
-                ],
-                &[]
+                &["process", "create", "--input", "-", "--json"],
+                b"{}"
             )
             .exit_code,
             2
@@ -2381,7 +2575,7 @@ mod tests {
                 &[]
             )
             .exit_code,
-            2
+            1
         );
         assert_eq!(
             run_ds(
@@ -2800,7 +2994,7 @@ mod tests {
                     .as_bytes(),
             )
             .exit_code,
-            2
+            1
         );
 
         assert_eq!(
@@ -2976,6 +3170,7 @@ mod tests {
             assert!(
                 crate::tidas_exec::TidasRunner::run(&trunner, "tidas", &[], &dir, &env).is_err()
             );
+            let http_transport = crate::supabase_http::UreqTransport;
             let mut ctx = DatasetCommandContext {
                 cwd: &dir,
                 env: &env,
@@ -2986,6 +3181,7 @@ mod tests {
                 stdin: &mut cursor,
                 model_runner: &mrunner,
                 tidas_runner: &trunner,
+                http_transport: &http_transport,
             };
             run_dataset_command(&s(args), &mut ctx)
         };
@@ -3411,6 +3607,690 @@ mod tests {
             )
             .exit_code,
             2
+        );
+
+        // Remote B5 dataset dispatch coverage through run_dataset_command:
+        // model graph remote, get/list/versions/search/list-references/results/get-result/statistics/
+        // download-attachments, --output projections, >5 statistics groups, and read/lookup errors.
+        struct RemoteHttp(
+            std::cell::RefCell<Vec<Result<crate::supabase_http::RawHttpResponse, AppError>>>,
+        );
+        impl crate::supabase_http::HttpTransport for RemoteHttp {
+            fn request_raw(
+                &self,
+                _m: &str,
+                _u: &str,
+                _h: &[(String, String)],
+                _b: Option<&[u8]>,
+                _o: crate::supabase_http::HttpRequestOptions,
+            ) -> Result<crate::supabase_http::RawHttpResponse, AppError> {
+                self.0.borrow_mut().remove(0)
+            }
+        }
+        let ok_json = |val: Value| {
+            Ok(crate::supabase_http::RawHttpResponse {
+                status: 200,
+                headers: BTreeMap::from([(
+                    "content-type".to_string(),
+                    "application/json".to_string(),
+                )]),
+                body: serde_json::to_vec(&val).unwrap(),
+            })
+        };
+        let auth_ok = || {
+            ok_json(json!({
+                "id": "11111111-1111-4111-8111-111111111111",
+                "role": "authenticated",
+                "email": "alice@example.com"
+            }))
+        };
+        let remote_env = BTreeMap::from([
+            (
+                "TIANGONG_LCA_API_BASE_URL".to_string(),
+                "http://127.0.0.1:54321/functions/v1".to_string(),
+            ),
+            (
+                "TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY".to_string(),
+                "pk_test".to_string(),
+            ),
+            (
+                "TIANGONG_LCA_ACCESS_TOKEN".to_string(),
+                "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1MSJ9.sig123456".to_string(),
+            ),
+        ]);
+        let run_ds_remote =
+            |args: &[&str], stdin_bytes: &[u8], http: &dyn crate::supabase_http::HttpTransport| {
+                let mut cur = std::io::Cursor::new(stdin_bytes);
+                let mut ctx = DatasetCommandContext {
+                    cwd: &dir,
+                    env: &remote_env,
+                    offline: false,
+                    is_windows: false,
+                    package_root: None,
+                    emit_json_stdout: args.contains(&"--json"),
+                    stdin: &mut cur,
+                    tidas_runner: &crate::tidas_exec::SystemTidasRunner,
+                    model_runner: &SystemModelEngineRunner,
+                    http_transport: http,
+                };
+                run_dataset_command(&s(args), &mut ctx)
+            };
+
+        let mid = "11111111-1111-4111-8111-111111111111";
+        let pid = "22222222-2222-4222-8222-222222222222";
+        let sid = "33333333-3333-4333-8333-333333333333";
+        let remote_model = json!({
+            "lifeCycleModelDataSet": {
+                "lifeCycleModelInformation": {
+                    "dataSetInformation": { "common:UUID": mid },
+                    "technology": { "processes": { "processInstance": [] } }
+                },
+                "administrativeInformation": { "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" } }
+            }
+        });
+        let remote_proc = json!({
+            "processDataSet": {
+                "processInformation": {
+                    "dataSetInformation": {
+                        "common:UUID": pid,
+                        "name": { "baseName": [{ "@xml:lang": "en", "#text": "Steel" }] }
+                    }
+                },
+                "administrativeInformation": { "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" } }
+            }
+        });
+        let remote_src = json!({
+            "sourceDataSet": {
+                "sourceInformation": {
+                    "dataSetInformation": {
+                        "common:UUID": sid,
+                        "referenceToDigitalFile": { "@uri": "../external_docs/doc.pdf" }
+                    }
+                },
+                "administrativeInformation": { "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" } }
+            }
+        });
+        let empty_http = RemoteHttp(std::cell::RefCell::new(vec![]));
+        // model graph remote validation errors + not found + success.
+        for bad_graph in [
+            json!({ "remote": 1 }),
+            json!({ "remote": { "id": mid, "version": " " } }),
+            json!({ "remote": { "id": mid, "version": "latest" } }),
+            json!({ "remote": { "id": " ", "version": "01.00.000" } }),
+        ] {
+            assert_eq!(
+                run_ds_remote(
+                    &["model", "graph", "--input", "-", "--json"],
+                    bad_graph.to_string().as_bytes(),
+                    &empty_http,
+                )
+                .exit_code,
+                2
+            );
+        }
+        let graph_http = RemoteHttp(std::cell::RefCell::new(vec![
+            auth_ok(),
+            ok_json(json!([])),
+            auth_ok(),
+            ok_json(json!([{ "id": mid, "version": "01.00.000", "json": remote_model }])),
+        ]));
+        assert_eq!(
+            run_ds_remote(
+                &["model", "graph", "--input", "-", "--json"],
+                json!({ "remote": { "id": mid, "version": "01.00.000" } })
+                    .to_string()
+                    .as_bytes(),
+                &graph_http,
+            )
+            .exit_code,
+            2
+        );
+        assert_eq!(
+            run_ds_remote(
+                &["model", "graph", "--input", "-", "--json"],
+                json!({ "remote": { "id": mid, "version": "01.00.000" } })
+                    .to_string()
+                    .as_bytes(),
+                &graph_http,
+            )
+            .exit_code,
+            0
+        );
+
+        // get (--output strips content), list (timeout with --owner), versions (timeout),
+        // get (timeout), search (>1 candidate decision-required), list-references remote (not found + ok).
+        let get_out = dir.join("remote-get.json");
+        let disc_http = RemoteHttp(std::cell::RefCell::new(vec![
+            // get + --output
+            auth_ok(),
+            ok_json(json!([{
+                "id": pid, "version": "01.00.000", "state_code": 100, "json": remote_proc
+            }])),
+            // list timeout with --owner
+            auth_ok(),
+            Ok(crate::supabase_http::RawHttpResponse {
+                status: 504,
+                headers: BTreeMap::from([(
+                    "content-type".to_string(),
+                    "application/json".to_string(),
+                )]),
+                body: r#"{"code":"57014"}"#.as_bytes().to_vec(),
+            }),
+            // versions timeout
+            auth_ok(),
+            Ok(crate::supabase_http::RawHttpResponse {
+                status: 504,
+                headers: BTreeMap::from([(
+                    "content-type".to_string(),
+                    "application/json".to_string(),
+                )]),
+                body: r#"{"code":"57014"}"#.as_bytes().to_vec(),
+            }),
+            // get timeout
+            auth_ok(),
+            Ok(crate::supabase_http::RawHttpResponse {
+                status: 408,
+                headers: BTreeMap::from([(
+                    "content-type".to_string(),
+                    "application/json".to_string(),
+                )]),
+                body: r#"{"code":"57014"}"#.as_bytes().to_vec(),
+            }),
+            // list timeout without --owner
+            auth_ok(),
+            Ok(crate::supabase_http::RawHttpResponse {
+                status: 504,
+                headers: BTreeMap::from([(
+                    "content-type".to_string(),
+                    "application/json".to_string(),
+                )]),
+                body: r#"{"code":"57014"}"#.as_bytes().to_vec(),
+            }),
+            // get non-timeout 500 error
+            auth_ok(),
+            Ok(crate::supabase_http::RawHttpResponse {
+                status: 500,
+                headers: BTreeMap::from([(
+                    "content-type".to_string(),
+                    "application/json".to_string(),
+                )]),
+                body: r#"{"code":"PGRST116"}"#.as_bytes().to_vec(),
+            }),
+            // search >1 candidate -> decision-required
+            auth_ok(),
+            ok_json(json!({
+                "data": [
+                    { "id": pid, "version": "01.00.000", "name": "Steel A" },
+                    { "id": mid, "version": "01.00.000", "name": "Steel B" }
+                ]
+            })),
+            // list-references remote not found -> failed
+            auth_ok(),
+            ok_json(json!([])),
+            // list-references remote ok
+            auth_ok(),
+            ok_json(json!([{ "id": pid, "version": "01.00.000", "json": remote_proc }])),
+        ]));
+        let get_r = run_ds_remote(
+            &[
+                "process",
+                "get",
+                "--id",
+                pid,
+                "--version",
+                "01.00.000",
+                "--output",
+                get_out.to_str().unwrap(),
+                "--json",
+            ],
+            &[],
+            &disc_http,
+        );
+        assert_eq!(get_r.exit_code, 0, "{}", get_r.stdout);
+        let list_to = run_ds_remote(
+            &["process", "list", "--owner", mid, "--json"],
+            &[],
+            &disc_http,
+        );
+        assert_eq!(list_to.exit_code, 1);
+        assert!(list_to.stdout.contains("Narrow the list query"));
+        let ver_to = run_ds_remote(
+            &["process", "versions", "--id", pid, "--json"],
+            &[],
+            &disc_http,
+        );
+        assert_eq!(ver_to.exit_code, 1);
+        assert!(ver_to.stdout.contains("smaller --limit"));
+        let get_to = run_ds_remote(
+            &[
+                "process",
+                "get",
+                "--id",
+                pid,
+                "--version",
+                "01.00.000",
+                "--json",
+            ],
+            &[],
+            &disc_http,
+        );
+        assert_eq!(get_to.exit_code, 1);
+        assert!(get_to.stdout.contains("verify remote service health"));
+        assert_eq!(
+            run_ds_remote(&["process", "list", "--json"], &[], &disc_http).exit_code,
+            1
+        );
+        assert_eq!(
+            run_ds_remote(
+                &[
+                    "process",
+                    "get",
+                    "--id",
+                    pid,
+                    "--version",
+                    "01.00.000",
+                    "--json"
+                ],
+                &[],
+                &disc_http,
+            )
+            .exit_code,
+            1
+        );
+        // Remote action error propagation for download-attachments, search, results, statistics.
+        for bad_remote in [
+            vec!["source", "download-attachments", "--json"],
+            vec!["process", "search", "--json"],
+            vec!["process", "results", "--json"],
+            vec!["process", "statistics", "--scope", "bad", "--json"],
+        ] {
+            assert_eq!(run_ds_remote(&bad_remote, &[], &empty_http).exit_code, 2);
+        }
+        let srch_r = run_ds_remote(
+            &["process", "search", "--query", "steel", "--json"],
+            &[],
+            &disc_http,
+        );
+        assert_eq!(srch_r.exit_code, 0, "{}", srch_r.stdout);
+        assert_eq!(
+            run_ds_remote(
+                &[
+                    "process",
+                    "list-references",
+                    "--id",
+                    pid,
+                    "--version",
+                    "01.00.000",
+                    "--json"
+                ],
+                &[],
+                &disc_http,
+            )
+            .exit_code,
+            1
+        );
+        assert_eq!(
+            run_ds_remote(
+                &[
+                    "process",
+                    "list-references",
+                    "--id",
+                    pid,
+                    "--version",
+                    "01.00.000",
+                    "--json"
+                ],
+                &[],
+                &disc_http,
+            )
+            .exit_code,
+            0
+        );
+
+        // process results + get-result (--output projection for overview/lcia/lci) + statistics (>5 groups) + source download-attachments.
+        let gr_out1 = dir.join("gr-overview.json");
+        let gr_out2 = dir.join("gr-lcia.json");
+        let gr_out3 = dir.join("gr-lci.json");
+        let stats_rows: Vec<Value> = (0..7)
+            .map(|i| {
+                json!({
+                    "id": format!("00000000-0000-4000-8000-00000000000{i}"),
+                    "version": "01.00.000",
+                    "state_code": 100,
+                    "user_id": mid,
+                    "modified_at": Value::Null,
+                    "json": {
+                        "processDataSet": {
+                            "processInformation": {
+                                "dataSetInformation": {
+                                    "name": { "baseName": [{ "@xml:lang": "en", "#text": format!("P{i}") }] },
+                                    "classificationInformation": {
+                                        "common:classification": {
+                                            "common:class": [{ "@level": "0", "@classId": format!("c{i}"), "#text": format!("Cat{i}") }]
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                })
+            })
+            .collect();
+        let rid = "55555555-5555-4555-8555-555555555555";
+        let pub_id = "66666666-6666-4666-8666-666666666666";
+        let rev_id = "77777777-7777-4777-8777-777777777777";
+        let qref = json!({
+            "flowId": pid,
+            "flowVersion": "01.00.000",
+            "direction": "Output",
+            "value": 1.0,
+            "amountField": "resultingAmount",
+            "unit": {
+                "flowPropertyId": pid,
+                "flowPropertyVersion": "01.00.000",
+                "unitGroupId": pid,
+                "unitGroupVersion": "01.00.000",
+                "internalId": "0",
+                "name": "kg"
+            }
+        });
+        let direct_row = json!({
+            "uuid": rid, "version": "01.00.000", "relationKind": "direct",
+            "lciAvailable": true, "lciaAvailable": true,
+            "quantitativeReference": qref
+        });
+        let pub_obj = json!({ "publicationId": pub_id });
+        let env_wrap = |d: Value| {
+            ok_json(json!({
+                "ok": true,
+                "data": {
+                    "schemaVersion": "result.query.response.v2",
+                    "publicationId": pub_id,
+                    "runtimeRevision": rev_id,
+                    "result": { "uuid": rid, "version": "01.00.000" },
+                    "data": d
+                }
+            }))
+        };
+        let list_wrap = || {
+            ok_json(json!({
+                "ok": true,
+                "data": { "publication": pub_obj, "results": [direct_row], "nextResultKey": null }
+            }))
+        };
+        let dl_dir = dir.join("dl-attach");
+        let extra_http = RemoteHttp(std::cell::RefCell::new(vec![
+            // results
+            auth_ok(),
+            list_wrap(),
+            // get-result overview + --output
+            auth_ok(),
+            list_wrap(),
+            env_wrap(json!({"result": direct_row, "lciAvailable": true, "lciaAvailable": true})),
+            // get-result lcia + --output
+            auth_ok(),
+            list_wrap(),
+            env_wrap(
+                json!({"result": direct_row, "impacts": [{"amount": 2.5, "method": {"id": pid, "version": "01.00.000", "unit": "kg CO2 eq"}}]}),
+            ),
+            // get-result lci + --output
+            auth_ok(),
+            list_wrap(),
+            env_wrap(
+                json!({"result": direct_row, "nonzeroCount": 1, "items": [{"key": qref, "amount": 1.0}], "nextCursor": null}),
+            ),
+            // statistics with >5 groups -> artifact_summary + truncated
+            auth_ok(),
+            Ok(crate::supabase_http::RawHttpResponse {
+                status: 200,
+                headers: BTreeMap::from([
+                    ("content-type".to_string(), "application/json".to_string()),
+                    ("content-range".to_string(), "0-6/7".to_string()),
+                ]),
+                body: serde_json::to_vec(&Value::Array(stats_rows)).unwrap(),
+            }),
+            // source download-attachments
+            auth_ok(),
+            ok_json(json!([{ "id": sid, "version": "01.00.000", "json": remote_src }])),
+            Ok(crate::supabase_http::RawHttpResponse {
+                status: 200,
+                headers: BTreeMap::from([(
+                    "content-type".to_string(),
+                    "application/pdf".to_string(),
+                )]),
+                body: b"%PDF-1.4".to_vec(),
+            }),
+        ]));
+        assert_eq!(
+            run_ds_remote(
+                &[
+                    "process",
+                    "results",
+                    "--id",
+                    pid,
+                    "--version",
+                    "01.00.000",
+                    "--json"
+                ],
+                &[],
+                &extra_http,
+            )
+            .exit_code,
+            0
+        );
+        for (kind, outp) in [
+            ("overview", gr_out1.to_str().unwrap()),
+            ("lcia", gr_out2.to_str().unwrap()),
+            ("lci", gr_out3.to_str().unwrap()),
+        ] {
+            let r = run_ds_remote(
+                &[
+                    "process",
+                    "get-result",
+                    "--id",
+                    pid,
+                    "--version",
+                    "01.00.000",
+                    "--result-id",
+                    rid,
+                    "--kind",
+                    kind,
+                    "--output",
+                    outp,
+                    "--json",
+                ],
+                &[],
+                &extra_http,
+            );
+            assert_eq!(r.exit_code, 0, "kind={kind} out={}", r.stdout);
+        }
+        let st_r = run_ds_remote(
+            &[
+                "process",
+                "statistics",
+                "--group-by",
+                "classification",
+                "--json",
+            ],
+            &[],
+            &extra_http,
+        );
+        assert_eq!(st_r.exit_code, 0, "{}", st_r.stdout);
+        assert!(st_r.stdout.contains("\"groupsCount\":7"));
+        let dl_r = run_ds_remote(
+            &[
+                "source",
+                "download-attachments",
+                "--id",
+                sid,
+                "--version",
+                "01.00.000",
+                "--output",
+                dl_dir.to_str().unwrap(),
+                "--json",
+            ],
+            &[],
+            &extra_http,
+        );
+        assert_eq!(dl_r.exit_code, 0, "{}", dl_r.stdout);
+
+        // PROCESS_FLOW_NAME_EVIDENCE_LOOKUP_FAILED disclosure in run_dataset_command error handler.
+        let proc_with_flow = json!({
+            "processDataSet": {
+                "processInformation": {
+                    "dataSetInformation": { "common:UUID": pid },
+                    "quantitativeReference": { "@type": "Reference flow(s)", "referenceToReferenceFlow": "0" }
+                },
+                "administrativeInformation": { "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" } },
+                "exchanges": {
+                    "exchange": [{
+                        "@dataSetInternalID": "0",
+                        "exchangeDirection": "Output",
+                        "meanAmount": "1",
+                        "referenceToFlowDataSet": {
+                            "@type": "flow data set",
+                            "@refObjectId": "44444444-4444-4444-8444-444444444444",
+                            "@version": "01.00.000"
+                        }
+                    }]
+                }
+            }
+        });
+        struct FailFlowRunner;
+        impl crate::tidas_exec::TidasRunner for FailFlowRunner {
+            fn run(
+                &self,
+                _e: &str,
+                _a: &[String],
+                _c: &Path,
+                _env: &BTreeMap<String, String>,
+            ) -> Result<crate::tidas_exec::TidasProcessOutput, AppError> {
+                Err(AppError::cli("UNUSED", "unused", 1))
+            }
+            fn run_with_stdin(
+                &self,
+                _e: &str,
+                _a: &[String],
+                _c: &Path,
+                _env: &BTreeMap<String, String>,
+                _stdin: &[u8],
+            ) -> Result<crate::tidas_exec::TidasProcessOutput, AppError> {
+                Ok(crate::tidas_exec::TidasProcessOutput {
+                    status: Some(0),
+                    signal: None,
+                    stdout: json!({
+                        "schema_version": crate::tidas_exec::OPERATION_REPORT_SCHEMA,
+                        "command": "validate",
+                        "status": "succeeded",
+                        "exit_class": "success",
+                        "completeness": "complete",
+                        "invocation": {
+                            "schema_version": crate::tidas_exec::INVOCATION_CONTEXT_SCHEMA,
+                            "input_policy": "explicit-path-or-dash",
+                            "report_destination": "stdout",
+                            "diagnostic_destination": "stderr"
+                        },
+                        "summary": {
+                            "analysis": {
+                                "protocol": crate::tidas_exec::DOCUMENT_ANALYSIS_PROTOCOL,
+                                "operation": "process_flow_references",
+                                "result": {
+                                    "status": "unresolved",
+                                    "issues": [{
+                                        "code": "flow_reference_unresolved",
+                                        "severity": "warning",
+                                        "path": "processDataSet.exchanges.exchange.0.referenceToFlowDataSet",
+                                        "params": { "uuid": "44444444-4444-4444-8444-444444444444", "version": "01.00.000" },
+                                        "message": "unresolved"
+                                    }],
+                                    "coverage": [{
+                                        "status": "unresolved",
+                                        "uuid": "44444444-4444-4444-8444-444444444444",
+                                        "version": "01.00.000",
+                                        "path": "processDataSet.exchanges.exchange.0.referenceToFlowDataSet"
+                                    }]
+                                }
+                            }
+                        },
+                        "diagnostics": [],
+                        "artifacts": [],
+                        "next_actions": []
+                    })
+                    .to_string(),
+                    stderr: String::new(),
+                })
+            }
+        }
+        let fail_flow_http = RemoteHttp(std::cell::RefCell::new(vec![
+            auth_ok(),
+            Ok(crate::supabase_http::RawHttpResponse {
+                status: 500,
+                headers: BTreeMap::from([(
+                    "content-type".to_string(),
+                    "application/json".to_string(),
+                )]),
+                body: r#"{"code":"57014"}"#.as_bytes().to_vec(),
+            }),
+            Ok(crate::supabase_http::RawHttpResponse {
+                status: 500,
+                headers: BTreeMap::from([(
+                    "content-type".to_string(),
+                    "application/json".to_string(),
+                )]),
+                body: r#"{"code":"57014"}"#.as_bytes().to_vec(),
+            }),
+            Ok(crate::supabase_http::RawHttpResponse {
+                status: 500,
+                headers: BTreeMap::from([(
+                    "content-type".to_string(),
+                    "application/json".to_string(),
+                )]),
+                body: r#"{"code":"57014"}"#.as_bytes().to_vec(),
+            }),
+        ]));
+        let mut fake_env = remote_env.clone();
+        let fake_tidas = dir.join("fake-tidas");
+        fs::write(&fake_tidas, "").unwrap();
+        fake_env.insert(
+            "TIDAS_BIN".to_string(),
+            fake_tidas.to_string_lossy().into_owned(),
+        );
+        let proc_bytes = proc_with_flow.to_string();
+        let mut cur_val = std::io::Cursor::new(proc_bytes.as_bytes());
+        let mut ctx_val = DatasetCommandContext {
+            cwd: &dir,
+            env: &fake_env,
+            offline: false,
+            is_windows: false,
+            package_root: None,
+            emit_json_stdout: true,
+            stdin: &mut cur_val,
+            tidas_runner: &FailFlowRunner,
+            model_runner: &SystemModelEngineRunner,
+            http_transport: &fail_flow_http,
+        };
+        let fn_fail_res = run_dataset_command(
+            &s(&[
+                "process",
+                "validate",
+                "--checks",
+                "references",
+                "--input",
+                "-",
+                "--json",
+            ]),
+            &mut ctx_val,
+        );
+        assert_eq!(fn_fail_res.exit_code, 1);
+        assert!(
+            crate::tidas_exec::TidasRunner::run(&FailFlowRunner, "", &[], &dir, &fake_env).is_err()
+        );
+        assert!(
+            fn_fail_res
+                .stdout
+                .contains("PROCESS_FLOW_NAME_EVIDENCE_LOOKUP_FAILED"),
+            "fn_fail_res={}",
+            fn_fail_res.stdout
         );
 
         let _ = fs::remove_dir_all(&dir);

@@ -11,6 +11,8 @@ path = "rust/main.rs"
 
 [dependencies]
 flate2 = "1"
+getrandom = "0.4"
+icu_normalizer = "2.4"
 regex = "1"
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }

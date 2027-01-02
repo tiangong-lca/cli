@@ -1,5 +1,8 @@
+mod auth;
 mod classification;
 mod dataset_local;
+mod dataset_remote;
+mod doctor;
 mod elementary_directions;
 mod envelope;
 mod identity;
@@ -116,10 +119,10 @@ const RETIRED_DATASET_ACTIONS: &[&str] = &[
 ];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct DotEnvStatus {
-    loaded: bool,
-    path: PathBuf,
-    count: usize,
+pub(crate) struct DotEnvStatus {
+    pub(crate) loaded: bool,
+    pub(crate) path: PathBuf,
+    pub(crate) count: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1176,6 +1179,7 @@ fn execute_cli(
                     let mut stdin = std::io::stdin();
                     let runner = model_calc::SystemModelEngineRunner;
                     let tidas_runner = tidas_exec::SystemTidasRunner;
+                    let http_transport = supabase_http::UreqTransport;
                     let mut ctx = dataset_local::DatasetCommandContext {
                         cwd,
                         env: env_map,
@@ -1186,6 +1190,7 @@ fn execute_cli(
                         stdin: &mut stdin,
                         model_runner: &runner,
                         tidas_runner: &tidas_runner,
+                        http_transport: &http_transport,
                     };
                     return dataset_local::run_dataset_command(&argv[1..], &mut ctx);
                 }
@@ -1205,17 +1210,40 @@ fn execute_cli(
                 emit_json_stdout,
             );
         }
+        if first == "doctor" {
+            let package_root = envelope::detect_package_root();
+            let http_transport = supabase_http::UreqTransport;
+            let ctx = doctor::DoctorCommandContext {
+                cwd,
+                env: env_map,
+                dotenv: &dotenv,
+                offline,
+                package_root: package_root.as_deref(),
+                os: env::consts::OS,
+                arch: env::consts::ARCH,
+                http_transport: &http_transport,
+            };
+            return doctor::run_doctor_command(&argv[1..], &ctx);
+        }
+        if first == "auth" {
+            let package_root = envelope::detect_package_root();
+            let http_transport = supabase_http::UreqTransport;
+            let browser_opener = auth::SystemBrowserOpener;
+            let mut stderr_sink = std::io::stderr();
+            let mut ctx = auth::AuthCommandContext {
+                cwd,
+                env: env_map,
+                offline,
+                package_root: package_root.as_deref(),
+                http_transport: &http_transport,
+                browser_opener: &browser_opener,
+                stderr_sink: &mut stderr_sink,
+            };
+            return auth::run_auth_command(&argv[1..], &mut ctx);
+        }
         if matches!(
             first,
-            "auth"
-                | "report"
-                | "review"
-                | "runtime"
-                | "pcr"
-                | "study"
-                | "doctor"
-                | "release"
-                | "admin"
+            "report" | "review" | "runtime" | "pcr" | "study" | "release" | "admin"
         ) {
             return not_implemented(first, emit_json_stdout);
         }
@@ -1512,11 +1540,16 @@ mod tests {
         let val_help = execute_cli(&s(&["validation", "--help"]), &dir, &mut BTreeMap::new());
         assert_eq!(val_help.exit_code, 0);
 
+        let doctor_help = execute_cli(&s(&["doctor", "--help"]), &dir, &mut BTreeMap::new());
+        assert_eq!(doctor_help.exit_code, 0);
+        let auth_help = execute_cli(&s(&["auth", "--help"]), &dir, &mut BTreeMap::new());
+        assert_eq!(auth_help.exit_code, 0);
+
         for args in [
-            s(&["dataset", "process", "get"]),
+            s(&["dataset", "process", "create"]),
             s(&["dataset", "batch-apply"]),
             s(&["runtime", "describe"]),
-            s(&["--", "auth", "whoami"]),
+            s(&["--", "report", "render"]),
         ] {
             let res = execute_cli(&args, &dir, &mut BTreeMap::new());
             assert_eq!(res.exit_code, 2);
