@@ -866,21 +866,53 @@ fn is_pid_alive(pid: u32) -> bool {
     }
 }
 
-fn lock_host_from_vars(hostname: Option<&str>, computername: Option<&str>) -> String {
-    for cand in [hostname, computername].into_iter().flatten() {
-        let trimmed = cand.trim();
-        if !trimmed.is_empty() {
-            return trimmed.to_string();
-        }
+#[cfg(unix)]
+fn parse_hostname_bytes(buf: &[u8]) -> Option<String> {
+    let end = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    let text = std::str::from_utf8(&buf[..end]).ok()?.trim();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.to_string())
     }
-    "local".to_string()
 }
 
-fn current_lock_host() -> String {
-    lock_host_from_vars(
-        std::env::var("HOSTNAME").ok().as_deref(),
-        std::env::var("COMPUTERNAME").ok().as_deref(),
-    )
+fn current_lock_host() -> Option<String> {
+    #[cfg(unix)]
+    {
+        unsafe extern "C" {
+            fn gethostname(name: *mut core::ffi::c_char, len: usize) -> i32;
+        }
+        let mut buf = [0u8; 256];
+        // SAFETY: `gethostname` writes at most `buf.len()` bytes into `buf`.
+        let rc = unsafe { gethostname(buf.as_mut_ptr().cast(), buf.len()) };
+        (rc == 0).then(|| parse_hostname_bytes(&buf)).flatten()
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetComputerNameExW(name_type: u32, buffer: *mut u16, size: *mut u32) -> i32;
+        }
+        const COMPUTER_NAME_DNS_HOSTNAME: u32 = 1;
+        let mut buf = [0u16; 256];
+        let mut len = buf.len() as u32;
+        // SAFETY: `GetComputerNameExW` writes at most `len` UTF-16 code units into `buf`.
+        let ok =
+            unsafe { GetComputerNameExW(COMPUTER_NAME_DNS_HOSTNAME, buf.as_mut_ptr(), &mut len) };
+        if ok != 0 {
+            let text = String::from_utf16_lossy(&buf[..len as usize]);
+            let trimmed = text.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+        None
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        None
+    }
 }
 
 fn next_lock_token() -> String {
@@ -901,7 +933,10 @@ fn lock_meta_owner_token(raw: &str) -> Option<String> {
         .map(ToString::to_string)
 }
 
-fn is_stale_lock_meta(raw: &str, current_host: &str) -> bool {
+fn is_stale_lock_meta(raw: &str, current_host: Option<&str>) -> bool {
+    let Some(expected_host) = current_host.map(str::trim).filter(|s| !s.is_empty()) else {
+        return false;
+    };
     let Ok(val) = serde_json::from_str::<Value>(raw.trim()) else {
         return false;
     };
@@ -914,16 +949,15 @@ fn is_stale_lock_meta(raw: &str, current_host: &str) -> bool {
     if pid32 == 0 || is_pid_alive(pid32) {
         return false;
     }
-    if let Some(host) = val
+    let Some(host) = val
         .get("ownerHost")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        && host != current_host
-    {
+    else {
         return false;
-    }
-    true
+    };
+    host == expected_host
 }
 
 fn remove_owned_lock_file(path: &Path, own_token: &str) {
@@ -945,9 +979,10 @@ fn remove_lock_if_unchanged(lock_path: &Path, before_raw: &str) -> bool {
     }
 }
 
-fn try_remove_stale_lock(lock_path: &Path, current_host: &str) -> bool {
-    let Ok(before_raw) = fs::read_to_string(lock_path) else {
-        return !lock_path.exists();
+fn try_remove_stale_lock(lock_path: &Path, current_host: Option<&str>) -> bool {
+    let before_raw = match fs::read_to_string(lock_path) {
+        Ok(text) => text,
+        Err(err) => return err.kind() == std::io::ErrorKind::NotFound,
     };
     if !is_stale_lock_meta(&before_raw, current_host) {
         return false;
@@ -1034,7 +1069,7 @@ pub fn with_state_file_lock<T>(
                 return result;
             }
             Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                if try_remove_stale_lock(&lock_path, &owner_host) {
+                if try_remove_stale_lock(&lock_path, owner_host.as_deref()) {
                     continue;
                 }
                 if started.elapsed().as_millis() as u64 >= timeout_ms {
@@ -2473,7 +2508,12 @@ mod tests {
         let state_file = dir.join("nested").join("state.json");
         let lock_file = PathBuf::from(format!("{}.lock", state_file.display()));
         fs::create_dir_all(state_file.parent().unwrap()).unwrap();
-        fs::write(&lock_file, r#"{"ownerPid": 999999999}"#).unwrap();
+        let this_host = current_lock_host().unwrap();
+        fs::write(
+            &lock_file,
+            json!({"ownerPid": 999999999u64, "ownerHost": this_host}).to_string(),
+        )
+        .unwrap();
         let val = with_state_file_lock(&state_file, "test", 500, &mut || Ok(42)).unwrap();
         assert_eq!(val, 42);
         assert!(!lock_file.exists());
@@ -2515,24 +2555,46 @@ mod tests {
                 .code,
             "STATE_LOCK_TIMEOUT"
         );
-        // Lock host resolution, ownership verification, and serialized stale-lock reclamation.
-        assert_eq!(
-            lock_host_from_vars(Some(" host-a "), Some("host-b")),
-            "host-a"
-        );
-        assert_eq!(lock_host_from_vars(Some("  "), Some("host-b")), "host-b");
-        assert_eq!(lock_host_from_vars(None, None), "local");
-        assert!(!is_stale_lock_meta("not-json", "h"));
-        assert!(!is_stale_lock_meta(r#"{"reason":"x"}"#, "h"));
-        assert!(!is_stale_lock_meta(r#"{"ownerPid":999999999999}"#, "h"));
-        assert!(!is_stale_lock_meta(r#"{"ownerPid":0}"#, "h"));
+        // Lock host resolution, unresolved-host fail-closed, ownership verification, and serialized stale-lock reclamation.
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                parse_hostname_bytes(b" host-a \0extra").as_deref(),
+                Some("host-a")
+            );
+            assert_eq!(parse_hostname_bytes(b"   \0"), None);
+            assert_eq!(parse_hostname_bytes(&[0xff, 0x00]), None);
+            assert_eq!(parse_hostname_bytes(b"no-nul").as_deref(), Some("no-nul"));
+        }
+        assert!(!is_stale_lock_meta(
+            r#"{"ownerPid":999999999,"ownerHost":null}"#,
+            None
+        ));
+        assert!(!is_stale_lock_meta(
+            r#"{"ownerPid":999999999,"ownerHost":"local-host"}"#,
+            None
+        ));
+        assert!(!is_stale_lock_meta(
+            r#"{"ownerPid":999999999}"#,
+            Some("local-host")
+        ));
+        assert!(!is_stale_lock_meta("not-json", Some("h")));
+        assert!(!is_stale_lock_meta(r#"{"reason":"x"}"#, Some("h")));
+        assert!(!is_stale_lock_meta(
+            r#"{"ownerPid":999999999999,"ownerHost":"h"}"#,
+            Some("h")
+        ));
+        assert!(!is_stale_lock_meta(
+            r#"{"ownerPid":0,"ownerHost":"h"}"#,
+            Some("h")
+        ));
         assert!(!is_stale_lock_meta(
             r#"{"ownerPid":999999999,"ownerHost":"other-host"}"#,
-            "local-host"
+            Some("local-host")
         ));
         assert!(is_stale_lock_meta(
             r#"{"ownerPid":999999999,"ownerHost":"local-host"}"#,
-            "local-host"
+            Some("local-host")
         ));
         let owned_lock = dir.join("owned.lock");
         assert_eq!(lock_meta_owner_token("not-json"), None);
@@ -2543,33 +2605,50 @@ mod tests {
         assert!(remove_lock_if_unchanged(&dir.join("missing.lock"), "x"));
         assert!(try_remove_stale_lock(
             &dir.join("missing.lock"),
-            "local-host"
+            Some("local-host")
         ));
-        // Stale reclaim with existing live .reclaim lock and stale .reclaim lock
+        // Stale reclaim with existing live .reclaim lock and stale .reclaim lock (same host only)
         let stale_rec_lock = dir.join("rec-contend.lock");
         let stale_rec_file = PathBuf::from(format!("{}.reclaim", stale_rec_lock.display()));
-        fs::write(&stale_rec_lock, r#"{"ownerPid":999999999}"#).unwrap();
         fs::write(
-            &stale_rec_file,
-            format!(r#"{{"ownerPid":{}}}"#, std::process::id()),
+            &stale_rec_lock,
+            r#"{"ownerPid":999999999,"ownerHost":"local-host"}"#,
         )
         .unwrap();
-        assert!(!try_remove_stale_lock(&stale_rec_lock, "local-host"));
-        fs::write(&stale_rec_file, r#"{"ownerPid":999999999}"#).unwrap();
-        assert!(!try_remove_stale_lock(&stale_rec_lock, "local-host"));
+        // Unresolved local host refuses stale lock reclamation
+        assert!(!try_remove_stale_lock(&stale_rec_lock, None));
+        assert!(stale_rec_lock.exists());
+        fs::write(
+            &stale_rec_file,
+            format!(
+                r#"{{"ownerPid":{},"ownerHost":"local-host"}}"#,
+                std::process::id()
+            ),
+        )
+        .unwrap();
+        assert!(!try_remove_stale_lock(&stale_rec_lock, Some("local-host")));
+        fs::write(
+            &stale_rec_file,
+            r#"{"ownerPid":999999999,"ownerHost":"local-host"}"#,
+        )
+        .unwrap();
+        assert!(!try_remove_stale_lock(&stale_rec_lock, Some("local-host")));
         assert!(!stale_rec_file.exists());
-        assert!(try_remove_stale_lock(&stale_rec_lock, "local-host"));
+        assert!(try_remove_stale_lock(&stale_rec_lock, Some("local-host")));
         assert!(!stale_rec_lock.exists());
-        // Non-AlreadyExists error opening .reclaim (reclaim path in invalid dir / existing dir as reclaim? On Unix dir gives AlreadyExists; test invalid path via null byte in lock_path? No: create stale lock, then lock_path with missing parent won't read; test directory cannot open for write -> IsADirectory != AlreadyExists? On Unix create_new(true) on dir returns AlreadyExists. Instead test read-only dir on Unix or non-existent reclaim parent; wait: on Unix/Windows, a lock_path inside a read-only dir? Easier: remove_file after read isn't needed — wait let's check if Err(_) in try_remove_stale_lock is needed or if Err(_) => false is covered by #[cfg(unix)] chmod 0o500!)
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let ro_dir = dir.join("ro-lock-dir");
             fs::create_dir_all(&ro_dir).unwrap();
             let ro_lock = ro_dir.join("s.lock");
-            fs::write(&ro_lock, r#"{"ownerPid":999999999}"#).unwrap();
+            fs::write(
+                &ro_lock,
+                r#"{"ownerPid":999999999,"ownerHost":"local-host"}"#,
+            )
+            .unwrap();
             fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o500)).unwrap();
-            assert!(!try_remove_stale_lock(&ro_lock, "local-host"));
+            assert!(!try_remove_stale_lock(&ro_lock, Some("local-host")));
             fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o700)).unwrap();
         }
         let _ = fs::remove_file(&owned_lock);
@@ -3495,65 +3574,6 @@ mod tests {
                 .get("httpStatus")
                 .is_none()
         );
-
-        // Lock host resolution, ownership verification, and serialized stale-lock reclamation.
-        assert_eq!(
-            lock_host_from_vars(Some(" host-a "), Some("host-b")),
-            "host-a"
-        );
-        assert_eq!(lock_host_from_vars(Some("  "), Some("host-b")), "host-b");
-        assert_eq!(lock_host_from_vars(None, None), "local");
-        assert!(!is_stale_lock_meta("not-json", "h"));
-        assert!(!is_stale_lock_meta(r#"{"reason":"x"}"#, "h"));
-        assert!(!is_stale_lock_meta(r#"{"ownerPid":999999999999}"#, "h"));
-        assert!(!is_stale_lock_meta(r#"{"ownerPid":0}"#, "h"));
-        assert!(!is_stale_lock_meta(
-            r#"{"ownerPid":999999999,"ownerHost":"other-host"}"#,
-            "local-host"
-        ));
-        assert!(is_stale_lock_meta(
-            r#"{"ownerPid":999999999,"ownerHost":"local-host"}"#,
-            "local-host"
-        ));
-        let owned_lock = dir.join("owned.lock");
-        assert_eq!(lock_meta_owner_token("not-json"), None);
-        fs::write(&owned_lock, r#"{"ownerToken":"tok-other"}"#).unwrap();
-        remove_owned_lock_file(&owned_lock, "tok-mine");
-        assert!(owned_lock.exists());
-        assert!(!remove_lock_if_unchanged(&owned_lock, "different"));
-        assert!(remove_lock_if_unchanged(&dir.join("missing.lock"), "x"));
-        assert!(try_remove_stale_lock(
-            &dir.join("missing.lock"),
-            "local-host"
-        ));
-        // Stale reclaim with existing live .reclaim lock and stale .reclaim lock
-        let stale_rec_lock = dir.join("rec-contend.lock");
-        let stale_rec_file = PathBuf::from(format!("{}.reclaim", stale_rec_lock.display()));
-        fs::write(&stale_rec_lock, r#"{"ownerPid":999999999}"#).unwrap();
-        fs::write(
-            &stale_rec_file,
-            format!(r#"{{"ownerPid":{}}}"#, std::process::id()),
-        )
-        .unwrap();
-        assert!(!try_remove_stale_lock(&stale_rec_lock, "local-host"));
-        fs::write(&stale_rec_file, r#"{"ownerPid":999999999}"#).unwrap();
-        assert!(!try_remove_stale_lock(&stale_rec_lock, "local-host"));
-        assert!(!stale_rec_file.exists());
-        assert!(try_remove_stale_lock(&stale_rec_lock, "local-host"));
-        assert!(!stale_rec_lock.exists());
-        // Non-AlreadyExists error opening .reclaim (reclaim path in invalid dir / existing dir as reclaim? On Unix dir gives AlreadyExists; test invalid path via null byte in lock_path? No: create stale lock, then lock_path with missing parent won't read; test directory cannot open for write -> IsADirectory != AlreadyExists? On Unix create_new(true) on dir returns AlreadyExists. Instead test read-only dir on Unix or non-existent reclaim parent; wait: on Unix/Windows, a lock_path inside a read-only dir? Easier: remove_file after read isn't needed — wait let's check if Err(_) in try_remove_stale_lock is needed or if Err(_) => false is covered by #[cfg(unix)] chmod 0o500!)
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let ro_dir = dir.join("ro-lock-dir");
-            fs::create_dir_all(&ro_dir).unwrap();
-            let ro_lock = ro_dir.join("s.lock");
-            fs::write(&ro_lock, r#"{"ownerPid":999999999}"#).unwrap();
-            fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o500)).unwrap();
-            assert!(!try_remove_stale_lock(&ro_lock, "local-host"));
-            fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        let _ = fs::remove_file(&owned_lock);
 
         let _ = fs::remove_dir_all(&dir);
     }

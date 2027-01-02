@@ -323,16 +323,17 @@ fn append_private_fsync_json_line(path: &Path, value: &Value) -> Result<(), AppE
 }
 
 fn read_json_lines_if_present(path: &Path) -> Result<Vec<Value>, AppError> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let raw = fs::read_to_string(path).map_err(|e| {
-        AppError::cli(
-            "DATASET_MAINTENANCE_ARTIFACT_INVALID",
-            format!("Could not read maintenance JSONL: {e}"),
-            1,
-        )
-    })?;
+    let raw = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => {
+            return Err(AppError::cli(
+                "DATASET_MAINTENANCE_ARTIFACT_INVALID",
+                format!("Could not read maintenance JSONL: {e}"),
+                1,
+            ));
+        }
+    };
     let mut out = Vec::new();
     for (idx, line) in raw
         .lines()
@@ -12864,6 +12865,49 @@ mod tests {
                 &tidas
             )
             .is_err()
+        );
+        // Indeterminate execution-log read error (directory / unreadable file) must also fail closed without dispatching delete!
+        fs::remove_file(bad_seq_el_dir.join("apply-execution-log.jsonl")).unwrap();
+        fs::create_dir_all(bad_seq_el_dir.join("apply-execution-log.jsonl")).unwrap();
+        let seq_guard_urls = Arc::new(Mutex::new(Vec::<String>::new()));
+        let seq_guard_urls_c = seq_guard_urls.clone();
+        let seq_guard_http = FnHttp(Box::new(move |_, url, _, _| {
+            seq_guard_urls_c.lock().unwrap().push(url.to_string());
+            json_resp(
+                200,
+                json!({"id": UID, "role": "authenticated", "email": EMAIL}),
+                None,
+            )
+        }));
+        assert_eq!(
+            run_maintenance_apply(
+                bad_seq_el_dir
+                    .join("maintenance-plan.json")
+                    .to_str()
+                    .unwrap(),
+                &bad_seq_el_sha,
+                EMAIL,
+                None,
+                None,
+                None,
+                None,
+                NOW_MS,
+                &dir,
+                &env,
+                false,
+                &seq_guard_http,
+                &tidas
+            )
+            .unwrap_err()
+            .code,
+            "DATASET_MAINTENANCE_ARTIFACT_INVALID"
+        );
+        assert!(
+            !seq_guard_urls
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|u| u.contains("cmd_dataset_delete"))
         );
 
         // 7. P1 #5: mandatory artifact write failures propagate in clear-account (before deletes + trailing reports), apply (3 paths), and verify (2 paths)
