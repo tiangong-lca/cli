@@ -20,7 +20,6 @@ pub struct DatasetCommandContext<'a> {
     pub offline: bool,
     pub is_windows: bool,
     pub package_root: Option<&'a Path>,
-    pub emit_json_stdout: bool,
     pub stdin: &'a mut dyn Read,
     pub model_runner: &'a dyn crate::model_calc::ModelEngineRunner,
     pub tidas_runner: &'a dyn crate::tidas_exec::TidasRunner,
@@ -1933,11 +1932,28 @@ pub fn run_dataset_command(args: &[String], ctx: &mut DatasetCommandContext<'_>)
                 &mut local,
             )?;
             (local, art, Some(input_path))
+        } else if act == "build-resulting-process" {
+            let input_path = require_text(parsed.singles.get("input"), "--input")?;
+            let req_val = read_command_input_from(ctx.cwd, &input_path, ctx.stdin)?;
+            let req_obj = req_val.as_object().unwrap();
+            let art = crate::model_result::apply_dataset_model_build_resulting_process_action(
+                req_obj,
+                &input_path,
+                ctx,
+                &mut local,
+            )?;
+            (local, art, Some(input_path))
         } else {
-            return Ok(crate::not_implemented(
-                &format!("dataset {dataset_type} {act}"),
-                ctx.emit_json_stdout,
-            ));
+            let input_path = require_text(parsed.singles.get("input"), "--input")?;
+            let req_val = read_command_input_from(ctx.cwd, &input_path, ctx.stdin)?;
+            let req_obj = req_val.as_object().unwrap();
+            let art = crate::model_result::apply_dataset_model_result_group_action(
+                req_obj,
+                &input_path,
+                ctx,
+                &mut local,
+            )?;
+            (local, art, Some(input_path))
         };
 
         if let Some(out_file) = parsed.singles.get("output")
@@ -2051,6 +2067,7 @@ pub fn run_dataset_command(args: &[String], ctx: &mut DatasetCommandContext<'_>)
                         | "translations extract"
                         | "translations apply"
                         | "graph"
+                        | "build-resulting-process"
                         | "upload-attachments"
                 ) {
                     value.data = artifact_summary(&value.data);
@@ -2122,6 +2139,7 @@ pub fn run_dataset_command(args: &[String], ctx: &mut DatasetCommandContext<'_>)
                 | "translations extract"
                 | "translations apply"
                 | "graph"
+                | "build-resulting-process"
                 | "upload-attachments"
                 | "identity-verdict"
         ) {
@@ -2286,7 +2304,6 @@ mod tests {
             offline: false,
             is_windows: false,
             package_root: Some(dir),
-            emit_json_stdout: args.contains(&"--json"),
             stdin: &mut cursor,
             model_runner: &runner,
             tidas_runner: &tidas_runner,
@@ -3224,7 +3241,6 @@ mod tests {
                 offline: false,
                 is_windows: false,
                 package_root: Some(&dir),
-                emit_json_stdout: args.contains(&"--json"),
                 stdin: &mut cursor,
                 model_runner: &mrunner,
                 tidas_runner: &trunner,
@@ -3714,7 +3730,6 @@ mod tests {
                     offline: false,
                     is_windows: false,
                     package_root: None,
-                    emit_json_stdout: args.contains(&"--json"),
                     stdin: &mut cur,
                     tidas_runner: &crate::tidas_exec::SystemTidasRunner,
                     model_runner: &SystemModelEngineRunner,
@@ -4310,7 +4325,6 @@ mod tests {
             offline: false,
             is_windows: false,
             package_root: None,
-            emit_json_stdout: true,
             stdin: &mut cur_val,
             tidas_runner: &FailFlowRunner,
             model_runner: &SystemModelEngineRunner,
@@ -4469,7 +4483,6 @@ mod tests {
             offline: false,
             is_windows: false,
             package_root: None,
-            emit_json_stdout: true,
             stdin: &mut c1,
             tidas_runner: &WriteOkRunner,
             model_runner: &SystemModelEngineRunner,
@@ -4503,7 +4516,6 @@ mod tests {
             offline: false,
             is_windows: false,
             package_root: None,
-            emit_json_stdout: true,
             stdin: &mut c2,
             tidas_runner: &WriteOkRunner,
             model_runner: &SystemModelEngineRunner,
@@ -4562,7 +4574,6 @@ mod tests {
             offline: false,
             is_windows: false,
             package_root: None,
-            emit_json_stdout: true,
             stdin: &mut c3,
             tidas_runner: &WriteOkRunner,
             model_runner: &SystemModelEngineRunner,
@@ -4611,7 +4622,6 @@ mod tests {
             offline: false,
             is_windows: false,
             package_root: None,
-            emit_json_stdout: true,
             stdin: &mut c4,
             tidas_runner: &WriteOkRunner,
             model_runner: &SystemModelEngineRunner,
@@ -4660,7 +4670,6 @@ mod tests {
             offline: false,
             is_windows: false,
             package_root: None,
-            emit_json_stdout: true,
             stdin: &mut c5,
             tidas_runner: &WriteOkRunner,
             model_runner: &SystemModelEngineRunner,
@@ -4697,7 +4706,6 @@ mod tests {
                 offline: false,
                 is_windows: false,
                 package_root: None,
-                emit_json_stdout: true,
                 stdin: &mut c,
                 tidas_runner: &WriteOkRunner,
                 model_runner: &SystemModelEngineRunner,
@@ -4712,7 +4720,6 @@ mod tests {
             offline: false,
             is_windows: false,
             package_root: None,
-            emit_json_stdout: true,
             stdin: &mut c_up_bad,
             tidas_runner: &WriteOkRunner,
             model_runner: &SystemModelEngineRunner,
@@ -4767,7 +4774,6 @@ mod tests {
             offline: false,
             is_windows: false,
             package_root: None,
-            emit_json_stdout: true,
             stdin: &mut c_pf,
             tidas_runner: &WriteOkRunner,
             model_runner: &SystemModelEngineRunner,
@@ -4784,6 +4790,36 @@ mod tests {
         assert!(
             crate::tidas_exec::TidasRunner::run(&WriteOkRunner, "", &[], &dir, &write_env).is_err()
         );
+        for action in ["build-resulting-process", "result-group"] {
+            assert_eq!(
+                run_dataset_command(&s(&["model", action, "--json"]), &mut ctx_pf).exit_code,
+                2
+            );
+            assert_eq!(
+                run_dataset_command(
+                    &s(&["model", action, "--input", "missing-file.json", "--json"]),
+                    &mut ctx_pf
+                )
+                .exit_code,
+                2
+            );
+            let bad_in = dir.join(format!("bad-{action}.json"));
+            fs::write(&bad_in, "{}").unwrap();
+            assert_eq!(
+                run_dataset_command(
+                    &s(&[
+                        "model",
+                        action,
+                        "--input",
+                        bad_in.to_str().unwrap(),
+                        "--json"
+                    ]),
+                    &mut ctx_pf
+                )
+                .exit_code,
+                2
+            );
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

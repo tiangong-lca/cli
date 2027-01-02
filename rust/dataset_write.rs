@@ -698,6 +698,31 @@ pub fn build_lifecyclemodel_bundle_plan(
     Ok(Value::Object(plan))
 }
 
+pub fn build_lifecyclemodel_result_group_plan(
+    id: &str,
+    version: &str,
+    mode: &str,
+    payload: &Value,
+    explicit_json_tg: &Map<String, Value>,
+    process_mutations: Vec<Value>,
+    rule_verification: bool,
+) -> Result<Value, AppError> {
+    let derived = derive_lifecyclemodel_json_tg(payload);
+    validate_generated_members(Some(explicit_json_tg), payload)?;
+    let merged_tg = merge_lifecyclemodel_json_tg(Some(explicit_json_tg), derived);
+    Ok(json!({
+        "mode": mode,
+        "modelId": id,
+        "version": version,
+        "parent": {
+            "jsonOrdered": payload,
+            "jsonTg": merged_tg,
+            "ruleVerification": rule_verification,
+        },
+        "processMutations": process_mutations,
+    }))
+}
+
 // =========================================================================
 // 4. Low-level dataset write transport calls & secret redaction
 // =========================================================================
@@ -9463,6 +9488,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(num_res.status, "completed");
+
+        // Cover build_lifecyclemodel_result_group_plan error arm when explicit json_tg disagrees with mutations
+        assert!(
+            build_lifecyclemodel_result_group_plan(
+                "11111111-1111-4111-8111-111111111111",
+                "01.00.000",
+                "create",
+                &json!({"lifeCycleModelDataSet": {}}),
+                json!({"submodels": "not-an-array"}).as_object().unwrap(),
+                vec![],
+                false,
+            )
+            .is_err()
+        );
 
         //  - call now_fn and bd_ok so test closures aren't unused
         assert!(!now_fn().is_empty());

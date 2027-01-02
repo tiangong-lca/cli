@@ -10,6 +10,7 @@ mod identity;
 mod library;
 mod maintenance;
 mod model_calc;
+mod model_result;
 mod pcr;
 mod release;
 mod report;
@@ -1206,7 +1207,6 @@ fn execute_cli(
                         offline,
                         is_windows: cfg!(windows),
                         package_root: package_root.as_deref(),
-                        emit_json_stdout,
                         stdin: &mut stdin,
                         model_runner: &runner,
                         tidas_runner: &tidas_runner,
@@ -1662,6 +1662,12 @@ mod tests {
             &mut BTreeMap::new(),
         );
         assert_eq!(maint_help.exit_code, 0);
+        let model_help = execute_cli(
+            &s(&["dataset", "model", "--help"]),
+            &dir,
+            &mut BTreeMap::new(),
+        );
+        assert_eq!(model_help.exit_code, 0);
         let report_help = execute_cli(&s(&["report", "--help"]), &dir, &mut BTreeMap::new());
         assert_eq!(report_help.exit_code, 0);
         let release_help = execute_cli(&s(&["release", "--help"]), &dir, &mut BTreeMap::new());
@@ -1669,11 +1675,7 @@ mod tests {
         let pcr_help = execute_cli(&s(&["pcr", "--help"]), &dir, &mut BTreeMap::new());
         assert_eq!(pcr_help.exit_code, 0);
 
-        for args in [
-            s(&["dataset", "model", "build-resulting-process"]),
-            s(&["runtime", "describe"]),
-            s(&["--", "study", "list"]),
-        ] {
+        for args in [s(&["runtime", "describe"]), s(&["--", "study", "list"])] {
             let res = execute_cli(&args, &dir, &mut BTreeMap::new());
             assert_eq!(res.exit_code, 2);
             assert!(res.stderr.contains("RUST_COMMAND_NOT_IMPLEMENTED"));

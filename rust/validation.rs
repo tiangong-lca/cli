@@ -6397,6 +6397,224 @@ fn run_validation_command_with(
     }
 }
 
+pub fn analyze_process_semantics_for_result(
+    payload: &Map<String, Value>,
+    flow_docs: &[Value],
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+    runner: &dyn TidasRunner,
+) -> Result<Value, AppError> {
+    let ref_schema_ok = prevalidate_reference_documents(flow_docs, cwd, env, runner)?;
+    let (valid_flow_ev, flow_ctx_issues) = prepare_flow_evidence(flow_docs, &ref_schema_ok);
+    let raw_sem = run_document_analysis(
+        &json!({
+            "operation": "process_semantics",
+            "document": Value::Object(payload.clone()),
+            "flowDocuments": valid_flow_ev,
+        }),
+        cwd,
+        env,
+        runner,
+        None,
+    )?["result"]
+        .clone();
+    let sem_ctx = ParsedSemanticContext {
+        invalid_bindings: Vec::new(),
+        candidate_sha256: None,
+        allocation_transformation: None,
+        flow_documents: flow_docs.to_vec(),
+    };
+    let (_, _, sem_json) = finalize_allocation_semantics(
+        payload,
+        &sem_ctx,
+        &raw_sem,
+        &valid_flow_ev,
+        &flow_ctx_issues,
+    );
+    Ok(sem_json)
+}
+
+pub fn populate_generated_process_flow_names_for_result(
+    payload: &mut Value,
+    flow_docs: &[Value],
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+    runner: &dyn TidasRunner,
+) -> Result<(), AppError> {
+    let raw = run_document_analysis(
+        &json!({
+            "operation": "process_flow_references",
+            "document": payload.clone(),
+            "flowDocuments": flow_docs,
+        }),
+        cwd,
+        env,
+        runner,
+        None,
+    )?["result"]
+        .clone();
+    if let Some(cov) = raw.get("coverage").and_then(Value::as_array) {
+        for entry in cov {
+            let Some(expected) = entry.get("expectedDescription").filter(|v| !v.is_null()) else {
+                continue;
+            };
+            let Some(segments) = entry.get("path").and_then(Value::as_array) else {
+                continue;
+            };
+            let mut cursor: Option<&mut Value> = Some(payload);
+            for seg in segments {
+                cursor = match (cursor, seg) {
+                    (Some(Value::Object(obj)), Value::String(k)) => obj.get_mut(k),
+                    (Some(Value::Array(arr)), Value::Number(n)) => {
+                        n.as_u64().and_then(|idx| arr.get_mut(idx as usize))
+                    }
+                    _ => None,
+                };
+            }
+            if let Some(Value::Object(ref_obj)) = cursor {
+                ref_obj.insert("common:shortDescription".to_string(), expected.clone());
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn validate_process_payload_for_result(
+    payload: &Map<String, Value>,
+    semantic_context_raw: Option<&Value>,
+    flow_name_docs: &[Value],
+    cwd: &Path,
+    env: &BTreeMap<String, String>,
+    runner: &dyn TidasRunner,
+) -> Result<Value, AppError> {
+    let mut wrapper = Map::new();
+    if let Some(sc) = semantic_context_raw {
+        wrapper.insert("semantic_context".to_string(), sc.clone());
+    }
+    let sem_ctx = semantic_context_from_input(&wrapper);
+    let sc_obj = semantic_context_raw.and_then(Value::as_object);
+    let allow_unknown_annual = sc_obj
+        .and_then(|o| o.get("allow_unknown_annual"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let ref_docs: Vec<Value> = sc_obj
+        .and_then(|o| o.get("reference_documents"))
+        .and_then(Value::as_array)
+        .map(|a| a.iter().filter(|v| v.is_object()).cloned().collect())
+        .unwrap_or_default();
+    let all_docs = distinct_reference_documents(
+        &[ref_docs.as_slice(), sem_ctx.flow_documents.as_slice()].concat(),
+    );
+    let ref_schema_ok = prevalidate_reference_documents(&all_docs, cwd, env, runner)?;
+    let (valid_flow_ev, flow_ctx_issues) =
+        prepare_flow_evidence(&sem_ctx.flow_documents, &ref_schema_ok);
+    let canonical_val = Value::Object(payload.clone());
+    let bundle_req = json!({
+        "operation": "validate_document_bundle",
+        "items": [{
+            "category": "processes",
+            "document": canonical_val,
+            "runProcessSemantics": true,
+            "runProcessFlowReferences": false,
+        }],
+        "flowDocuments": if flow_ctx_issues.is_empty() { sem_ctx.flow_documents.clone() } else { valid_flow_ev.clone() },
+        "referenceDocuments": ref_docs,
+    });
+    let bundle_analysis = run_document_analysis(&bundle_req, cwd, env, runner, None)?;
+    let entry = &bundle_analysis["results"][0];
+    let schema_ok = entry["schema"]["ok"].as_bool().unwrap_or(false);
+    let raw_schema_issues = entry["schema"]["issues"]
+        .as_array()
+        .map_or(&[][..], Vec::as_slice);
+    let (sem_status, sem_issues, sem_json) = finalize_allocation_semantics(
+        payload,
+        &sem_ctx,
+        &entry["processSemantics"],
+        &valid_flow_ev,
+        &flow_ctx_issues,
+    );
+    let raw_flow_refs = run_document_analysis(
+        &json!({
+            "operation": "process_flow_references",
+            "document": canonical_val,
+            "flowDocuments": flow_name_docs,
+        }),
+        cwd,
+        env,
+        runner,
+        None,
+    )?["result"]
+        .clone();
+    let (fn_status, _fn_issues, fn_json) =
+        finalize_flow_reference_names(payload, &raw_flow_refs, flow_name_docs);
+    let annual =
+        analyze_process_annual_volume(payload, &ref_docs, &ref_schema_ok, allow_unknown_annual);
+    let mut required_issues: Vec<ValidationIssueItem> =
+        collect_process_required_field_issues(payload, allow_unknown_annual)
+            .into_iter()
+            .filter(|issue| {
+                !(issue.code == "annual_supply_or_production_volume_not_annualized"
+                    && annual.status == "passed")
+                    && !annual
+                        .issues
+                        .iter()
+                        .any(|a| a.code == issue.code && a.path == issue.path)
+            })
+            .collect();
+    required_issues.extend(annual.issues.iter().cloned());
+    let placeholder_issues = collect_process_placeholder_issues(payload);
+    let layers = build_dataset_validation_layers(
+        payload,
+        schema_ok,
+        raw_schema_issues,
+        &required_issues,
+        &placeholder_issues,
+    );
+    let ok = sem_status == "passed"
+        && fn_status != "failed"
+        && schema_ok
+        && required_issues.is_empty()
+        && placeholder_issues.is_empty();
+    let mut out = Map::new();
+    out.insert("ok".to_string(), json!(ok));
+    out.insert("validator".to_string(), json!(PROCESS_SCHEMA_VALIDATOR));
+    if ok {
+        out.insert("issue_count".to_string(), json!(0));
+        out.insert("issues".to_string(), json!([]));
+    } else {
+        let mut issues: Vec<Value> = sem_issues
+            .iter()
+            .map(ValidationIssueItem::to_json)
+            .collect();
+        if fn_status == "failed" {
+            issues.extend(fn_json["issues"].as_array().unwrap().iter().cloned());
+        }
+        issues.extend(
+            layers
+                .schema_issues
+                .iter()
+                .map(ValidationIssueItem::to_json),
+        );
+        issues.extend(required_issues.iter().map(ValidationIssueItem::to_json));
+        issues.extend(placeholder_issues.iter().map(ValidationIssueItem::to_json));
+        out.insert("issue_count".to_string(), json!(issues.len()));
+        out.insert("issues".to_string(), Value::Array(issues));
+    }
+    out.insert("payload_sha256".to_string(), json!(layers.payload_sha256));
+    out.insert("validation_layers".to_string(), layers.json);
+    if annual.status == "accepted_unknown" {
+        out.insert("rule_verification".to_string(), json!(false));
+        out.insert(
+            "annual_volume_policy".to_string(),
+            json!(PROCESS_UNKNOWN_ANNUAL_POLICY),
+        );
+    }
+    out.insert("allocation_semantics".to_string(), sem_json);
+    out.insert("flow_reference_names".to_string(), fn_json);
+    out.insert("annual_volume".to_string(), annual.json);
+    Ok(Value::Object(out))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -7516,7 +7734,6 @@ mod tests {
             )["triage"]["findingCount"],
             json!(0)
         );
-
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -11193,6 +11410,191 @@ mod tests {
                 )),
             )
             .is_err()
+        );
+
+        // 5. Cover analyze_process_semantics_for_result, populate_generated_process_flow_names_for_result,
+        //    and validate_process_payload_for_result (including error propagation, unknown annual, failed flow names).
+        let mk_err_runner = |prefix: Vec<Value>| QueueRunner {
+            queue: RefCell::new(
+                prefix
+                    .into_iter()
+                    .map(|v| Ok(wrap_analysis(v)))
+                    .chain(std::iter::once(Err(AppError::cli("TIDAS_ERR", "boom", 1))))
+                    .collect(),
+            ),
+        };
+        let flow_doc_min = json!({
+            "flowDataSet": {
+                "flowInformation": { "dataSetInformation": { "common:UUID": "44444444-4444-4444-8444-444444444444" } },
+                "administrativeInformation": { "publicationAndOwnership": { "common:dataSetVersion": "01.00.000" } }
+            }
+        });
+        assert!(
+            analyze_process_semantics_for_result(
+                proc_simple.as_object().unwrap(),
+                std::slice::from_ref(&flow_doc_min),
+                &dir,
+                &online_env,
+                &mk_err_runner(vec![]),
+            )
+            .is_err()
+        );
+        let ok_schema_res = json!({ "protocol": DOCUMENT_ANALYSIS_PROTOCOL, "operation": "validate_schema", "results": [{ "ok": true, "issues": [] }] });
+        assert!(
+            analyze_process_semantics_for_result(
+                proc_simple.as_object().unwrap(),
+                std::slice::from_ref(&flow_doc_min),
+                &dir,
+                &online_env,
+                &mk_err_runner(vec![ok_schema_res.clone()]),
+            )
+            .is_err()
+        );
+        let mut pop_doc = proc_simple.clone();
+        assert!(
+            populate_generated_process_flow_names_for_result(
+                &mut pop_doc,
+                &[],
+                &dir,
+                &online_env,
+                &mk_err_runner(vec![]),
+            )
+            .is_err()
+        );
+        let pop_cov = json!({
+            "protocol": DOCUMENT_ANALYSIS_PROTOCOL,
+            "operation": "process_flow_references",
+            "result": {
+                "coverage": [
+                    { "expectedDescription": null, "path": ["processDataSet"] },
+                    { "expectedDescription": [], "path": "not-an-array" },
+                    { "expectedDescription": [], "path": [true] }
+                ]
+            }
+        });
+        let pop_empty = json!({
+            "protocol": DOCUMENT_ANALYSIS_PROTOCOL,
+            "operation": "process_flow_references",
+            "result": {}
+        });
+        populate_generated_process_flow_names_for_result(
+            &mut pop_doc,
+            &[],
+            &dir,
+            &online_env,
+            &QueueRunner::new(vec![pop_cov]),
+        )
+        .unwrap();
+        populate_generated_process_flow_names_for_result(
+            &mut pop_doc,
+            &[],
+            &dir,
+            &online_env,
+            &QueueRunner::new(vec![pop_empty]),
+        )
+        .unwrap();
+
+        let sc_ref = json!({
+            "allow_unknown_annual": true,
+            "reference_documents": [flow_doc_min.clone()]
+        });
+        assert!(
+            validate_process_payload_for_result(
+                annual_proc.as_object().unwrap(),
+                Some(&sc_ref),
+                &[],
+                &dir,
+                &online_env,
+                &mk_err_runner(vec![]),
+            )
+            .is_err()
+        );
+        assert!(
+            validate_process_payload_for_result(
+                annual_proc.as_object().unwrap(),
+                Some(&sc_ref),
+                &[],
+                &dir,
+                &online_env,
+                &mk_err_runner(vec![ok_schema_res.clone()]),
+            )
+            .is_err()
+        );
+        let bundle_ok = json!({
+            "protocol": DOCUMENT_ANALYSIS_PROTOCOL,
+            "operation": "validate_document_bundle",
+            "results": [{
+                "schema": { "ok": true, "issues": [] },
+                "processSemantics": { "complete": true, "valid": true, "validationIssues": [], "coverage": [] }
+            }]
+        });
+        assert!(
+            validate_process_payload_for_result(
+                annual_proc.as_object().unwrap(),
+                Some(&sc_ref),
+                &[],
+                &dir,
+                &online_env,
+                &mk_err_runner(vec![ok_schema_res.clone(), bundle_ok.clone()]),
+            )
+            .is_err()
+        );
+        let flow_ref_fail = json!({
+            "protocol": DOCUMENT_ANALYSIS_PROTOCOL,
+            "operation": "process_flow_references",
+            "result": {
+                "complete": true,
+                "coverage": [{"status": "invalid"}],
+                "validationIssues": [{
+                    "code": "flow_reference_name_mismatch",
+                    "severity": "error",
+                    "path": "processDataSet.exchanges.exchange.0.referenceToFlowDataSet",
+                    "message": "mismatch"
+                }]
+            }
+        });
+        let mut missing_marker_proc = annual_proc.clone();
+        missing_marker_proc["processDataSet"]["modellingAndValidation"]["dataSourcesTreatmentAndRepresentativeness"]
+            ["annualSupplyOrProductionVolume"] = json!([
+            { "@xml:lang": "en", "#text": "9999 missing-data-sentinel/year" },
+            { "@xml:lang": "zh", "#text": "volume unavailable" }
+        ]);
+        let sc_strict = json!({
+            "allow_unknown_annual": false,
+            "reference_documents": [flow_doc_min]
+        });
+        let v_annual = validate_process_payload_for_result(
+            missing_marker_proc.as_object().unwrap(),
+            Some(&sc_strict),
+            &[],
+            &dir,
+            &online_env,
+            &QueueRunner::new(vec![
+                ok_schema_res.clone(),
+                bundle_ok.clone(),
+                flow_ref_fail.clone(),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(v_annual["ok"], false);
+        assert_eq!(v_annual["flow_reference_names"]["status"], "failed");
+        let mut unknown_proc = annual_proc.clone();
+        unknown_proc["processDataSet"]["modellingAndValidation"]["dataSourcesTreatmentAndRepresentativeness"]
+            ["annualSupplyOrProductionVolume"] = json!([]);
+        let v_unknown = validate_process_payload_for_result(
+            unknown_proc.as_object().unwrap(),
+            Some(&sc_ref),
+            &[],
+            &dir,
+            &online_env,
+            &QueueRunner::new(vec![ok_schema_res, bundle_ok, flow_ref_fail]),
+        )
+        .unwrap();
+        assert_eq!(v_unknown["ok"], false);
+        assert_eq!(v_unknown["rule_verification"], false);
+        assert_eq!(
+            v_unknown["annual_volume_policy"],
+            PROCESS_UNKNOWN_ANNUAL_POLICY
         );
 
         let _ = fs::remove_dir_all(&dir);

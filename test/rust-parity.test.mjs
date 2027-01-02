@@ -6416,6 +6416,535 @@ parityTest(
   },
 );
 
+parityTest(
+  'Track B6.2 native Rust model-result-kernel, build-resulting-process, aggregate, and result-group match TypeScript CLI',
+  async () => {
+    assert.ok(existsSync(rustBin), `Missing compiled Rust binary at ${rustBin}`);
+    const dir = realpathSync.native(mkdtempSync(path.join(os.tmpdir(), 'cli-rust-parity-b62-')));
+    const tidasBin = process.env.TIDAS_BIN || createMockTidasAnalysisBin(dir);
+
+    const ver = '01.00.000';
+    const modelId = '11111111-1111-4111-8111-111111111110';
+    const procUpId = '11111111-1111-4111-8111-111111111111';
+    const procDownId = '11111111-1111-4111-8111-111111111112';
+    const actorId = '11111111-1111-4111-8111-111111111119';
+    const flowMainId = '22222222-2222-4222-8222-222222222221';
+    const flowCoprodId = '22222222-2222-4222-8222-222222222222';
+    const flowFinalId = '22222222-2222-4222-8222-222222222223';
+    const flowElemId = '22222222-2222-4222-8222-222222222224';
+
+    const { payload: baseProc, context: baseCtx } = allocationFixture('Output', 'Product flow');
+    const baseFlow = baseCtx.flow_documents[0];
+    const makeFlow = (uuid, baseName, typeOfDataSet = 'Product flow') => {
+      const f = structuredClone(baseFlow);
+      f.flowDataSet.flowInformation.dataSetInformation['common:UUID'] = uuid;
+      f.flowDataSet.flowInformation.dataSetInformation.name.baseName = {
+        '@xml:lang': 'en',
+        '#text': baseName,
+      };
+      f.flowDataSet.administrativeInformation.publicationAndOwnership['common:dataSetVersion'] =
+        ver;
+      f.flowDataSet.modellingAndValidation.LCIMethod.typeOfDataSet = typeOfDataSet;
+      return f;
+    };
+    const flowMain = makeFlow(flowMainId, 'Intermediate steel');
+    const flowCoprod = makeFlow(flowCoprodId, 'Slag coproduct');
+    const flowFinal = makeFlow(flowFinalId, 'Finished beam');
+    const flowElem = makeFlow(flowElemId, 'Carbon dioxide', 'Elementary flow');
+    const flowDocs = [flowMain, flowCoprod, flowFinal, flowElem];
+
+    const makeRef = (uuid, baseName) => ({
+      '@type': 'flow data set',
+      '@refObjectId': uuid,
+      '@version': ver,
+      '@uri': `../flows/${uuid}.xml`,
+      'common:shortDescription': {
+        '@xml:lang': 'en',
+        '#text': `${baseName}; Synthetic fixture; Global synthetic flow`,
+      },
+    });
+    const exTemplate = structuredClone(baseProc.processDataSet.exchanges.exchange[1]);
+    delete exTemplate.allocations;
+
+    // Upstream multi-product process: outputs main (id=1, 2.0) + coproduct (id=2, 1.0) + emission (id=3, 10.0) with 60%/40% targeted allocation
+    const procUp = structuredClone(baseProc);
+    procUp.processDataSet.processInformation.dataSetInformation['common:UUID'] = procUpId;
+    procUp.processDataSet.administrativeInformation.publicationAndOwnership[
+      'common:dataSetVersion'
+    ] = ver;
+    procUp.processDataSet.processInformation.quantitativeReference.referenceToReferenceFlow = '1';
+    procUp.processDataSet.exchanges.exchange = [
+      {
+        ...structuredClone(exTemplate),
+        '@dataSetInternalID': '1',
+        exchangeDirection: 'Output',
+        meanAmount: '2',
+        resultingAmount: '2',
+        quantitativeReference: true,
+        referenceToFlowDataSet: makeRef(flowMainId, 'Intermediate steel'),
+      },
+      {
+        ...structuredClone(exTemplate),
+        '@dataSetInternalID': '2',
+        exchangeDirection: 'Output',
+        meanAmount: '1',
+        resultingAmount: '1',
+        quantitativeReference: false,
+        referenceToFlowDataSet: makeRef(flowCoprodId, 'Slag coproduct'),
+      },
+      {
+        ...structuredClone(exTemplate),
+        '@dataSetInternalID': '3',
+        exchangeDirection: 'Output',
+        meanAmount: '10',
+        resultingAmount: '10',
+        quantitativeReference: false,
+        referenceToFlowDataSet: makeRef(flowElemId, 'Carbon dioxide'),
+        allocations: {
+          allocation: [
+            { '@internalReferenceToCoProduct': '1', '@allocatedFraction': '60' },
+            { '@internalReferenceToCoProduct': '2', '@allocatedFraction': '40' },
+          ],
+        },
+      },
+    ];
+
+    // Downstream single-product process: consumes 4.0 of Intermediate steel -> produces 1.0 Finished beam + 3.0 CO2
+    const procDown = structuredClone(baseProc);
+    procDown.processDataSet.processInformation.dataSetInformation['common:UUID'] = procDownId;
+    procDown.processDataSet.administrativeInformation.publicationAndOwnership[
+      'common:dataSetVersion'
+    ] = ver;
+    procDown.processDataSet.processInformation.quantitativeReference.referenceToReferenceFlow = '1';
+    procDown.processDataSet.exchanges.exchange = [
+      {
+        ...structuredClone(exTemplate),
+        '@dataSetInternalID': '1',
+        exchangeDirection: 'Output',
+        meanAmount: '1',
+        resultingAmount: '1',
+        quantitativeReference: true,
+        referenceToFlowDataSet: makeRef(flowFinalId, 'Finished beam'),
+      },
+      {
+        ...structuredClone(exTemplate),
+        '@dataSetInternalID': '2',
+        exchangeDirection: 'Input',
+        meanAmount: '4',
+        resultingAmount: '4',
+        quantitativeReference: false,
+        referenceToFlowDataSet: makeRef(flowMainId, 'Intermediate steel'),
+      },
+      {
+        ...structuredClone(exTemplate),
+        '@dataSetInternalID': '3',
+        exchangeDirection: 'Output',
+        meanAmount: '3',
+        resultingAmount: '3',
+        quantitativeReference: false,
+        referenceToFlowDataSet: makeRef(flowElemId, 'Carbon dioxide'),
+      },
+    ];
+
+    const modelDoc = {
+      lifeCycleModelDataSet: {
+        '@id': modelId,
+        '@version': ver,
+        lifeCycleModelInformation: {
+          dataSetInformation: {
+            'common:UUID': modelId,
+            name: {
+              baseName: [{ '@xml:lang': 'en', '#text': 'Steel Beam Model' }],
+              treatmentStandardsRoutes: [{ '@xml:lang': 'en', '#text': 'Hot rolled' }],
+              mixAndLocationTypes: [{ '@xml:lang': 'en', '#text': 'Production mix, at plant' }],
+            },
+          },
+          quantitativeReference: { referenceToReferenceProcess: '2' },
+          technology: {
+            processes: {
+              processInstance: [
+                {
+                  '@dataSetInternalID': '1',
+                  '@multiplicationFactor': '2',
+                  referenceToProcess: {
+                    '@type': 'process data set',
+                    '@refObjectId': procUpId,
+                    '@version': ver,
+                    '@uri': `../processes/${procUpId}.xml`,
+                    'common:shortDescription': [
+                      { '@xml:lang': 'en', '#text': 'Upstream steel process' },
+                    ],
+                  },
+                  connections: {
+                    outputExchange: [
+                      {
+                        '@flowUUID': flowMainId,
+                        '@version': ver,
+                        downstreamProcess: [
+                          { '@id': '2', '@flowUUID': flowMainId, '@version': ver },
+                        ],
+                      },
+                    ],
+                  },
+                },
+                {
+                  '@dataSetInternalID': '2',
+                  '@multiplicationFactor': '1',
+                  referenceToProcess: {
+                    '@type': 'process data set',
+                    '@refObjectId': procDownId,
+                    '@version': ver,
+                    '@uri': `../processes/${procDownId}.xml`,
+                    'common:shortDescription': [
+                      { '@xml:lang': 'en', '#text': 'Downstream beam process' },
+                    ],
+                  },
+                  connections: { outputExchange: [] },
+                },
+              ],
+            },
+          },
+        },
+        administrativeInformation: {
+          publicationAndOwnership: { 'common:dataSetVersion': ver },
+        },
+      },
+    };
+
+    const pUpFile = path.join(dir, `${procUpId}_${ver}.json`);
+    const pDownFile = path.join(dir, `${procDownId}_${ver}.json`);
+    writeFileSync(pUpFile, JSON.stringify(procUp));
+    writeFileSync(pDownFile, JSON.stringify(procDown));
+
+    // Loopback mock for result-group inspect / save / recover
+    let storedSnapshot = null;
+    const savedPlans = [];
+    const committedRev = 'b'.repeat(64);
+    const server = http.createServer(async (req, res) => {
+      const u = new URL(req.url ?? '/', 'http://127.0.0.1');
+      const chunks = [];
+      for await (const c of req) chunks.push(c);
+      const bodyText = Buffer.concat(chunks).toString('utf8');
+      const sendJson = (status, obj) => {
+        res.writeHead(status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(obj));
+      };
+      if (u.pathname === '/auth/v1/user') {
+        return sendJson(200, { id: actorId, role: 'authenticated', email: 'mrg@example.test' });
+      }
+      if (u.pathname === '/functions/v1/save_lifecycle_model_bundle') {
+        const body = JSON.parse(bodyText);
+        if (body.action === 'inspect') {
+          return sendJson(200, {
+            ok: true,
+            protocol: 'model-bundle.v1',
+            status: 'observed',
+            snapshot: storedSnapshot,
+          });
+        }
+        if (body.action === 'save') {
+          savedPlans.push(body.plan);
+          const submodels = body.plan.parent.jsonTg.submodels;
+          const members = submodels.map(({ id, version, type }) => ({ id, version, type }));
+          storedSnapshot = {
+            revision: committedRev,
+            model: {
+              id: modelId,
+              version: ver,
+              state_code: 0,
+              json_ordered: body.plan.parent.jsonOrdered,
+              json_tg: { ...body.plan.parent.jsonTg, submodels: members },
+            },
+            members,
+            processes: body.plan.processMutations.map((m) => ({
+              id: m.id,
+              version: m.version,
+              model_id: modelId,
+              model_version: ver,
+              json_ordered: m.jsonOrdered,
+            })),
+          };
+          return sendJson(200, {
+            ok: true,
+            protocol: 'model-bundle.v1',
+            status: 'committed',
+            modelId,
+            version: ver,
+            operationId: body.operationId,
+            revision: committedRev,
+            savedAt: '2027-01-02T00:00:00.000Z',
+            members,
+          });
+        }
+        if (body.action === 'recover') {
+          return sendJson(200, {
+            ok: true,
+            protocol: 'model-bundle.v1',
+            status: 'committed',
+            modelId,
+            version: ver,
+            operationId: body.operationId,
+            revision: committedRev,
+            savedAt: '2027-01-02T00:00:00.000Z',
+            members: storedSnapshot ? storedSnapshot.members : [],
+          });
+        }
+      }
+      return sendJson(404, { error: 'not found' });
+    });
+
+    await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = server.address().port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    const env = {
+      TIDAS_BIN: tidasBin,
+      HOME: dir,
+      USERPROFILE: dir,
+      TIANGONG_LCA_API_BASE_URL: baseUrl,
+      TIANGONG_LCA_SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test_b62',
+      TIANGONG_LCA_AUTH_MODE: 'access-token',
+      TIANGONG_LCA_ACCESS_TOKEN: 'test-token-b62',
+    };
+
+    const normalizeB62 = (obj) => {
+      const cloned = structuredClone(obj);
+      if (cloned?.context?.observation?.time) cloned.context.observation.time = '<ts>';
+      if (cloned?.data?.projection?.generated_at) cloned.data.projection.generated_at = '<ts>';
+      if (cloned?.data?.bundle?.report?.generated_at)
+        cloned.data.bundle.report.generated_at = '<ts>';
+      if (cloned?.projection?.generated_at) cloned.projection.generated_at = '<ts>';
+      if (cloned?.bundle?.report?.generated_at) cloned.bundle.report.generated_at = '<ts>';
+      return cloned;
+    };
+
+    try {
+      // 1. dataset model aggregate (alias of build-resulting-process) in primary-only mode + --output
+      const simpleModel = structuredClone(modelDoc);
+      // Remove upstream allocations for primary-only clean cancellation test (keeps 2 -> 1 -> 1)
+      const simpleUp = structuredClone(procUp);
+      delete simpleUp.processDataSet.exchanges.exchange[2].allocations;
+      const simpleUpFile = path.join(dir, 'simple-up.json');
+      writeFileSync(simpleUpFile, JSON.stringify(simpleUp));
+      const primReqPath = path.join(dir, 'prim-req.json');
+      writeFileSync(
+        primReqPath,
+        JSON.stringify({
+          source_model: { json_ordered: simpleModel },
+          projection: {
+            mode: 'primary-only',
+            process_id: '11111111-1111-4111-8111-111111111188',
+          },
+          process_sources: { process_json_files: [simpleUpFile, pDownFile] },
+          semantic_context: { flow_documents: flowDocs },
+        }),
+      );
+      const tsPrimOut = path.join(dir, 'ts-prim-out.json');
+      const rsPrimOut = path.join(dir, 'rs-prim-out.json');
+      const tsPrim = await runProcessAsync(
+        process.execPath,
+        [
+          tsBin,
+          'dataset',
+          'model',
+          'aggregate',
+          '--input',
+          primReqPath,
+          '--output',
+          tsPrimOut,
+          '--json',
+        ],
+        dir,
+        env,
+      );
+      const rsPrim = await runProcessAsync(
+        rustBin,
+        ['dataset', 'model', 'aggregate', '--input', primReqPath, '--output', rsPrimOut, '--json'],
+        dir,
+        env,
+      );
+      assert.equal(rsPrim.status, tsPrim.status, rsPrim.stdout + rsPrim.stderr);
+      const tsPrimEnv = normalizeB62(JSON.parse(tsPrim.stdout));
+      const rsPrimEnv = normalizeB62(JSON.parse(rsPrim.stdout));
+      tsPrimEnv.artifacts[0].path = '<OUT>';
+      rsPrimEnv.artifacts[0].path = '<OUT>';
+      // Compare artifact payload (ignoring volatile generated_at timestamps)
+      const tsPrimArt = normalizeB62(JSON.parse(readFileSync(tsPrimOut, 'utf8')));
+      const rsPrimArt = normalizeB62(JSON.parse(readFileSync(rsPrimOut, 'utf8')));
+      assert.deepEqual(rsPrimArt.qualification, tsPrimArt.qualification);
+      assert.deepEqual(
+        rsPrimArt.projection.validation.issues,
+        tsPrimArt.projection.validation.issues,
+      );
+      assert.equal(rsPrimArt.projectedProcessCount, tsPrimArt.projectedProcessCount);
+      assert.deepEqual(rsPrimArt.inputBindings, tsPrimArt.inputBindings);
+      assert.deepEqual(
+        rsPrimArt.bundle.projected_processes[0].json_ordered,
+        tsPrimArt.bundle.projected_processes[0].json_ordered,
+      );
+      assert.equal(
+        rsPrimArt.projection.projection_signature,
+        tsPrimArt.projection.projection_signature,
+      );
+      assert.equal(rsPrimEnv.status, tsPrimEnv.status);
+      assert.equal(rsPrimEnv.outcome, tsPrimEnv.outcome);
+      assert.equal(rsPrimEnv.summary, tsPrimEnv.summary);
+      assert.equal(
+        rsPrimEnv.completeness.stdoutProjection,
+        tsPrimEnv.completeness.stdoutProjection,
+      );
+
+      // 2. dataset model build-resulting-process in all-subproducts mode (multi-product coproduct matrix kernel!)
+      const allReqPath = path.join(dir, 'all-req.json');
+      writeFileSync(
+        allReqPath,
+        JSON.stringify({
+          source_model: { json_ordered: modelDoc },
+          projection: { mode: 'all-subproducts', target_amount: 2.5 },
+          process_sources: { process_json_files: [pUpFile, pDownFile] },
+          semantic_context: { flow_documents: flowDocs },
+        }),
+      );
+      const tsAll = await runProcessAsync(
+        process.execPath,
+        [tsBin, 'dataset', 'model', 'build-resulting-process', '--input', allReqPath, '--json'],
+        dir,
+        env,
+      );
+      const rsAll = await runProcessAsync(
+        rustBin,
+        ['dataset', 'model', 'build-resulting-process', '--input', allReqPath, '--json'],
+        dir,
+        env,
+      );
+      assert.equal(rsAll.status, tsAll.status, rsAll.stdout + rsAll.stderr);
+      const tsAllJ = normalizeB62(JSON.parse(tsAll.stdout));
+      const rsAllJ = normalizeB62(JSON.parse(rsAll.stdout));
+      assert.deepEqual(rsAllJ.data.qualification, tsAllJ.data.qualification);
+      assert.equal(rsAllJ.data.projectedProcessCount, tsAllJ.data.projectedProcessCount);
+      // Verify EVERY projected process (primary, secondary, allocated providers) matches TS byte-for-byte including UUIDv5 IDs!
+      assert.deepEqual(
+        rsAllJ.data.bundle.projected_processes.map((p) => ({
+          role: p.role,
+          id: p.id,
+          version: p.version,
+          finalId: p.finalId,
+          exchanges: p.json_ordered.processDataSet.exchanges.exchange,
+        })),
+        tsAllJ.data.bundle.projected_processes.map((p) => ({
+          role: p.role,
+          id: p.id,
+          version: p.version,
+          finalId: p.finalId,
+          exchanges: p.json_ordered.processDataSet.exchanges.exchange,
+        })),
+      );
+      assert.deepEqual(rsAllJ.data.bundle.model_candidate, tsAllJ.data.bundle.model_candidate);
+      assert.deepEqual(
+        rsAllJ.data.bundle.reference_quantity,
+        tsAllJ.data.bundle.reference_quantity,
+      );
+      assert.deepEqual(rsAllJ.data.bundle.relations, tsAllJ.data.bundle.relations);
+
+      // 3. dataset model result-group inspect -> save (create) -> recover -> conflict parity
+      const inspReq = path.join(dir, 'mrg-inspect.json');
+      writeFileSync(inspReq, JSON.stringify({ action: 'inspect', modelId, version: ver }));
+      const tsInsp = await runProcessAsync(
+        process.execPath,
+        [tsBin, 'dataset', 'model', 'result-group', '--input', inspReq, '--json'],
+        dir,
+        env,
+      );
+      const rsInsp = await runProcessAsync(
+        rustBin,
+        ['dataset', 'model', 'result-group', '--input', inspReq, '--json'],
+        dir,
+        env,
+      );
+      assert.equal(rsInsp.status, tsInsp.status, rsInsp.stdout + rsInsp.stderr);
+      assert.deepEqual(
+        normalizeB62(JSON.parse(rsInsp.stdout)),
+        normalizeB62(JSON.parse(tsInsp.stdout)),
+      );
+
+      const saveReq = path.join(dir, 'mrg-save.json');
+      writeFileSync(
+        saveReq,
+        JSON.stringify({
+          action: 'save',
+          modelId,
+          version: ver,
+          baseline: null,
+          expectedActor: actorId,
+          expectedEnvironment: baseUrl,
+          generation: {
+            source_model: { json_ordered: modelDoc },
+            projection: { target_amount: 2.5 },
+            process_sources: { process_json_files: [pUpFile, pDownFile] },
+            semantic_context: { flow_documents: flowDocs },
+          },
+        }),
+      );
+      // Run TS save on clean server state
+      storedSnapshot = null;
+      savedPlans.length = 0;
+      const tsSave = await runProcessAsync(
+        process.execPath,
+        [tsBin, 'dataset', 'model', 'result-group', '--input', saveReq, '--json'],
+        dir,
+        env,
+      );
+      const tsPlan = savedPlans[0];
+      // Reset server state and run Rust save
+      storedSnapshot = null;
+      savedPlans.length = 0;
+      const rsSave = await runProcessAsync(
+        rustBin,
+        ['dataset', 'model', 'result-group', '--input', saveReq, '--json'],
+        dir,
+        env,
+      );
+      const rsPlan = savedPlans[0];
+      assert.equal(rsSave.status, tsSave.status, rsSave.stdout + rsSave.stderr);
+      assert.equal(rsSave.status, 0, `TS: ${tsSave.stdout}\nRS: ${rsSave.stdout}`);
+      assert.deepEqual(
+        rsPlan,
+        tsPlan,
+        'Rust result-group save bundle plan must match TS byte-for-byte',
+      );
+      const tsSaveJ = normalizeB62(JSON.parse(tsSave.stdout));
+      const rsSaveJ = normalizeB62(JSON.parse(rsSave.stdout));
+      assert.equal(rsSaveJ.status, tsSaveJ.status);
+      assert.equal(rsSaveJ.outcome, tsSaveJ.outcome);
+      assert.equal(rsSaveJ.summary, tsSaveJ.summary);
+      assert.deepEqual(rsSaveJ.data.snapshot, tsSaveJ.data.snapshot);
+      assert.deepEqual(rsSaveJ.data.qualification, tsSaveJ.data.qualification);
+
+      // Re-running save with baseline: null now conflicts on BOTH TS and Rust
+      const tsConf = await runProcessAsync(
+        process.execPath,
+        [tsBin, 'dataset', 'model', 'result-group', '--input', saveReq, '--json'],
+        dir,
+        env,
+      );
+      const rsConf = await runProcessAsync(
+        rustBin,
+        ['dataset', 'model', 'result-group', '--input', saveReq, '--json'],
+        dir,
+        env,
+      );
+      assert.equal(rsConf.status, tsConf.status);
+      assert.equal(JSON.parse(rsConf.stdout).error.code, JSON.parse(tsConf.stdout).error.code);
+      assert.equal(
+        JSON.parse(rsConf.stdout).error.category,
+        JSON.parse(tsConf.stdout).error.category,
+      );
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+      rmSync(dir, { recursive: true, force: true });
+    }
+  },
+);
+
 parityTest('Rust CLI fails explicitly on unimplemented commands without forwarding to Node', () => {
   assert.ok(existsSync(rustBin), `Missing compiled Rust binary at ${rustBin}`);
   const dir = mkdtempSync(path.join(os.tmpdir(), 'cli-rust-parity-unimpl-'));
@@ -6423,7 +6952,6 @@ parityTest('Rust CLI fails explicitly on unimplemented commands without forwardi
     for (const args of [
       ['runtime', 'describe', '--json'],
       ['study', 'list', '--json'],
-      ['dataset', 'model', 'build-resulting-process', '--input', '-', '--json'],
     ]) {
       const res = runProcess(rustBin, args, dir, { PATH: '' });
       assert.equal(res.status, 2);
